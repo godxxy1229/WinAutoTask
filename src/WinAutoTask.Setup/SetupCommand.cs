@@ -5,7 +5,7 @@ public sealed record SetupCommand(string Verb, bool ForUninstall = false, string
 {
     public const string Usage = """
         WinAutoTask.Setup.exe check [--uninstall]
-        WinAutoTask.Setup.exe prepare
+        WinAutoTask.Setup.exe prepare [--operator <account> | --operator-current | --no-operator]
         WinAutoTask.Setup.exe install [--operator <account> | --operator-current | --no-operator]
         WinAutoTask.Setup.exe rollback
         WinAutoTask.Setup.exe uninstall
@@ -20,8 +20,8 @@ public sealed record SetupCommand(string Verb, bool ForUninstall = false, string
         {
             "check" when rest.Length == 0 => new(verb),
             "check" when rest is ["--uninstall"] => new(verb, ForUninstall: true),
-            "prepare" or "rollback" or "uninstall" when rest.Length == 0 => new(verb),
-            "install" => rest switch
+            "rollback" or "uninstall" when rest.Length == 0 => new(verb),
+            "prepare" or "install" => rest switch
             {
                 [] or ["--no-operator"] => new(verb),
                 ["--operator-current"] => new(verb, CurrentOperator: true),

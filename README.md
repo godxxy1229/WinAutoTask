@@ -41,6 +41,12 @@ Live data resides in `%ProgramData%\WinAutoTask\Data`. Demo data resides in `%LO
 
 Run setup again to upgrade. Use Windows **Installed apps** to uninstall. Data is preserved. Review group membership before reinstalling. For managed deployment, use `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART` with `/Operator="DOMAIN\account"` or `/Operator=none`. For unattended Lite setup with a missing runtime, explicitly add `/DownloadRuntime=yes`. No automatic restart is required by WinAutoTask itself.
 
+### Recovery behavior
+
+The Service Control Manager retries after 5, 30 and 120 seconds. The health task checks for an unresponsive running service and respects an intentional stop. Three abnormal restarts within ten minutes of the same boot restrict execution to existing enabled calendar schedules for display power. Below 100 MiB free the engine blocks new dispatches. It checks storage again at 500 MiB free and resumes only eligible display schedules after a successful check. A manual pause remains in effect. Inspect Diagnostics and explicitly resume to re-enable other schedules. A damaged or inconsistent database requires operator review.
+
+Run the tray as a standard user. An elevated tray exits to prevent automation inheriting administrator privileges. Sign out and back in after changing operator membership.
+
 ## Build and verify
 
 Use Windows x64, PowerShell 7.4+, .NET 10 SDK and Inno Setup 6.7.4. Run the commands from a fresh checkout. The compiler bootstrap step installs a verified copy under the current user's local build tools. If you already have ISCC, skip that step and pass `-Compiler <path-to-ISCC.exe>` to the build script.

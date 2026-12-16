@@ -94,6 +94,14 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"
 
 [CustomMessages]
+english.OperatorLabel=Operator account
+korean.OperatorLabel=운영자 계정
+english.StartTray=Start the WinAutoTask tray app
+korean.StartTray=WinAutoTask 트레이 시작
+english.RollbackFailed=Installation and automatic rollback failed. Check the service, tasks and backup before retrying.%n%n%1
+korean.RollbackFailed=설치와 자동 복원에 실패했습니다. 다시 시도하기 전에 서비스, 작업 및 백업을 확인하세요.%n%n%1
+english.HelperMissing=The setup helper could not start. Check the installation files and .NET 10 Desktop Runtime (x64), or repair with the Offline installer.
+korean.HelperMissing=설치 도우미를 시작하지 못했습니다. 설치 파일과 .NET 10 데스크톱 런타임(x64)을 확인하거나 오프라인 설치 파일로 복구하세요.
 english.HelperReview=Setup stopped because an existing file, folder, service or scheduled task needs administrator review. Nothing was changed outside WinAutoTask. Details: %1
 korean.HelperReview=기존 파일, 폴더, 서비스 또는 예약 작업을 관리자가 확인해야 하므로 설치를 중단했습니다. WinAutoTask 외의 항목은 변경하지 않았습니다. 자세한 내용: %1
 english.HelperElevation=This setup must run as an administrator on 64-bit Windows.
@@ -127,6 +135,9 @@ Source: "{#AppSource}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs 
 [Icons]
 Name: "{commonprograms}\WinAutoTask"; Filename: "{app}\WinAutoTask.Desktop.exe"; Parameters: "--live"; WorkingDir: "{app}"; Comment: "{cm:ShortcutComment}"
 
+[Run]
+Filename: "{app}\WinAutoTask.Agent.exe"; Description: "{cm:StartTray}"; Flags: nowait postinstall runasoriginaluser skipifsilent; Check: SetupSucceeded
+
 [Code]
 const
   HelperName = 'WinAutoTask.Setup.exe';
@@ -136,6 +147,12 @@ var
   TempHelper: String;
   Prepared, Installed, RolledBack: Boolean;
   FailureExitCode: Integer;
+  FailureMessage: String;
+
+function SetupSucceeded: Boolean;
+begin
+  Result := Installed;
+end;
 
 function DataFolder: String;
 begin
@@ -169,7 +186,9 @@ end;
 
 function HelperFailureText(Code: Integer): String;
 begin
-  if Code = 2 then
+  if Code < 0 then
+    Result := CustomMessage('HelperMissing')
+  else if Code = 2 then
     Result := FmtMessage(CustomMessage('HelperReview'), [SetupLogPath])
   else if Code = 4 then
     Result := CustomMessage('HelperElevation')
@@ -310,7 +329,7 @@ begin
     Exit;
   end;
   TempHelper := FindTempHelper;
-  if not RunHelper(TempHelper, 'prepare', Code) then
+  if not RunHelper(TempHelper, 'prepare' + Args, Code) then
   begin
     Result := HelperFailureText(Code);
     Exit;
@@ -333,19 +352,33 @@ begin
   end;
   RolledBack := RunHelper(TempHelper, 'rollback', RollbackCode);
   FailureExitCode := ExitInstallFailed;
-  if not RolledBack then
+  if RolledBack then
+    FailureMessage := FmtMessage(CustomMessage('InstallRolledBack'), [HelperFailureText(Code)])
+  else
+  begin
     FailureExitCode := ExitInstallFailed + 1;
-  SuppressibleMsgBox(FmtMessage(CustomMessage('InstallRolledBack'), [HelperFailureText(Code)]), mbCriticalError, MB_OK, IDOK);
+    FailureMessage := FmtMessage(CustomMessage('RollbackFailed'), [HelperFailureText(RollbackCode)]);
+  end;
+  SuppressibleMsgBox(FailureMessage, mbCriticalError, MB_OK, IDOK);
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
+var
+  Account: String;
 begin
+  if CurPageID = wpReady then
+  begin
+    Account := Trim(ExpandConstant('{param:Operator|}'));
+    if Account = '' then
+      Account := GetUserNameString;
+    WizardForm.ReadyMemo.Lines.Add(CustomMessage('OperatorLabel') + '  ' + Account);
+  end;
   if CurPageID <> wpFinished then
     Exit;
   if Installed then
     WizardForm.FinishedLabel.Caption := WizardForm.FinishedLabel.Caption + #13#10#13#10 + FmtMessage(CustomMessage('FinishedPaused'), [DataFolder])
   else if FailureExitCode <> 0 then
-    WizardForm.FinishedLabel.Caption := FmtMessage(CustomMessage('InstallRolledBack'), [SetupLogPath]);
+    WizardForm.FinishedLabel.Caption := FailureMessage;
 end;
 
 function GetCustomSetupExitCode: Integer;

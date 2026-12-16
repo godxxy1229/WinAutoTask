@@ -44,10 +44,17 @@ public sealed partial class Coordinator
     internal void StartRecovery(int failures,bool spaceLow)
     {
         recentFailures=failures;
-        if(failures>=3 && !store.Unavailable)
+        if (store.RetryOpen)
         {
-            try { store.Restrict(); restricted=true; Reconcile(); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Protect(false); }
+            transient=true;
+            nextProbe=awake()+1000;
+        }
+        if(failures>=3 || store.DiskFull || spaceLow)
+        {
+            restricted=true;
+            try { store.Restrict(); Reconcile(); }
+            catch (IOException) { fault=transient=true; nextProbe=awake()+5000; }
+            catch (UnauthorizedAccessException) { Protect(false); }
         }
         DiskStatus(spaceLow?0:long.MaxValue);
     }
@@ -83,11 +90,13 @@ public sealed partial class Coordinator
     }
     void Protect(bool recoverable)
     {
+        if(recoverable) restricted=true;
         if(fault && (!transient || recoverable))return;
         if(recoverable)
         {
-            try{ store.Restrict(); restricted=true; }
-            catch(Exception e) when(e is IOException or UnauthorizedAccessException){recoverable=false;}
+            try{ store.Restrict(); }
+            catch(IOException){Audit.Log("Recovery marker pending");}
+            catch(UnauthorizedAccessException){recoverable=false;}
         }
         fault=true;
         transient=recoverable;
@@ -101,10 +110,38 @@ public sealed partial class Coordinator
     {
         if(!transient || lowDisk || awake()<nextProbe)return false;
         nextProbe=awake()+5000;
+        if (restricted && !store.Limited)
+        {
+            try { store.Restrict(); }
+            catch (IOException) { return false; }
+        }
+        if (store.Unavailable)
+        {
+            if (!store.RetryOpen) { transient=false; return false; }
+            store.OpenOrDiagnose(Now,uptime());
+            if (store.Unavailable)
+            {
+                restricted |= store.DiskFull;
+                transient=store.RetryOpen;
+                return false;
+            }
+            if (store.Checkpoint is { } previous)
+            {
+                if (previous > Now.AddSeconds(2)) highWater=previous;
+                else if (previous < cursor) cursor=previous;
+            }
+        }
         if (pauseRequested)
         {
             store.Save(State with { Paused=true, Until=null, Generation=State.Generation+1 });
             pauseRequested=false;
+        }
+        if (store.Uncertain && State.Paused)
+        {
+            // A durable pause is safe to show to the operator even when its provenance is unclear.
+            fault=transient=false;
+            Rebuild(); Reconcile();
+            return false;
         }
         if(!store.Probe()) { Protect(false); return false; }
         var time=Now;
@@ -164,13 +201,13 @@ public sealed partial class Coordinator
             lastBackup=snapshots.Length==0?null:File.GetLastWriteTimeUtc(Path.Combine(store.Root,snapshots[0]));
             nextScan=tick+10000;
         }
-        var mode=store.Unavailable || highWater!=null || store.Uncertain?"NeedsOperator":
+        var mode=store.Unavailable && transient?"Recovering":store.Unavailable || highWater!=null || store.Uncertain?"NeedsOperator":
             lowDisk||fault?"Protected":transient?"Recovering":restricted&&!State.Paused?"MonitorOnly":"Normal";
-        var detail=store.Unavailable?"저장소를 열 수 없습니다. 백업을 확인하세요.":lowDisk?"디스크 여유 공간 부족":
+        var detail=lowDisk?"디스크 여유 공간 부족":store.Unavailable && transient?"저장소 응답 대기":store.Unavailable?"저장소를 열 수 없습니다. 백업을 확인하세요.":
             highWater!=null?"시계 역행 · 기존 시각까지 대기":store.Uncertain?"중지 기록 불일치 · 운영자 확인 필요":
             fault?"저장소 이상 · 전체 실행 차단":transient?"저장소 응답 대기":mode=="MonitorOnly"?"복구 후 모니터 예약만 실행":"";
         return new(mode,detail,(tick-initialTick)/1000,uptime()/1000,cpuPercent,privateBytes,handles,threads,lastBackup,
-            op?snapshots:[],recentFailures,op && (State.Paused||fault) && !lowDisk && pending.Count==0 && backup is not {IsCompleted:false});
+            op?snapshots:[],recentFailures,op && (State.Paused||fault) && !lowDisk && !transient && pending.Count==0 && backup is not {IsCompleted:false});
     }
     Response Restore(Request request)
     {

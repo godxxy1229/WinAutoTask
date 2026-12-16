@@ -15,6 +15,16 @@ try {
     $version=$props.Project.PropertyGroup.Version
     $runtimeUrl='https://builds.dotnet.microsoft.com/dotnet/WindowsDesktop/10.0.16/windowsdesktop-runtime-10.0.16-win-x64.exe'
     $runtimeHash='CB64D47D25E65B95D9A33ACACABC8742BF432DB2CC687E0642765566FC3A3FD3'
+    if($env:GITHUB_ACTIONS -eq 'true'){
+        $runtime=Join-Path $env:RUNNER_TEMP 'wat-verify-desktop-runtime.exe'
+        Invoke-WebRequest -Uri $runtimeUrl -OutFile $runtime
+        $signature=Get-AuthenticodeSignature -LiteralPath $runtime
+        if((Get-FileHash -LiteralPath $runtime).Hash -ne $runtimeHash -or $signature.Status -ne 'Valid' -or
+            $signature.SignerCertificate.Subject -notmatch '(^|, )O=Microsoft Corporation(,|$)'){
+            throw 'Desktop runtime download could not be verified'
+        }
+        Write-Host 'PASS Lite runtime source, signature and checksum'
+    }
     & "$PSScriptRoot\Check-Resources.ps1"
     dotnet restore WinAutoTask.slnx -r win-x64 --locked-mode
     if($LASTEXITCODE){throw 'Restore failed'}

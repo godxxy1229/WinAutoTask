@@ -15,7 +15,12 @@ static class Ui
 {
     public static CultureInfo Culture => CultureInfo.CurrentUICulture;
     public static XmlLanguage Xml => XmlLanguage.GetLanguage(Culture.IetfLanguageTag);
-    public static string Local(DateTimeOffset value, string format) => value.ToLocalTime().ToString(format, Culture);
+    public static string Local(DateTimeOffset value, string format)
+    {
+        if (!I18n.IsKorean)
+            format = format.Replace("MM.dd (ddd)", "ddd, MMM d").Replace("MM.dd(ddd)", "ddd, MMM d").Replace("MM.dd", "MMM d");
+        return value.ToLocalTime().ToString(format, Culture);
+    }
     public static string Day(int mondayFirst) => I18n.IsKorean ? "월화수목금토일"[mondayFirst].ToString() :
         CultureInfo.InvariantCulture.DateTimeFormat.AbbreviatedDayNames[(mondayFirst + 1) % 7];
     public static string OnOff(bool value) => value ? I18n.T("켜짐") : I18n.T("꺼짐");

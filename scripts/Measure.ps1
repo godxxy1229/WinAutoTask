@@ -10,6 +10,15 @@ Set-StrictMode -Version Latest
 if(Test-Path -LiteralPath $Output){throw 'Choose a new output file.'}
 $timer=[Diagnostics.Stopwatch]::StartNew()
 $prior=@{}
+if(-not ('WinAutoTaskMeasure' -as [type])){
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class WinAutoTaskMeasure {
+    [DllImport("user32.dll")] public static extern uint GetGuiResources(IntPtr process, uint flags);
+}
+'@
+}
 $csvOptions=@{}
 if($PSVersionTable.PSVersion.Major -lt 6){$csvOptions.NoTypeInformation=$true}
 do {
@@ -31,12 +40,23 @@ do {
             $procId=0
             $private=$null
             $handles=$null
+            $threads=$bytes=$gdi=$userObjects=$null
             if($item){
                 $procId=[int]$item.IDProcess
                 $key="$role/$procId/$($item.ElapsedTime)"
                 $ticks=[long]$item.PercentProcessorTime
                 $private=[math]::Round($item.WorkingSetPrivate/1MB,2)
                 $handles=$item.HandleCount
+                $threads=$item.ThreadCount
+                $bytes=[math]::Round($item.PrivateBytes/1MB,2)
+                if($role -ne 'Service'){
+                    $process=$null
+                    try{
+                        $process=[Diagnostics.Process]::GetProcessById($procId)
+                        $gdi=[WinAutoTaskMeasure]::GetGuiResources($process.Handle,0)
+                        $userObjects=[WinAutoTaskMeasure]::GetGuiResources($process.Handle,1)
+                    }catch{ }finally{if($process){$process.Dispose()}}
+                }
                 $current[$key]=@($ticks,$now)
                 if($prior.ContainsKey($key) -and $now -gt $prior[$key][1] -and $ticks -ge $prior[$key][0]){
                     $cpu=[math]::Round(($ticks-$prior[$key][0])/100000/($now-$prior[$key][1])/[Environment]::ProcessorCount,4)
@@ -49,7 +69,11 @@ do {
                 ProcessId=$procId
                 CpuPercent=$cpu
                 PrivateWorkingSetMiB=$private
+                PrivateMiB=$bytes
                 Handles=$handles
+                Threads=$threads
+                GDIObjects=$gdi
+                UserObjects=$userObjects
             } | Export-Csv -LiteralPath $Output @csvOptions -Append -Encoding UTF8
         }
     }

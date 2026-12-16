@@ -11,9 +11,10 @@ if((Test-Path $folder) -or (Test-Path $data) -or (Get-Service -Name WinAutoTask 
 function Invoke-InstallerCheck([string]$Flavor) {
     $file=(Resolve-Path -LiteralPath (Join-Path $Release "WinAutoTask-$Flavor-x64.exe")).Path
     $log=Join-Path $env:RUNNER_TEMP "installer-$Flavor.log"
-    $p=Start-Process -FilePath $file -ArgumentList ('/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /LOG="'+$log+'"') -WindowStyle Hidden -PassThru -Wait
-    if($p.ExitCode -ne 0) {
-        Get-Content -LiteralPath $log -Tail 35
+    Write-Host "Starting $Flavor installation"
+    $p=Start-Process -FilePath $file -ArgumentList ('/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /LOG="'+$log+'"') -WindowStyle Hidden -PassThru
+    if(!$p.WaitForExit(150000) -or $p.ExitCode -ne 0) {
+        if(Test-Path $log){Get-Content -LiteralPath $log -Tail 45}
         $setupLog=Join-Path $env:ProgramData 'WinAutoTask\setup.log'
         if(Test-Path $setupLog){Get-Content $setupLog -Tail 20}
         throw "Installer $Flavor failed $($p.ExitCode)"
@@ -27,8 +28,8 @@ function Invoke-InstallerCheck([string]$Flavor) {
 }
 function Unregister-TestInstallation {
     $uninstall=Get-ChildItem -LiteralPath $folder -Filter 'unins*.exe' | Select-Object -First 1
-    $p=Start-Process -FilePath $uninstall.FullName -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -WindowStyle Hidden -PassThru -Wait
-    if($p.ExitCode -ne 0){throw "Uninstall failed $($p.ExitCode)"}
+    $p=Start-Process -FilePath $uninstall.FullName -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -WindowStyle Hidden -PassThru
+    if(!$p.WaitForExit(120000) -or $p.ExitCode -ne 0){throw "Uninstall failed $($p.ExitCode)"}
     Start-Sleep -Seconds 3
     if((Get-Service WinAutoTask -ErrorAction SilentlyContinue) -or (Test-Path (Join-Path $folder 'WinAutoTask.Service.exe')) -or !(Test-Path (Join-Path $data 'state.db'))){throw 'Uninstall did not preserve only data'}
 }

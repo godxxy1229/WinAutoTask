@@ -81,10 +81,21 @@ public static class ServiceRegistration
         if (!Native.ChangeServiceConfig2(service, 4, ref flag)) throw Fail("Service recovery flag");
     }
 
+    public static bool IsActive()
+    {
+        using var manager = OpenManager();
+        using var service = OpenExisting(manager);
+        return Query(service).CurrentState != StateStopped;
+    }
+
     public static void Start()
     {
         using var manager = OpenManager();
         using var service = OpenExisting(manager);
+        var wait = Stopwatch.StartNew();
+        const int StopPending = 3;
+        while (Query(service).CurrentState == StopPending && wait.Elapsed < TimeSpan.FromSeconds(30))
+            Thread.Sleep(250);
         if (!Native.StartService(service, 0, IntPtr.Zero) && Marshal.GetLastWin32Error() != ErrorServiceAlreadyRunning) throw Fail("StartService");
     }
 

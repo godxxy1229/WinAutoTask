@@ -236,6 +236,9 @@ public sealed partial class Coordinator : IAsyncDisposable
                 if (Validation.All(rules, prefs) is { } error) return error;
                 if (Json.Write(rules).Length > 400000) return "설정 용량 초과";
                 var before = State.Rules.ToDictionary(r => r.Id);
+                if (restricted && (!State.Paused || State.Until != null) &&
+                    rules.Any(r => r.Enabled && r.Calendar && r.Monitor && before.GetValueOrDefault(r.Id) != r))
+                    return "복구 후 모니터 예약만 실행";
                 rules = rules.Select(r => r with { Revision = before.TryGetValue(r.Id, out var old) ? old == r ? old.Revision : old.Revision + 1 : 1 }).ToArray();
                 next = State with { Rules = rules, Settings = prefs };
                 break;

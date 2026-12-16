@@ -135,7 +135,8 @@ public partial class MainWindow : Window
     bool CanAct => connected && model != null && !working;
     void Controls()
     {
-        Pause.IsEnabled = NewRule.IsEnabled = Actions.IsEnabled = Prefs.IsEnabled = DataActions.IsEnabled = EmptyActions.IsEnabled = Checklist.IsEnabled = CanEdit;
+        Pause.IsEnabled = NewRule.IsEnabled = Actions.IsEnabled = Prefs.IsEnabled = DataActions.IsEnabled = EmptyActions.IsEnabled = CanEdit;
+        Checklist.IsEnabled = CanAct;
         Verify.IsEnabled = CanEdit && !demo && model?.DisplayId.Length > 0;
         LeaveMonitor.IsEnabled = ClockButton.IsEnabled = DiagBackup.IsEnabled = CanEdit;
         RestoreButton.IsEnabled = CanAct && model?.Diagnostics?.CanRestore == true && BackupList.SelectedItem is string;
@@ -187,7 +188,7 @@ public partial class MainWindow : Window
             RailStatus.Text = "●  " + (demo ? T("모의 모드") : T("서비스 연결됨"));
             LastSeen.Text = T("마지막 응답 {0}", last.Value.ToString("HH:mm:ss", Ui.Culture));
             Runtime.Text = vm.Uptime;
-            bool monitorOnly = d?.Mode == "MonitorOnly", needsOperator = d?.Mode is "NeedsOperator" or "Protected";
+            bool monitorOnly = d?.Mode == "MonitorOnly", needsOperator = d?.Mode is "NeedsOperator" or "Protected" or "Recovering";
             AutoStatus.Text = s.ClockHold ? T("시각 확인 필요") : s.Data.Paused ? (s.Issues.Length > 0 ? T("중지 확인 필요") : T("일시 중지")) :
                 monitorOnly ? T("모니터 전용") : needsOperator ? ModeName(d!.Mode) : T("사용 중");
             AutoStatus.SetResourceReference(ForegroundProperty, s.Data.Paused || s.ClockHold || monitorOnly || needsOperator ? "Alert" : "Ink");
@@ -195,12 +196,12 @@ public partial class MainWindow : Window
             int enabled = s.Data.Rules.Count(r => r.Enabled);
             CountInfo.Text = s.Data.Paused ? s.Data.Until is { } end ? T("{0}까지", Ui.Local(end, "MM.dd HH:mm")) : T("직접 재개할 때까지") :
                 monitorOnly ? T("모니터 예약만 실행합니다.") : T("예약 {0}건 중 {1}건 켜짐", s.Data.Rules.Length, enabled);
-            var first = vm.First;
+            var first = needsOperator ? null : vm.First;
             NextTime.Text = s.Data.Paused || s.ClockHold || !first.HasValue ? "—" : Ui.Local(first.Value.Due, "HH:mm:ss");
             NextName.Text = s.ClockHold ? T("시계 역행으로 실행 차단 중") : s.Data.Paused ? T("중지 중에는 실행하지 않습니다.") :
-                first is { } o ? Ui.Local(o.Due, "MM.dd (ddd)") + " · " + o.Rule.Name : enabled > 0 ? T("조건 대기 또는 일정 만료") : T("실행 예정 없음");
+                needsOperator ? ModeName(d!.Mode) : first is { } o ? Ui.Local(o.Due, "MM.dd (ddd)") + " · " + o.Rule.Name : enabled > 0 ? T("조건 대기 또는 일정 만료") : T("실행 예정 없음");
             var checks = vm.Checklist(demo);
-            Onboarding.Visibility = VisibleIf(checks.Any(c => !c.Done));
+            Onboarding.Visibility = VisibleIf(s.Data.Rules.Length == 0 && checks.Any(c => !c.Done));
             OnboardingCount.Text = T("{0}/{1} 완료", checks.Count(c => c.Done), checks.Length);
             Bind(Checklist, checks);
             var today = vm.Today;
@@ -375,7 +376,21 @@ public partial class MainWindow : Window
         switch ((sender as FrameworkElement)?.Tag as string)
         {
             case "service": InstallHelp(sender, e); break;
-            case "import": ImportClick(sender, e); break;
+            case "import": if(CanEdit) ImportClick(sender, e); break;
+            case "tray" when !demo && CanAct:
+                try
+                {
+                    using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+                    if (new System.Security.Principal.WindowsPrincipal(identity).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator))
+                    {
+                        Info(T("일반 사용자 권한으로 다시 열어 트레이를 시작하세요."));
+                        break;
+                    }
+                    using var process = Process.Start(new ProcessStartInfo(Transport.Sibling("Agent")) { UseShellExecute=false });
+                }
+                catch (Exception ex) when (ex is IOException or System.ComponentModel.Win32Exception or UnauthorizedAccessException or InvalidOperationException)
+                { Info(T("트레이를 시작하지 못했습니다. 설치 파일을 확인하세요.")); }
+                break;
         }
     }
     void LanguageChanged(object sender, SelectionChangedEventArgs e)

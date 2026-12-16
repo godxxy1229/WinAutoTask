@@ -6,6 +6,7 @@ namespace WinAutoTask.Core;
 // Only the user-facing processes call Refresh. The service uses stable codes and invariant source labels.
 public static class I18n
 {
+    static readonly bool KoreanByDefault = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName=="ko";
     static readonly ResourceManager English = new("WinAutoTask.Core.English", typeof(I18n).Assembly);
     static readonly string SettingsFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"WinAutoTask","language");
     public static string Language { get; private set; } = "auto";
@@ -20,7 +21,7 @@ public static class I18n
             catch(UnauthorizedAccessException){return;}
         }
         Language=lang is "ko" or "en"?lang:"auto";
-        IsKorean=Language=="ko" || Language=="auto" && CultureInfo.InstalledUICulture.TwoLetterISOLanguageName=="ko";
+        IsKorean=Language=="ko" || Language=="auto" && KoreanByDefault;
         CultureInfo.DefaultThreadCurrentUICulture=CultureInfo.CurrentUICulture=CultureInfo.GetCultureInfo(IsKorean?"ko-KR":"en-US");
     }
     public static void SetLanguage(string value)
@@ -41,6 +42,8 @@ public static class I18n
     {
         raw=Reasons.Decode(raw);
         if(IsKorean)return raw;
+        const string verification = "Windows 예약 대조 실패 · 코드 ";
+        if(raw.StartsWith(verification,StringComparison.Ordinal))return T("Windows 예약 대조 실패 · 코드 ")+raw[verification.Length..];
         int split=raw.IndexOf(" · ",StringComparison.Ordinal);
         if(split>0 && raw[..split] is "등록 실패" or "등록 확인 필요" or "소유권 불일치" or "활성 작업 남음" or "해제 실패")
             return T(raw[..split])+raw[split..];

@@ -21,13 +21,21 @@ public sealed partial class Store : IDisposable
         root = folder;
         Directory.CreateDirectory(root);
         marker = Path.Combine(root, "paused");
-        try { Load(now,ticks); }
+        OpenOrDiagnose(now,ticks,diagnostic);
+    }
+    internal bool RetryOpen { get; private set; }
+    internal bool DiskFull { get; private set; }
+    internal void OpenOrDiagnose(DateTimeOffset now,long ticks,bool diagnostic=true)
+    {
+        try { Load(now,ticks); Unavailable=RetryOpen=DiskFull=false; }
         catch (Exception e) when (diagnostic && e is SqliteException or IOException or UnauthorizedAccessException or InvalidDataException or System.Text.Json.JsonException or ArgumentException or OverflowException or NullReferenceException)
         {
             db?.Dispose();
             Current=new State();
             Checkpoint=null;
             Unavailable=true;
+            DiskFull=e is SqliteException { SqliteErrorCode: 13 } || PipeFaults.Classify(e)==PipeFault.DiskFull;
+            RetryOpen=DiskFull || e is SqliteException { SqliteErrorCode: 5 or 6 };
             Audit.Log("Store open failed "+e.GetType().Name);
         }
     }
@@ -67,8 +75,8 @@ public sealed partial class Store : IDisposable
     static SqliteConnection Open(string path)
     {
         var c = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false, DefaultTimeout = 1 }.ToString());
-        c.Open();
-        return c;
+        try { c.Open(); return c; }
+        catch { c.Dispose(); throw; }
     }
     SqliteCommand Command(string sql, object[] args)
     {

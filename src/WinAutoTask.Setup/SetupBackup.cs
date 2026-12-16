@@ -19,8 +19,14 @@ public sealed record SetupBackup(string Directory, bool HadService)
         System.IO.Directory.CreateDirectory(backup.Directory);
         File.WriteAllText(backup.StateFile, hadService ? "service=1" : "service=0");
         if (System.IO.Directory.Exists(layout.DataDirectory)) CopyTree(layout.DataDirectory, backup.DataCopy);
-        File.WriteAllText(layout.PendingFile, name);
-        if (System.IO.Directory.Exists(layout.AppDirectory)) MoveTree(layout.AppDirectory, backup.AppCopy, SetupLayout.IsInnoUninstallerFile);
+        // Keep the old programs intact until every file has been copied. Moving them
+        // one by one can leave an incomplete rollback source after a sharing violation.
+        bool hasPrograms = System.IO.Directory.Exists(layout.AppDirectory);
+        if (hasPrograms) CopyTree(layout.AppDirectory, backup.AppCopy, SetupLayout.IsInnoUninstallerFile);
+        string marker = Path.Combine(backup.Directory, "pending.tmp");
+        File.WriteAllText(marker, name);
+        File.Move(marker, layout.PendingFile);
+        if (hasPrograms) DeleteContents(layout.AppDirectory, SetupLayout.IsInnoUninstallerFile);
         return backup;
     }
 
@@ -41,7 +47,7 @@ public sealed record SetupBackup(string Directory, bool HadService)
         if (System.IO.Directory.Exists(AppCopy))
         {
             if (System.IO.Directory.Exists(layout.AppDirectory)) DeleteContents(layout.AppDirectory, SetupLayout.IsInnoUninstallerFile);
-            MoveTree(AppCopy, layout.AppDirectory, _ => false);
+            CopyTree(AppCopy, layout.AppDirectory);
         }
         if (System.IO.Directory.Exists(DataCopy))
         {
@@ -60,28 +66,17 @@ public sealed record SetupBackup(string Directory, bool HadService)
         foreach (var directory in old) directory.Delete(true);
     }
 
-    public static void CopyTree(string source, string target)
+    public static void CopyTree(string source, string target, Func<string, bool>? skip = null)
     {
         System.IO.Directory.CreateDirectory(target);
         foreach (var file in System.IO.Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
         {
-            var to = Path.Combine(target, Path.GetRelativePath(source, file));
+            var relative = Path.GetRelativePath(source, file);
+            if (skip?.Invoke(relative) == true) continue;
+            var to = Path.Combine(target, relative);
             System.IO.Directory.CreateDirectory(Path.GetDirectoryName(to)!);
             File.Copy(file, to, true);
         }
-    }
-
-    public static void MoveTree(string source, string target, Func<string, bool> keep)
-    {
-        foreach (var file in System.IO.Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories).ToArray())
-        {
-            var relative = Path.GetRelativePath(source, file);
-            if (keep(relative)) continue;
-            var to = Path.Combine(target, relative);
-            System.IO.Directory.CreateDirectory(Path.GetDirectoryName(to)!);
-            File.Move(file, to, true);
-        }
-        RemoveEmptyFolders(source);
     }
 
     static void DeleteContents(string root, Func<string, bool> keep)

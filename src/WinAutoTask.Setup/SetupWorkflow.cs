@@ -13,7 +13,11 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log)
         switch (command.Verb)
         {
             case "check": Check(command.ForUninstall); break;
-            case "prepare": Prepare(); break;
+            case "prepare":
+                if (ResolveOperator(command) == null && command.CurrentOperator)
+                    log.Write("No interactive operator selected. Assign membership in WinAutoTask Operators before using the desktop.");
+                Prepare();
+                break;
             case "install": Install(command); break;
             case "rollback": Rollback(); break;
             case "uninstall": Uninstall(); break;
@@ -46,27 +50,29 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log)
             log.Write("A previous setup did not finish. Restoring its backup first.");
             Rollback();
         }
-        TaskRegistration.Quiesce(layout);
-        bool hadService = ServiceRegistration.StopAndWait(StopTimeout);
-        RunningPrograms.Close(layout, CloseGrace);
-        WritePauseMarker();
+        bool hadService = ServiceRegistration.IsOurs(layout);
+        bool restart = hadService && ServiceRegistration.IsActive();
         try
         {
+            TaskRegistration.Quiesce(layout);
+            ServiceRegistration.StopAndWait(StopTimeout);
+            RunningPrograms.Close(layout, CloseGrace);
+            WritePauseMarker();
             var backup = SetupBackup.Create(layout, hadService, DateTime.UtcNow);
+            SetupBackup.Prune(layout, SetupLayout.KeptBackups);
             log.Write("Backup created: " + Path.GetFileName(backup.Directory));
         }
         catch
         {
-            log.Write("Backup failed. Restoring the previous state.");
+            log.Write("Preparation failed. Restoring the previous state.");
             if (SetupBackup.Pending(layout) != null) Rollback();
             else if (hadService)
             {
-                TaskRegistration.Register(layout);
-                ServiceRegistration.Start();
+                try { TaskRegistration.Register(layout); }
+                finally { if (restart) ServiceRegistration.Start(); }
             }
             throw;
         }
-        SetupBackup.Prune(layout, SetupLayout.KeptBackups);
     }
 
     /// <summary>After files are copied: secure folders, register the service and tasks, and start paused.</summary>
@@ -101,8 +107,12 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log)
     {
         var backup = SetupBackup.Pending(layout);
         if (backup == null) return;
-        if (Directory.Exists(backup.AppCopy)) Directory.Delete(backup.AppCopy, true);
         File.Delete(layout.PendingFile);
+        try { if (Directory.Exists(backup.AppCopy)) Directory.Delete(backup.AppCopy, true); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            log.Write("Completed backup cleanup deferred until pruning.");
+        }
     }
 
     /// <summary>Restores the pending backup. Without a previous service, removes what this setup registered.</summary>

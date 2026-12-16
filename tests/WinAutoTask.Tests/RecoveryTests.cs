@@ -48,6 +48,40 @@ public sealed partial class EngineTests
         Assert.Equal(0,calls);
     }
     [Fact]
+    public void NewMonitorRuleRequiresAnOperatorDecisionDuringAutomaticRecovery()
+    {
+        Ready();
+        engine.StartRecovery(3,false);
+        var monitor=r with{Id=Guid.NewGuid(),Action=ActionKind.MonitorOff};
+        Assert.NotNull(Send(Operation.Save,[r,monitor]).Error);
+        Assert.Null(Send(Operation.Pause).Error);
+        Assert.Null(Send(Operation.Save,[r,monitor]).Error);
+        Assert.True(Read().Data.Paused);
+    }
+    [Fact]
+    public async Task BusyDatabaseAtStartupRetriesWithoutLosingSettings()
+    {
+        Ready();
+        await engine.DisposeAsync();
+        db.Dispose();
+        using var writer = new SqliteConnection(new SqliteConnectionStringBuilder {
+            DataSource=Path.Combine(folder,"state.db"),Pooling=false }.ToString());
+        writer.Open();
+        using(var tx=writer.BeginTransaction())
+        {
+            db=new Store(folder,true,clock.Now,Uptime(),true);
+            Assert.True(db.RetryOpen);
+            engine=new(db,true,new SandboxRegistrar(),clock,Uptime,(_,_)=>throw new InvalidOperationException(),null,()=>active);
+            Assert.Equal("Recovering",Read().Diagnostics!.Mode);
+            tx.Rollback();
+        }
+        Step(1500);
+        Assert.Equal("Normal",Read().Diagnostics!.Mode);
+        Assert.Single(Read().Data.Rules);
+        Assert.Equal(Outcome.Skipped,Assert.Single(Read().History).Status);
+    }
+
+    [Fact]
     public void ManualPauseSurvivesDiskRecovery()
     {
         Ready(); Send(Operation.Pause);

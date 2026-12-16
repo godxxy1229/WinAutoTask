@@ -357,7 +357,10 @@
   <data name="일시 중지" xml:space="preserve"><value>Paused</value></data>
   <data name="일시 중지됨" xml:space="preserve"><value>Paused</value></data>
   <data name="읽기 전용 · 운영자 권한이 필요합니다." xml:space="preserve"><value>Read only · operator rights are required.</value></data>
-  <data name="읽기 전용입니다. 운영자 권한이 있는 계정으로 여세요." xml:space="preserve"><value>Read only. Open the app with an account that has operator rights.</value></data>
+  <data name="읽기 전용입니다. WinAutoTask Operators 그룹에 추가된 계정으로 로그아웃 후 다시 로그인하세요." xml:space="preserve"><value>Read only. Sign out and back in with an account added to the WinAutoTask Operators group.</value></data>
+  <data name="트레이 시작" xml:space="preserve"><value>Start tray</value></data>
+  <data name="일반 사용자 권한으로 다시 열어 트레이를 시작하세요." xml:space="preserve"><value>Reopen as a standard user to start the tray.</value></data>
+  <data name="트레이를 시작하지 못했습니다. 설치 파일을 확인하세요." xml:space="preserve"><value>The tray could not start. Check the installed files.</value></data>
   <data name="임의 지연 종료" xml:space="preserve"><value>Delayed shutdown</value></data>
   <data name="입력 없음" xml:space="preserve"><value>When idle</value></data>
   <data name="입력 없음 {0}분" xml:space="preserve"><value>Idle for {0} min</value></data>
