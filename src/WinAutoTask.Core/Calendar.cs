@@ -1,0 +1,82 @@
+namespace WinAutoTask.Core;
+
+public readonly record struct Occurrence(Schedule Rule, DateTimeOffset Due, string Key);
+
+public static class Planner
+{
+    public static int Bit(DayOfWeek day) => 1 << (((int)day + 6) % 7);
+
+    // A repeated local time belongs to its earlier offset only. A gap has no instant.
+    public static DateTimeOffset? Resolve(DateOnly date, TimeOnly time, TimeZoneInfo zone)
+    {
+        var wall = date.ToDateTime(time, DateTimeKind.Unspecified);
+        if (zone.IsInvalidTime(wall)) return null;
+        var offset = zone.IsAmbiguousTime(wall) ? zone.GetAmbiguousTimeOffsets(wall).Max() : zone.GetUtcOffset(wall);
+        return new DateTimeOffset(wall, offset).ToUniversalTime();
+    }
+
+    public static IEnumerable<Occurrence> Next(Schedule rule, DateTimeOffset after, TimeZoneInfo zone, int count = 1)
+    {
+        if (!rule.Calendar || count <= 0 || rule.Days is < 1 or > 127 || rule.Interval is < 1 or > 3650) yield break;
+        var date = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(after, zone).Date);
+        if (date < rule.Start) date = rule.Start;
+        if (rule.Trigger == Trigger.EveryNDays)
+        {
+            var delta = (date.DayNumber - rule.Start.DayNumber) % rule.Interval;
+            if (delta > 0 && DateOnly.MaxValue.DayNumber - date.DayNumber < rule.Interval - delta) yield break;
+            if (delta > 0) date = date.AddDays(rule.Interval - delta);
+        }
+        for (int left = count * 14 + 14; left > 0; left--)
+        {
+            if (rule.Trigger == Trigger.Once && date != rule.Start) yield break;
+            if ((rule.Trigger != Trigger.Weekly || (rule.Days & Bit(date.DayOfWeek)) != 0) &&
+                Resolve(date, rule.Time, zone) is { } instant && instant > after)
+            {
+                yield return new(rule, instant, FormattableString.Invariant($"{date:yyyyMMdd}/{rule.Time:HHmmss}"));
+                if (--count == 0) yield break;
+            }
+            int step = rule.Trigger == Trigger.EveryNDays ? rule.Interval : 1;
+            if (DateOnly.MaxValue.DayNumber - date.DayNumber < step) yield break;
+            date = date.AddDays(step);
+        }
+    }
+
+    public static IEnumerable<Occurrence> Range(IEnumerable<Schedule> rules, DateTimeOffset after,
+        DateTimeOffset through, TimeZoneInfo zone, int maxPerRule = 400) =>
+        rules.Where(r => r.Enabled).SelectMany(r => Next(r, after, zone, maxPerRule).TakeWhile(o => o.Due <= through))
+            .OrderBy(o => o.Due).ThenBy(o => o.Rule.Id);
+
+    public static bool TooLate(DateTimeOffset due, DateTimeOffset now) => now - due >= TimeSpan.FromSeconds(2);
+    public static uint IdleDelta(uint now, uint input) => unchecked(now - input);
+
+    public static string? ConflictGroup(Schedule r) =>
+        r.Monitor ? "display" : r.Power ? "power" :
+        r.Action is ActionKind.CloseApp or ActionKind.Launch or ActionKind.RestartApp ? "app:" + r.Value.ToUpperInvariant() :
+        r.Action == ActionKind.Volume ? "volume" : null;
+
+    public static bool Overlap(Schedule a, Schedule b)
+    {
+        if (a.Trigger == Trigger.Hotkey && b.Trigger == a.Trigger)
+            return InputKeys.Chord(a.Hotkey).SequenceEqual(InputKeys.Chord(b.Hotkey));
+        if (!a.Calendar || !b.Calendar)
+            return a.Trigger == b.Trigger && a.Minutes == b.Minutes;
+        if (a.Time != b.Time) return false;
+        bool Matches(Schedule s, DateOnly d) => d >= s.Start && s.Trigger switch
+        {
+            Trigger.Once => s.Start == d,
+            Trigger.Weekly => (Bit(d.DayOfWeek) & s.Days) != 0,
+            _ => (d.DayNumber - s.Start.DayNumber) % s.Interval == 0
+        };
+        if (a.Trigger == Trigger.Once) return Matches(b, a.Start);
+        if (b.Trigger == Trigger.Once) return Matches(a, b.Start);
+        if (a.Trigger == Trigger.Weekly && b.Trigger == Trigger.Weekly) return (a.Days & b.Days) != 0;
+        if (a.Trigger == Trigger.Weekly || b.Trigger == Trigger.Weekly)
+        {
+            var (w, n) = a.Trigger == Trigger.Weekly ? (a, b) : (b, a);
+            return Enumerable.Range(0, 7).Any(i => (w.Days & Bit((DayOfWeek)(((int)n.Start.DayOfWeek + i * n.Interval) % 7))) != 0);
+        }
+        int x = a.Interval, y = b.Interval;
+        while (y > 0) (x, y) = (y, x % y);
+        return (a.Start.DayNumber - b.Start.DayNumber) % x == 0;
+    }
+}

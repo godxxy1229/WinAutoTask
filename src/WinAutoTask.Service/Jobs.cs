@@ -1,0 +1,169 @@
+using WinAutoTask.Core;
+
+namespace WinAutoTask.Service;
+
+public sealed partial class Coordinator
+{
+    sealed class Job(Occurrence o, DateTimeOffset target)
+    {
+        public Occurrence O = o;
+        public DateTimeOffset Target = target;
+        public bool Sent, Prompt, Deferred, Approved, Canceled;
+        public int SessionId = -1;
+        public DateTimeOffset Expires;
+        public CancellationTokenSource Cancel = new();
+        public Task<Result>? Work;
+    }
+    readonly HashSet<string> announced = [];
+    readonly Queue<Dispatch> notices = [];
+    void Start(Occurrence o)
+    {
+        var rule = o.Rule;
+        if(!Eligible(rule)){store.Finish(o,Result.Skip("복구 후 모니터 예약만 실행"),Now);return;}
+        if(pending.Count>=256){store.Finish(o,Result.Skip("동시 실행 한도"),Now);return;}
+        if (demo) { store.Finish(o, Result.Ok("모의 실행 · 장치 제어 없음"), Now); return; }
+        if (rule.Action == ActionKind.Wake)
+        {
+            store.Finish(o, Result.Unknown("깨우기 예약 도달 · 물리 상태 미확인"), Now);
+            return;
+        }
+        var target = o.Due;
+        if (rule.Action == ActionKind.RandomShutdown) target = target.AddSeconds(Random.Shared.Next(1, int.Parse(rule.Value) * 60));
+        if (rule.Power && rule.Warn) target = target.AddSeconds(60);
+        pending.Add(Guid.NewGuid(), new(o, target) { Prompt = rule.Power && rule.Warn });
+        NotifyAgent();
+    }
+    void Complete(Guid id, Result result)
+    {
+        if (!pending.Remove(id, out var j)) return;
+        j.Cancel.Cancel();
+        Audit.Log($"finish {j.O.Rule.Id:N} {result.Status}");
+        j.Cancel.Dispose();
+        store.Finish(j.O, result, Now);
+    }
+    void Announce(DateTimeOffset now)
+    {
+        if (blocked || restricted || !Online || active!.Locked || !State.Settings.EarlyNotice || demo) return;
+        foreach (var item in queue.UnorderedItems)
+        {
+            var o = item.Element;
+            if (o.Rule.Action is not (ActionKind.Shutdown or ActionKind.Restart) ||
+                (o.Due - now).TotalSeconds is < 598 or > 600) continue;
+            if (!announced.Add(o.Rule.Id + "/" + o.Key)) continue;
+            if (announced.Count > 1024) announced.Remove(announced.First());
+            while(notices.Count>=256 || notices.TryPeek(out var notice) && notice.Expires<now)notices.Dequeue();
+            notices.Enqueue(new(Guid.NewGuid(), o.Rule.Id, State.Generation, now.AddSeconds(3), o.Rule, Early: true));
+            NotifyAgent();
+        }
+    }
+    void ProcessJobs(DateTimeOffset now)
+    {
+        Announce(now);
+        foreach (var (id, j) in pending.ToArray())
+        {
+            var r = j.O.Rule;
+            if (j.Work != null)
+            {
+                if (j.Work.IsCompleted) Complete(id, j.Work.IsCompletedSuccessfully ? j.Work.Result : Result.Unknown("실행기 오류"));
+                else if (now > j.Expires) Complete(id, Result.Unknown("장치 응답 제한 시간 초과"));
+                continue;
+            }
+            if (j.Sent)
+            {
+                if (j.Canceled && (!Online || agentGeneration == State.Generation))
+                    Complete(id, Result.Unknown("취소 요청 · 완료 여부 미확인"));
+                else if (now > j.Expires)
+                    Complete(id, j.Prompt ? Result.Skip("경고 확인 만료") : Result.Unknown("트레이 응답 없음"));
+                continue;
+            }
+            if (blocked || j.Canceled || (r.Trigger == Trigger.Idle && (!Online || active?.IdleSeconds == null ||
+                active.IdleSeconds < r.Minutes * 60L || idleEpoch.GetValueOrDefault(r.Id) != active.Id + "/" + active.InputEpoch)))
+            { Complete(id, Result.Skip("중지 또는 유휴 조건 변경")); continue; }
+            var due = j.Prompt ? j.Target.AddSeconds(-60) : j.Target;
+            if (now < due) continue;
+            if (Planner.TooLate(due, now)) { Complete(id, Result.Skip("실행 시각 경과")); continue; }
+            bool session = r.Action is ActionKind.Keys or ActionKind.Click or ActionKind.LogOff or ActionKind.Notice or ActionKind.Sound
+                or ActionKind.Volume or ActionKind.Launch or ActionKind.RestartApp or ActionKind.CloseApp;
+            if (j.Prompt || session || (r.Monitor && Online && !active!.Locked))
+            {
+                if (!Online || active!.Locked) Complete(id, Result.Skip("응답 가능한 콘솔 세션 없음"));
+                continue;
+            }
+            if (r.Monitor && (string.IsNullOrEmpty(hardware) || !State.VerifiedDisplays.Contains(hardware)))
+            { Complete(id, Result.Skip("무인 모니터 제어 미검증")); continue; }
+            j.Expires = now.AddSeconds(r.Action == ActionKind.SyncTime ? 15 : 8);
+            j.Cancel.CancelAfter(j.Expires - now);
+            var cancel = j.Cancel.Token;
+            j.Work = Task.Run(async () => await execute(r, cancel), cancel);
+        }
+    }
+    Response SessionRequest(Request req, Peer peer)
+    {
+        var now = Now;
+        ObserveRollback(now);
+        if (req.Op != Operation.Pulse)
+        {
+            if (req.Token == null || !pending.TryGetValue(req.Token.Value, out var j) || !j.Sent ||
+                j.SessionId != peer.SessionId || j.Expires < now) return new("회차 만료");
+            if (j.Prompt && req.Op == Operation.Confirm && !blocked && !j.Canceled && Online && active?.Id == j.SessionId && !active.Locked)
+            {
+                if (Math.Abs((now - cursor).TotalMilliseconds - (awake() - lastAwake)) > 1200)
+                {
+                    Complete(req.Token.Value, Result.Skip("시각 변경 또는 복귀로 취소"));
+                    return new("회차 만료");
+                }
+                if (req.Defer && !j.Deferred)
+                {
+                    j.Deferred = true; j.Sent = false; j.Target = j.Target.AddMinutes(10);
+                }
+                else if (!req.Defer && now >= j.Target.AddMilliseconds(-300) && now < j.Target.AddSeconds(2) && Online && active?.Locked == false)
+                {
+                    j.Prompt = false; j.Approved = true; j.Sent = false;
+                }
+                else { Complete(req.Token.Value, Result.Skip("전원 확인 무효")); return new(); }
+                // A deferred prompt and a subsequent logoff are distinct deliveries. Never reuse a consumed token.
+                pending.Remove(req.Token.Value);
+                pending.Add(Guid.NewGuid(), j);
+            }
+            else if (req.Result is { } result && Enum.IsDefined(result.Status))
+            {
+                var safe = AgentMessages.All.Contains(result.Reason) ? result.Reason : "실행 결과 수신";
+                Complete(req.Token.Value, result with { Reason = safe });
+            }
+            else return new("유효하지 않은 응답");
+            return new();
+        }
+        if (req.Session is not { } s || s.Id != peer.SessionId || s.InputEpoch is not { Length: <= 64 } ||
+            s.IdleSeconds is < 0 or > 315360000 || s.HotkeyError?.Length > 100) return new("잘못된 세션");
+        active = s; lastAgent = now;
+        agentGeneration = (int)req.Version;
+        List<Dispatch> tasks = [];
+        var hotkeys = blocked || restricted ? [] : State.Rules.Where(r => r.Enabled && r.Trigger == Trigger.Hotkey).ToArray();
+        if (!blocked && !s.Locked && req.Version == State.Generation)
+        {
+            foreach (var key in (req.Keys ?? []).Distinct().Take(8))
+            {
+                if (hotkeys.FirstOrDefault(r => r.Id == key) is not { } rule) continue;
+                var o = new Occurrence(rule, now, "key/" + req.RequestId.ToString("N"));
+                if (store.Claim(o, now)) Start(o);
+            }
+            while (notices.TryDequeue(out var n)) if (n.Expires >= now && n.Generation == State.Generation) tasks.Add(n);
+            foreach (var (id, j) in pending)
+            {
+                if (j.Canceled || j.Sent || j.Work != null) continue;
+                if (j.O.Rule.Trigger == Trigger.Idle && (s.IdleSeconds is not long seconds ||
+                    seconds < j.O.Rule.Minutes * 60L || idleEpoch.GetValueOrDefault(j.O.Rule.Id) != s.Id + "/" + s.InputEpoch)) continue;
+                var due = j.Prompt ? j.Target.AddSeconds(-60) : j.Target;
+                if (now < due || Planner.TooLate(due, now)) continue;
+                var r = j.O.Rule;
+                if (!j.Prompt && (r.Power && r.Action != ActionKind.LogOff || r.Action == ActionKind.SyncTime)) continue;
+                j.Sent = true; j.SessionId = s.Id;
+                j.Expires = j.Prompt ? j.Target.AddSeconds(2) : now.AddSeconds(r.Action == ActionKind.Keys ? 310 : 20);
+                tasks.Add(new(id, r.Id, State.Generation, j.Prompt ? j.Target : j.Expires, r, j.Prompt, j.Deferred));
+            }
+        }
+        return new(Jobs: tasks.ToArray(), Generation: State.Generation, Hotkeys: hotkeys, Paused: blocked, DoubleClick: State.Settings.DoubleClick,
+            CanEdit: peer.Operator, Signal:revision, MonitorOnly:restricted, FastPulse:pending.Count>0||hotkeys.Length>0||
+                (!blocked && State.Rules.Any(r=>r.Enabled && r.Trigger==Trigger.Idle)));
+    }
+}

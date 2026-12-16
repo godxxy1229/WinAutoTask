@@ -1,0 +1,196 @@
+using System.Diagnostics;
+using Microsoft.Data.Sqlite;
+using WinAutoTask.Core;
+
+namespace WinAutoTask.Service;
+
+// The running sentinel is removed only on a clean stop. Use one timestamp per failed instance,
+// including a hang that the external health checker managed to stop gracefully.
+internal sealed class RestartHistory(string root)
+{
+    string Running => Path.Combine(root,"running");
+    string Watchdog => Path.Combine(root,"watchdog-restart");
+    string History => Path.Combine(root,"failures");
+    static long Read(string path)=> File.Exists(path) && long.TryParse(File.ReadAllText(path),out var t)?t:0;
+    internal int Begin(DateTimeOffset now,long bootMs)
+    {
+        long time=now.ToUnixTimeSeconds(),from=Math.Max(time-600,time-bootMs/1000-2);
+        var failures=File.Exists(History)?File.ReadAllLines(History).Select(x=>long.TryParse(x,out var t)?t:0)
+            .Where(t=>t>=from && t<=time).TakeLast(3).ToList():[];
+        if(new[]{Read(Running),Read(Watchdog)}.Any(t=>t>=from&&t<=time))failures.Add(time);
+        File.WriteAllLines(History,failures.TakeLast(3).Select(n=>n.ToString()));
+        File.Delete(Watchdog);
+        Beat(now);
+        return Math.Min(failures.Count,3);
+    }
+    internal void Beat(DateTimeOffset now)=>File.WriteAllText(Running,now.ToUnixTimeSeconds().ToString());
+    internal void CleanStop()=>File.Delete(Running);
+}
+
+public sealed partial class Coordinator
+{
+    bool restricted,lowDisk,transient,pauseRequested;
+    int attempts,recentFailures;
+    long nextProbe;
+    readonly long initialTick=Environment.TickCount64;
+    long cpuTick,privateBytes;
+    int handles,threads;
+    double cpuPercent;
+    TimeSpan used;
+    string[] snapshots=[];
+    DateTimeOffset? lastBackup;
+    long nextScan;
+    bool Eligible(Schedule rule)=>!restricted || rule.Calendar && rule.Monitor;
+    internal void StartRecovery(int failures,bool spaceLow)
+    {
+        recentFailures=failures;
+        if(failures>=3 && !store.Unavailable)
+        {
+            try { store.Restrict(); restricted=true; Reconcile(); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Protect(false); }
+        }
+        DiskStatus(spaceLow?0:long.MaxValue);
+    }
+    internal void DiskStatus(long available)
+    {
+        lock(gate)
+        {
+            if(available<100L*1024*1024)
+            {
+                if(!lowDisk){lowDisk=true;Protect(true);}
+            }
+            else if(lowDisk && available>=500L*1024*1024){lowDisk=false;nextProbe=0;}
+        }
+    }
+    public void StorageError(SqliteException e)
+    {
+        lock(gate)
+        {
+            if (e.SqliteErrorCode is 5 or 6 && !store.Unavailable &&
+                (pauseRequested || File.Exists(Path.Combine(store.Root,"paused")) == State.Paused))
+            {
+                if (!fault || transient)
+                {
+                    if(!transient) Audit.Log("SQLite contention");
+                    transient=true;
+                    nextProbe=awake()+Math.Min(5000,200L<<attempts);
+                    attempts=Math.Min(5,attempts+1);
+                }
+                return;
+            }
+            Protect(e.SqliteErrorCode == 13);
+        }
+    }
+    void Protect(bool recoverable)
+    {
+        if(fault && (!transient || recoverable))return;
+        if(recoverable)
+        {
+            try{ store.Restrict(); restricted=true; }
+            catch(Exception e) when(e is IOException or UnauthorizedAccessException){recoverable=false;}
+        }
+        fault=true;
+        transient=recoverable;
+        nextProbe=awake()+5000;
+        foreach(var j in pending.Values){j.Canceled=true;j.Cancel.Cancel();}
+        if(!recoverable)try{store.MarkPaused();}catch(Exception e)when(e is IOException or UnauthorizedAccessException){}
+        Audit.Log("Protected stop");
+        Reconcile();
+    }
+    bool TryRecover()
+    {
+        if(!transient || lowDisk || awake()<nextProbe)return false;
+        nextProbe=awake()+5000;
+        if (pauseRequested)
+        {
+            store.Save(State with { Paused=true, Until=null, Generation=State.Generation+1 });
+            pauseRequested=false;
+        }
+        if(!store.Probe()) { Protect(false); return false; }
+        var time=Now;
+        ObserveRollback(time);
+        if(time>cursor)Missed(cursor,time,"서비스 또는 시계 공백");
+        foreach(var (id,j) in pending.ToArray())
+            Complete(id,j.Sent||j.Work!=null?Result.Unknown("중단 후 결과 미확인"):Result.Skip("서비스 또는 시계 공백"));
+        fault=transient=false;
+        attempts=0;
+        cursor=time;lastAwake=awake();
+        Rebuild();Reconcile();
+        return true;
+    }
+    internal int DelayMilliseconds
+    {
+        get
+        {
+            lock(gate)
+            {
+                if(fault||transient)return 500;
+                if(pending.Count>0 || State.Rules.Any(r=>r.Enabled&&!r.Calendar))return 250;
+                if(queue.TryPeek(out _,out var due))return (int)Math.Clamp((due-Now).TotalMilliseconds,50,1000);
+                return 1000;
+            }
+        }
+    }
+    internal void SafeTick()
+    {
+        try{Tick();}
+        catch(SqliteException e){StorageError(e);}
+        catch(Exception e)when(e is IOException or UnauthorizedAccessException){StopOnFault();}
+    }
+    Diagnostics Metrics(bool op)
+    {
+        long tick=Environment.TickCount64;
+        if(cpuTick==0||tick-cpuTick>=2500)
+        {
+            using var p=Process.GetCurrentProcess();
+            var current=p.TotalProcessorTime;
+            if(cpuTick>0)cpuPercent=Math.Max(0,(current-used).TotalMilliseconds*100/(tick-cpuTick)/Environment.ProcessorCount);
+            used=current;cpuTick=tick;
+            privateBytes=p.PrivateMemorySize64;handles=p.HandleCount;threads=p.Threads.Count;
+        }
+        if (fault && !transient)
+        {
+            // No further DB writes are possible. Wait for local workers before allowing restore.
+            foreach (var (id, job) in pending.ToArray())
+            {
+                if (job.Work is { IsCompleted:false } || (job.Sent && Online && Now < job.Expires)) continue;
+                job.Cancel.Dispose();
+                pending.Remove(id);
+            }
+        }
+        if(tick>=nextScan)
+        {
+            snapshots=store.Snapshots();
+            lastBackup=snapshots.Length==0?null:File.GetLastWriteTimeUtc(Path.Combine(store.Root,snapshots[0]));
+            nextScan=tick+10000;
+        }
+        var mode=store.Unavailable || highWater!=null || store.Uncertain?"NeedsOperator":
+            lowDisk||fault?"Protected":transient?"Recovering":restricted&&!State.Paused?"MonitorOnly":"Normal";
+        var detail=store.Unavailable?"저장소를 열 수 없습니다. 백업을 확인하세요.":lowDisk?"디스크 여유 공간 부족":
+            highWater!=null?"시계 역행 · 기존 시각까지 대기":store.Uncertain?"중지 기록 불일치 · 운영자 확인 필요":
+            fault?"저장소 이상 · 전체 실행 차단":transient?"저장소 응답 대기":mode=="MonitorOnly"?"복구 후 모니터 예약만 실행":"";
+        return new(mode,detail,(tick-initialTick)/1000,uptime()/1000,cpuPercent,privateBytes,handles,threads,lastBackup,
+            op?snapshots:[],recentFailures,op && (State.Paused||fault) && !lowDisk && pending.Count==0 && backup is not {IsCompleted:false});
+    }
+    Response Restore(Request request)
+    {
+        if(!Metrics(true).CanRestore || request.Version!=State.Version || request.BackupName==null)return new("중지 후 백업을 다시 선택하세요.");
+        try
+        {
+            store.Restore(request.BackupName,Now,uptime());
+            restricted=fault=transient=maintenanceFailed=pauseRequested=false;
+            highWater=null;
+            cursor=Now;lastAwake=awake();
+            replies.Clear();afterBoot.Clear();idleEpoch.Clear();notices.Clear();
+            Rebuild();Reconcile();
+            Audit.Log("Backup restored paused");
+            return new();
+        }
+        catch(Exception e)
+        {
+            Audit.Log("Restore failed "+e.GetType().Name);
+            if(store.Unavailable)StopOnFault();
+            return new("백업 복원 실패 · 원본 보관");
+        }
+    }
+}

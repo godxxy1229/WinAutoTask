@@ -1,0 +1,42 @@
+[CmdletBinding()]
+param([string]$Output='artifacts\beta1')
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version Latest
+$prev=$env:WAT_TEST_LANGUAGE
+Push-Location (Join-Path $PSScriptRoot '..')
+try {
+    $target=(Resolve-Path -LiteralPath $Output).Path
+    $out=Join-Path (Get-Location) ('artifacts\smoke-'+[guid]::NewGuid().ToString('N'))
+    $harness=Join-Path $out 'runner'
+    dotnet publish tests/WinAutoTask.UiChecks -c Release -r win-x64 --self-contained true -p:RestoreLockedMode=true -o $harness
+    if($LASTEXITCODE){throw 'UI harness publish failed'}
+    foreach($flavor in 'Lite','Offline'){
+        $app=Join-Path $target "$flavor\app"
+        $expected=@{}
+        foreach($entry in (Get-Content -LiteralPath (Join-Path $target "$flavor\SHA256SUMS"))) {
+            if ($entry -notmatch '^([a-fA-F0-9]{64})  (.+)$') {throw 'Invalid SHA256SUMS'}
+            $expected.Add($Matches[2],$Matches[1])
+        }
+        $files=Get-ChildItem -File -Recurse -LiteralPath $app
+        if ($files.Count -ne $expected.Count) {throw 'File count mismatch'}
+        foreach($file in $files) {
+            $relative=$file.FullName.Substring($app.Length+1)
+            if ((Get-FileHash -LiteralPath $file.FullName).Hash -ne $expected[$relative]) {throw "Checksum mismatch: $relative"}
+        }
+        Write-Output "PASS $flavor $($files.Count) checksums"
+    }
+    $app=Join-Path $out 'app'
+    Copy-Item -LiteralPath (Join-Path $target 'Offline\app') -Destination $app -Recurse
+    # Test the published libraries without modifying the installer payload.
+    foreach($ext in 'exe','dll','deps.json','runtimeconfig.json'){
+        Copy-Item -LiteralPath (Join-Path $harness "WinAutoTask.UiChecks.$ext") -Destination $app
+    }
+    foreach($lang in 'ko','en'){
+        $env:WAT_TEST_LANGUAGE=$lang
+        & (Join-Path $app 'WinAutoTask.UiChecks.exe') artifacts\screens
+        if($LASTEXITCODE){throw "UI checks failed for $lang"}
+    }
+} finally {
+    $env:WAT_TEST_LANGUAGE=$prev
+    Pop-Location
+}

@@ -1,0 +1,132 @@
+using System.Globalization;
+namespace WinAutoTask.Core;
+
+public static class InputKeys
+{
+    static readonly Dictionary<string, int> Map = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Ctrl"] = 17,
+        ["Control"] = 17,
+        ["ControlKey"] = 17,
+        ["LControlKey"] = 17,
+        ["RControlKey"] = 17,
+        ["Shift"] = 16,
+        ["ShiftKey"] = 16,
+        ["LShiftKey"] = 16,
+        ["RShiftKey"] = 16,
+        ["Alt"] = 18,
+        ["Menu"] = 18,
+        ["LMenu"] = 18,
+        ["RMenu"] = 18,
+        ["LWin"] = 91,
+        ["RWin"] = 91,
+        ["Win"] = 91,
+        ["Space"] = 32,
+        ["Enter"] = 13,
+        ["Return"] = 13,
+        ["Tab"] = 9,
+        ["Escape"] = 27,
+        ["Esc"] = 27,
+        ["Back"] = 8,
+        ["Delete"] = 46,
+        ["End"] = 35,
+        ["Home"] = 36,
+        ["Left"] = 37,
+        ["Up"] = 38,
+        ["Right"] = 39,
+        ["Down"] = 40,
+        ["Insert"] = 45,
+        ["PageUp"] = 33,
+        ["PageDown"] = 34,
+        ["VolumeUp"] = 175,
+        ["VolumeDown"] = 174,
+        ["VolumeMute"] = 173,
+        ["MediaPlayPause"] = 179,
+        ["HanjaMode"] = 25,
+        ["KanaMode"] = 21,
+        ["HangulMode"] = 21
+    };
+    static InputKeys()
+    {
+        for (int k = 65; k <= 90; k++) Map[((char)k).ToString()] = k;
+        for (int i = 0; i < 10; i++) { Map["D" + i] = Map[i.ToString()] = 48 + i; Map["NumPad" + i] = 96 + i; }
+        for (int i = 1; i <= 24; i++) Map["F" + i] = 111 + i;
+    }
+    public static int[] Chord(string text) => text.Split(['.', '+'], StringSplitOptions.TrimEntries)
+        .Select(k => Map.GetValueOrDefault(k)).OrderBy(k => k is 16 or 17 or 18 or 91 ? k : 256).ToArray();
+    public static bool Valid(int[] keys) => keys.Length is > 0 and <= 6 && !keys.Contains(0) && keys.Distinct().Count() == keys.Length;
+    public static (int[] Keys, int Count, int DelayMs)? Sequence(string text)
+    {
+        var a = text.Split('/');
+        var keys = Chord(a[0]);
+        if (!Valid(keys)) return null;
+        if (a.Length == 1) return (keys, 1, 0);
+        if (a.Length != 3 || !int.TryParse(a[1], out int n) || n is < 1 or > 100 ||
+            !decimal.TryParse(a[2], NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var seconds)
+            || seconds is < 0.1m or > 60 || seconds * (n - 1) > 300) return null;
+        return (keys, n, (int)(seconds * 1000));
+    }
+}
+public static class Validation
+{
+    public static bool LocalFile(string path, string suffix) => path.Length is > 3 and <= 512 && char.IsAsciiLetter(path[0])
+        && path[1] == ':' && path[2] == '\\' && !path[2..].Contains(':') && path.IndexOfAny(['*', '?', '"', '<', '>', '|', '/']) < 0
+        && path.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) && !path.Split('\\').Any(x => x is "." or "..");
+
+    public static string? Rule(Schedule r)
+    {
+        if (r.Id == Guid.Empty || string.IsNullOrWhiteSpace(r.Name) || r.Name.Length > 64 || r.Name.Any(char.IsControl))
+            return I18n.T("이름을 1~64자로 입력하세요.");
+        if (!Enum.IsDefined(r.Action) || !Enum.IsDefined(r.Trigger) || r.Value == null || r.Hotkey == null ||
+            r.Value.Length > 512 || r.Hotkey.Length > 120 || r.Value.Any(char.IsControl) || r.Hotkey.Any(char.IsControl)) return I18n.T("동작 또는 값이 올바르지 않습니다.");
+        if (r.Start.Year is < 2000 or > 2099 || r.Time.Ticks % TimeSpan.TicksPerSecond != 0) return I18n.T("2000~2099년의 날짜와 초 단위 시각을 선택하세요.");
+        if (r.Days is < 1 or > 127 || r.Interval is < 1 or > 3650 || r.Minutes is < 1 or > 525600) return I18n.T("요일, 반복 간격 또는 경과 분을 확인하세요.");
+        if (r.Trigger == Trigger.Hotkey)
+        {
+            var k = InputKeys.Chord(r.Hotkey);
+            if (!InputKeys.Valid(k) || k.Length < 2 || k.Count(x => x is not (16 or 17 or 18 or 91)) != 1)
+                return I18n.T("Ctrl+Alt+M처럼 보조 키와 일반 키 하나를 지정하세요.");
+            if (!r.Monitor) return I18n.T("단축키는 모니터 전원에만 사용할 수 있습니다.");
+        }
+        if (r.Action == ActionKind.Wake && !r.Calendar) return I18n.T("깨우기는 날짜와 시각이 필요합니다.");
+        if (r.Elevated && r.Action is not (ActionKind.Launch or ActionKind.RestartApp)) return I18n.T("이 작업은 승격할 수 없습니다.");
+        if (r.Force && r.Action is not (ActionKind.CloseApp or ActionKind.RestartApp)) return I18n.T("종료 대상이 없습니다.");
+        var v = r.Value;
+        switch (r.Action)
+        {
+            case ActionKind.Click:
+                var xy = v.Split('.');
+                return xy.Length == 2 && int.TryParse(xy[0], out _) && int.TryParse(xy[1], out _) ? null : I18n.T("X.Y 형식의 화면 좌표를 입력하세요.");
+            case ActionKind.Volume: return int.TryParse(v, out var vol) && vol is >= 0 and <= 100 ? null : I18n.T("볼륨은 0~100 정수입니다.");
+            case ActionKind.Keys: return InputKeys.Sequence(v) == null ? I18n.T("Ctrl.C 또는 Ctrl.C/3/1 형식의 유효한 키와 횟수·초를 입력하세요.") : null;
+            case ActionKind.RandomShutdown: return int.TryParse(v, out var n) && n is >= 1 and <= 100000 ? null : I18n.T("지연 상한을 1~100000분으로 지정하세요.");
+            case ActionKind.Notice: return string.IsNullOrWhiteSpace(v) ? I18n.T("알림 문구를 입력하세요.") : null;
+            case ActionKind.Sound: return LocalFile(v, ".wav") ? null : I18n.T("로컬 WAV 파일을 지정하세요.");
+            case ActionKind.Launch:
+            case ActionKind.CloseApp:
+            case ActionKind.RestartApp:
+                return LocalFile(v, ".exe") ? null : I18n.T("로컬 EXE 파일의 전체 경로를 지정하세요.");
+            default: return v.Length != 0 ? I18n.T("이 동작은 값이 필요하지 않습니다.") : null;
+        }
+    }
+
+    public static string? All(Schedule[] rules, Preferences settings)
+    {
+        if (rules.Length > 256 || settings.StartWait is < 0 or > 86400) return I18n.T("예약은 256개, 시작 지연은 86,400초까지 가능합니다.");
+        var ids = new HashSet<Guid>();
+        var groups = new Dictionary<string, List<Schedule>>();
+        foreach (var r in rules)
+        {
+            if (r == null || !ids.Add(r.Id)) return I18n.T("예약 ID가 중복되거나 비어 있습니다.");
+            if (Rule(r) is { } error) return error;
+            if (!r.Enabled) continue;
+            if (settings.IgnoreKana && r.Trigger == Trigger.Hotkey && InputKeys.Chord(r.Hotkey).Contains(21)) return I18n.T("한영 키 제외 설정을 확인하세요.");
+            var group = r.Trigger == Trigger.Hotkey ? "hotkey" : Planner.ConflictGroup(r);
+            if (group == null) continue;
+            if (!groups.TryGetValue(group, out var prev)) groups[group] = prev = [];
+            if (prev.Any(x => Planner.Overlap(x, r))) return I18n.T("‘{0}’ 예약이 같은 대상의 다른 예약과 겹칩니다.",r.Name);
+            prev.Add(r);
+        }
+        return null;
+    }
+}

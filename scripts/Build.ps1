@@ -1,0 +1,57 @@
+[CmdletBinding()]
+param(
+    [string]$Output='artifacts\beta1',
+    [string]$Compiler=(Join-Path $env:LOCALAPPDATA 'WinAutoTaskBuild\Inno6\ISCC.exe')
+)
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version Latest
+$root=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+Push-Location $root
+try {
+    $target=[IO.Path]::GetFullPath((Join-Path $root $Output))
+    if(!$target.StartsWith(($root+'\artifacts\'),[StringComparison]::OrdinalIgnoreCase) -or (Test-Path -LiteralPath $target)){throw 'Choose a new directory under artifacts.'}
+    if(!(Test-Path -LiteralPath $Compiler)){throw 'Install Inno Setup 6 and pass -Compiler or run scripts\Get-Compiler.ps1.'}
+    [xml]$props=Get-Content -LiteralPath 'Directory.Build.props' -Raw
+    $version=$props.Project.PropertyGroup.Version
+    $runtimeUrl='https://builds.dotnet.microsoft.com/dotnet/WindowsDesktop/10.0.16/windowsdesktop-runtime-10.0.16-win-x64.exe'
+    $runtimeHash='CB64D47D25E65B95D9A33ACACABC8742BF432DB2CC687E0642765566FC3A3FD3'
+    & "$PSScriptRoot\Check-Resources.ps1"
+    dotnet restore WinAutoTask.slnx -r win-x64 --locked-mode
+    if($LASTEXITCODE){throw 'Restore failed'}
+    dotnet build WinAutoTask.slnx -c Release --no-restore
+    if($LASTEXITCODE){throw 'Build failed'}
+    dotnet test tests/WinAutoTask.Tests -c Release --no-build --logger trx --results-directory artifacts/test-results
+    if($LASTEXITCODE){throw 'Tests failed'}
+    $release=Join-Path $target 'release'
+    New-Item -ItemType Directory -Path $release -Force | Out-Null
+    foreach($variant in 'Lite','Offline'){
+        $app=Join-Path $target "$variant\app"
+        $sc=($variant -eq 'Offline').ToString().ToLowerInvariant()
+        foreach($name in 'Service','Agent','Desktop','Setup'){
+            dotnet publish "src/WinAutoTask.$name" -r win-x64 -c Release --self-contained $sc --no-restore -o $app -p:DebugType=None -p:DebugSymbols=false
+            if($LASTEXITCODE){throw "$variant $name publish failed"}
+        }
+        foreach($part in 'Agent','Service','Desktop','Setup'){
+            if(!(Test-Path -LiteralPath (Join-Path $app "WinAutoTask.$part.exe"))){throw "Missing $part"}
+        }
+        if((Test-Path -LiteralPath (Join-Path $app 'coreclr.dll')) -ne ($variant -eq 'Offline')){throw "Incorrect runtime for $variant"}
+        Copy-Item LICENSE,THIRD-PARTY-NOTICES.txt,README.md,README.ko.md -Destination $app
+        if($variant -eq 'Offline'){
+            $packages=if($env:NUGET_PACKAGES){$env:NUGET_PACKAGES}else{Join-Path $env:USERPROFILE '.nuget\packages'}
+            $ver=((Get-Content (Join-Path $app 'WinAutoTask.Service.runtimeconfig.json') -Raw|ConvertFrom-Json).runtimeOptions.includedFrameworks|Where-Object name -eq Microsoft.NETCore.App).version
+            Copy-Item -LiteralPath (Join-Path $packages "microsoft.netcore.app.runtime.win-x64\$ver\THIRD-PARTY-NOTICES.TXT") -Destination (Join-Path $app 'DOTNET-NOTICES.txt')
+        }
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot Demo.cmd) -Destination (Split-Path $app)
+        Get-ChildItem -LiteralPath $app -Recurse -File | Sort-Object FullName | ForEach-Object {
+            (Get-FileHash -LiteralPath $_.FullName).Hash+'  '+$_.FullName.Substring($app.Length+1)
+        } | Set-Content -Encoding ascii -LiteralPath (Join-Path (Split-Path $app) 'SHA256SUMS')
+        & $Compiler '/Qp' "/DAppSource=$app" "/DOutputRoot=$release" "/DVariant=$variant" "/DRuntimeUrl=$runtimeUrl" "/DRuntimeHash=$runtimeHash" "/DAppVersion=$version" "$root\installer\WinAutoTask.iss"
+        if($LASTEXITCODE){throw "$variant installer build failed"}
+    }
+    $light=Get-Item -LiteralPath (Join-Path $release 'WinAutoTask-Setup-x64.exe')
+    $offline=Get-Item -LiteralPath (Join-Path $release 'WinAutoTask-Offline-x64.exe')
+    if($light.Length -gt 20000000 -or $offline.Length -le $light.Length){throw 'Installer size gate failed'}
+    @($light,$offline) | ForEach-Object {(Get-FileHash -LiteralPath $_.FullName).Hash+'  '+$_.Name} |
+        Set-Content -LiteralPath (Join-Path $release 'SHA256SUMS') -Encoding ascii
+    @($light,$offline) | Select-Object Name,Length
+} finally {Pop-Location}

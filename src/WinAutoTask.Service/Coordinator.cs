@@ -1,0 +1,373 @@
+using WinAutoTask.Core;
+namespace WinAutoTask.Service;
+
+public readonly record struct Peer(bool Operator, bool Agent = false, int SessionId = -1);
+public sealed partial class Coordinator : IAsyncDisposable
+{
+    readonly Store store;
+    readonly IRegistrar registrar;
+    readonly bool demo;
+    readonly TimeProvider clock;
+    readonly DateTimeOffset started;
+    readonly object gate = new();
+    long revision;
+    TaskCompletionSource<long> signal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    void NotifyAgent()
+    {
+        signal.TrySetResult(++revision);
+        signal=new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+    public async Task<Response> Watch(long observed,Peer peer,CancellationToken ct)
+    {
+        if(!peer.Agent||demo)return new("권한 없음");
+        Task<long> next;
+        lock(gate)
+        {
+            if(observed!=revision)return new(Signal:revision);
+            next=signal.Task;
+        }
+        try{return new(Signal:await next.WaitAsync(TimeSpan.FromSeconds(7),ct));}
+        catch(TimeoutException){return new(Signal:observed);}
+    }
+    TimeZoneInfo zone;
+    readonly Dictionary<Guid, (long Version, string? Error)> replies = [];
+    readonly Dictionary<Guid, Job> pending = [];
+    DateTimeOffset zoneCheck;
+    readonly HashSet<Guid> afterBoot = [];
+    readonly Dictionary<Guid, string> idleEpoch = [];
+    readonly PriorityQueue<Occurrence, DateTimeOffset> queue = new();
+    readonly Func<long> uptime;
+    readonly Func<Schedule, CancellationToken, Task<Result>> execute;
+    readonly Func<long> awake;
+    long lastAwake;
+    Task<Registration>? sync;
+    Task? backup;
+    bool repeatSync;
+    DateTimeOffset syncSince;
+    DateTimeOffset cursor, lastAgent, nextMaintenance, checkedAt;
+    DateTimeOffset? highWater;
+    Session? active;
+    Registration registration = new([], 0);
+    bool fault, maintenanceFailed;
+    string? hardware;
+    State State => store.Current;
+    DateTimeOffset Now => clock.GetUtcNow();
+    bool Online => active != null && Now >= lastAgent && Now - lastAgent < TimeSpan.FromSeconds(4);
+    bool blocked => State.Paused || fault || transient || highWater != null;
+    public Coordinator(Store store, bool demo, IRegistrar registrar, TimeProvider clock, Func<long> uptime,
+        Func<Schedule, CancellationToken, Task<Result>> execute, string? hardware = null, Func<long>? awake = null, int failures = 0, bool spaceLow = false)
+    {
+        this.store = store; this.registrar = registrar; this.demo = demo; this.clock = clock; this.uptime = uptime; this.execute = execute;
+        this.hardware = hardware;
+        zone = clock.LocalTimeZone;
+        this.awake = awake ?? (() => clock.GetUtcNow().ToUnixTimeMilliseconds());
+        lastAwake = this.awake();
+        started = cursor = Now;
+        restricted=store.Limited;
+        fault=store.Unavailable;
+        var old = store.Checkpoint;
+        if (old > started.AddSeconds(2)) highWater = old;
+        StartRecovery(failures, spaceLow);
+        if (!fault)
+        {
+            try
+            {
+                if (!State.Paused && old.HasValue && old < started) Missed(old.Value, started, "서비스 중단 중 지나감");
+                store.Cursor(started);
+            }
+            catch (Microsoft.Data.Sqlite.SqliteException e) { StorageError(e); }
+        }
+        nextMaintenance = started.AddMinutes(5);
+        Rebuild();
+        if (sync == null) Reconcile();
+    }
+    public async ValueTask DisposeAsync()
+    {
+        Task? writing;
+        lock (gate)
+        {
+            fault = true;
+            foreach (var job in pending.Values) { job.Cancel.Cancel(); job.Cancel.Dispose(); }
+            pending.Clear();
+            writing = backup;
+        }
+        if (writing != null)
+        {
+            try { await writing.WaitAsync(TimeSpan.FromSeconds(8)); }
+            catch (Exception e) { Audit.Log("Backup shutdown " + e.GetType().Name); }
+        }
+    }
+    string[] Issues()
+    {
+        var list = registration.Errors.ToList();
+        if(restricted && !State.Paused)list.Add("복구 후 모니터 예약만 실행");
+        if(transient)list.Add("저장소 응답 대기");
+        if (fault) list.Add("저장소 이상 · 전체 실행 차단");
+        if (store.Uncertain) list.Add("중지 기록 불일치 · 운영자 확인 필요");
+        if (maintenanceFailed) list.Add("백업 실패 · 저장소 확인");
+        if (highWater != null) list.Add("시계 역행 · 기존 시각까지 대기");
+        if (pending.Values.Any(j => j.Canceled)) list.Add("진행 중인 작업 취소 확인 필요");
+        if (State.Paused && Online && agentGeneration != State.Generation) list.Add("트레이 중지 응답 대기 중");
+        if (!Online && agentGeneration >= 0 && State.Paused && agentGeneration != State.Generation) list.Add("트레이 연결 끊김 · 중지 응답 미확인");
+        return list.ToArray();
+    }
+    int agentGeneration = -1;
+    void Reconcile()
+    {
+        NotifyAgent();
+        checkedAt = Now;
+        var snapshot = State with { Paused = blocked || restricted };
+        if (demo) { registration = new([], 0); return; }
+        if (sync != null) { repeatSync = true; return; }
+        syncSince = Now;
+        registration = new(["Windows 예약 대조 중"], -1);
+        sync = Task.Run(() => registrar.Apply(snapshot));
+    }
+    void CheckBackground(DateTimeOffset now)
+    {
+        if (sync?.IsCompleted == true)
+        {
+            registration = sync.IsCompletedSuccessfully ? sync.Result : new(["Windows 예약 상태 확인 실패"], -1);
+            if (sync.IsFaulted) _ = sync.Exception;
+            sync = null;
+            if (repeatSync) { repeatSync = false; Reconcile(); }
+        }
+        else if (sync != null && now - syncSince > TimeSpan.FromSeconds(10)) registration = new(["Windows 예약 응답 지연 · 중지 결과 미확인"], -1);
+        if (backup?.IsCompleted == true)
+        {
+            maintenanceFailed = backup.IsFaulted; nextScan=0;
+            if (backup.IsFaulted) _ = backup.Exception;
+            backup = null;
+        }
+    }
+    public void StopOnFault() { lock(gate)Protect(false); }
+    public Response Handle(Request req, Peer peer)
+    {
+        if (req.Op == Operation.Backup && peer.Operator)
+        {
+            Task task;
+            lock (gate)
+            {
+                if (fault || backup is { IsCompleted: false }) return new("저장소 확인 또는 백업 진행 중");
+                task = backup = store.BackupAsync(Now);nextScan=0;
+            }
+            try { return task.Wait(TimeSpan.FromSeconds(8)) ? new() : new("백업 진행 중 · 나중에 확인하세요."); }
+            catch { return new("백업 실패 · 저장소 확인"); }
+        }
+        lock (gate)
+        {
+            var now = Now;
+            if (req.Op == Operation.Health) return new(fault ? "저장소 오류" : null);
+            if (req.Op == Operation.Read)
+            {
+                var visible = fault ? State with { Paused = true, Until = null } : State;
+                var state = peer.Operator ? visible : visible with { Rules = visible.Rules.Select(r => r with { Name = r.Label, Value = "", Hotkey = "" }).ToArray(), VerifiedDisplays = [] };
+                return new(View: new(state, started, now, demo, peer.Operator, Online,
+                    peer.Operator ? Issues() : Issues().Length > 0 ? ["운영자 확인 필요"] : [],
+                    fault||transient?[]:store.History(req.Page, req.Filter), peer.Operator ? hardware ?? "" : "", registration.Count, active?.HotkeyError, highWater != null, Metrics(peer.Operator)));
+            }
+            if (req.Op is Operation.Pulse or Operation.Report or Operation.Confirm)
+            {
+                if (!peer.Agent || demo) return new("권한 없음");
+                return SessionRequest(req, peer);
+            }
+            if (!peer.Operator) return new("운영자 권한이 필요합니다.");
+            if(req.Op==Operation.Restore)return Restore(req);
+            if (replies.TryGetValue(req.RequestId, out var cached)) return new(cached.Error);
+            if (fault||transient)
+            {
+                if(req.Op==Operation.Pause)
+                {
+                    pauseRequested = true;
+                    store.MarkPaused();
+                    if (transient) nextProbe = 0;
+                }
+                if (req.Op is Operation.Pause or Operation.Reconcile) { Reconcile(); return new("실행 차단 중 · Windows 예약 확인 중"); }
+                return new("저장소 오류 · 복구 후 다시 시작하세요.");
+            }
+            if (req.Op != Operation.Pause && req.Version != State.Version) return new("설정이 변경됐습니다. 새로 고친 뒤 다시 시도하세요.");
+            string? error = Change(req, now);
+            replies[req.RequestId] = (State.Version, error);
+            if (replies.Count > 128) replies.Remove(replies.Keys.First());
+            return new(error);
+        }
+    }
+    void ObserveRollback(DateTimeOffset now)
+    {
+        if (highWater != null || now >= cursor.AddSeconds(-2)) return;
+        highWater = cursor;
+        store.Cursor(cursor);
+        foreach (var (id, job) in pending.ToArray())
+        {
+            job.Cancel.Cancel();
+            Complete(id, job.Work != null || job.Sent && !job.Prompt
+                ? Result.Unknown("시각 변경 · 결과 미확인") : Result.Skip("시각 변경으로 취소"));
+        }
+        notices.Clear();
+        Reconcile();
+    }
+    string? Change(Request req, DateTimeOffset now)
+    {
+        ObserveRollback(now);
+        State next = State;
+        switch (req.Op)
+        {
+            case Operation.AcceptClock:
+                if(highWater==null)return "시각 확인이 필요하지 않습니다.";
+                store.MarkPaused();
+                store.ResetClock(now);
+                highWater=null;cursor=now;
+                next=State with{Paused=true,Until=null};
+                break;
+            case Operation.Pause:
+                if (req.Until is { } end && (end <= now || end > now.AddDays(2))) return "기한이 유효하지 않습니다.";
+                store.MarkPaused();
+                next = State with { Paused = true, Until = req.Until };
+                break;
+            case Operation.Resume:
+                if (highWater != null) return "시계가 이전으로 변경됐습니다. 시간을 확인하세요.";
+                if (pending.Values.Any(j => j.Canceled)) return "진행 중인 작업을 확인하세요.";
+                next = State with { Paused = false, Until = null };
+                break;
+            case Operation.Save:
+            case Operation.Settings:
+                var rules = req.Rules ?? State.Rules;
+                var prefs = req.Settings ?? State.Settings;
+                if (Validation.All(rules, prefs) is { } error) return error;
+                if (Json.Write(rules).Length > 400000) return "설정 용량 초과";
+                var before = State.Rules.ToDictionary(r => r.Id);
+                rules = rules.Select(r => r with { Revision = before.TryGetValue(r.Id, out var old) ? old == r ? old.Revision : old.Revision + 1 : 1 }).ToArray();
+                next = State with { Rules = rules, Settings = prefs };
+                break;
+            case Operation.Backup: return "백업 상태 확인 필요";
+            case Operation.Reconcile: Reconcile(); return null;
+            case Operation.VerifyDisplay:
+                if (demo || string.IsNullOrEmpty(hardware) || req.DisplayId != hardware) return "장비 정보를 확인할 수 없습니다.";
+                next = State with { VerifiedDisplays = [hardware] }; break;
+            case Operation.RevokeDisplay: next = State with { VerifiedDisplays = [] }; break;
+            default: return "지원하지 않는 요청입니다.";
+        }
+        bool reset = next.Paused != State.Paused || req.Op is Operation.Pause or Operation.Resume or Operation.RevokeDisplay
+            || pending.Values.Any(j => !next.Rules.Contains(j.O.Rule));
+        next = next with { Generation = State.Generation + (reset ? 1 : 0) };
+        // Account for pre-change deadlines before replacing the queue. Pausing wins over a pending tick.
+        if (now > cursor)
+        {
+            if (next.Paused || State.Paused || now - cursor >= TimeSpan.FromSeconds(2))
+                Missed(cursor, now, "중지 또는 설정 변경 중 경과");
+            else
+                foreach (var due in Planner.Range(State.Rules, cursor, now, zone))
+                {
+                    if (!store.Claim(due, now)) continue;
+                    if (!next.Rules.Contains(due.Rule) || due.Due < started.AddSeconds(State.Settings.StartWait) || blocked)
+                        store.Finish(due, Result.Skip("설정 변경 또는 대기"), now);
+                    else Start(due);
+                }
+        }
+        if (!store.Save(next)) return "저장소 응답 대기";
+        if(req.Op==Operation.Resume && restricted && req.Version>=0){store.Unrestrict();restricted=false;}
+        Audit.Log(req.Op + " rev=" + State.Version + " count=" + State.Rules.Length);
+        foreach (var (token, j) in pending.ToArray())
+        {
+            if (!reset && next.Rules.Contains(j.O.Rule)) continue;
+            j.Cancel.Cancel();
+            if (j.Sent || j.Work != null) j.Canceled = true;
+            else Complete(token, Result.Skip("변경 또는 중지됨"));
+        }
+        cursor = now;
+        lastAwake = awake();
+        store.Cursor(now);
+        afterBoot.Clear(); idleEpoch.Clear();
+        Rebuild();
+        Reconcile();
+        return null;
+    }
+
+    void Rebuild()
+    {
+        queue.Clear();
+        foreach (var r in State.Rules.Where(r => r.Enabled)) Enqueue(r, cursor);
+    }
+    void Enqueue(Schedule rule, DateTimeOffset after)
+    {
+        foreach (var occurrence in Planner.Next(rule, after, zone))
+            queue.Enqueue(occurrence, occurrence.Due);
+    }
+    void Missed(DateTimeOffset from, DateTimeOffset to, string why)
+    {
+        store.SkipBatch(Planner.Range(State.Rules, from, to, zone), to, why);
+    }
+    public void Tick()
+    {
+        lock (gate)
+        {
+            var now = Now;
+            CheckBackground(now);
+            if((fault||transient) && !TryRecover())return;
+            if (now >= zoneCheck)
+            {
+                if (clock == TimeProvider.System) TimeZoneInfo.ClearCachedData();
+                var local = clock.LocalTimeZone;
+                if (zone.Id != local.Id || !zone.HasSameRules(local)) { zone = local; cursor = now; Rebuild(); Reconcile(); }
+                zoneCheck = now.AddMinutes(1);
+            }
+            var monotonic = awake();
+            bool discontinuity = Math.Abs((now - cursor).TotalMilliseconds - (monotonic - lastAwake)) > 1200;
+            lastAwake = monotonic;
+            ObserveRollback(now);
+            if (highWater is { } mark && now >= mark) { highWater = null; cursor = now; Rebuild(); Reconcile(); }
+            if (highWater == null && State.Paused && State.Until <= now && !store.Uncertain && highWater==null && registration.Errors.Length==0 && !pending.Values.Any(j=>j.Canceled) && (agentGeneration<0||agentGeneration==State.Generation))
+                Change(new(Operation.Resume), now);
+            bool gap = discontinuity && now > cursor;
+            if (gap)
+            {
+                Missed(cursor, now, "서비스 또는 시계 공백");
+                cursor = now;
+                Rebuild();
+                foreach (var (id, j) in pending.ToArray())
+                    if (j.Work == null && (j.Prompt || !j.Sent && j.Target <= now)) Complete(id, Result.Skip("복귀 후 만료"));
+            }
+            List<Occurrence> due = [];
+            while (queue.TryPeek(out var o, out var when) && when <= now)
+            {
+                queue.Dequeue(); due.Add(o); Enqueue(o.Rule, when);
+            }
+            foreach (var r in State.Rules.Where(r => r.Enabled && !r.Calendar))
+            {
+                long elapsed = uptime();
+                if (r.Trigger == Trigger.AfterBoot && elapsed >= r.Minutes * 60000L && afterBoot.Add(r.Id))
+                    due.Add(new(r, now.AddMilliseconds(r.Minutes * 60000L - elapsed), "boot/" + store.Boot + "/" + r.Minutes));
+                if (r.Trigger == Trigger.Idle && Online && active is { IdleSeconds: long idle } && idle >= 0)
+                {
+                    long limit = r.Minutes * 60L;
+                    string epoch = active.Id + "/" + active.InputEpoch;
+                    if (idle >= limit && idleEpoch.GetValueOrDefault(r.Id) != epoch)
+                    {
+                        idleEpoch[r.Id] = epoch;
+                        due.Add(new(r, now.AddSeconds(limit - idle), "idle/" + store.Boot + "/" + epoch + "/" + limit));
+                    }
+                    // One claim per distinct input epoch.
+                }
+            }
+            foreach (var o in due)
+            {
+                if (!store.Claim(o, now)) continue;
+                string? reason = blocked ? "전체 일시 중지" : gap || Planner.TooLate(o.Due, now) ? "실행 시각 경과" :
+                    o.Rule.Calendar && o.Due < started.AddSeconds(State.Settings.StartWait) ? "시작 대기 중" :
+                    Planner.ConflictGroup(o.Rule) is string group && (due.Any(d => d.Rule.Id != o.Rule.Id && Planner.ConflictGroup(d.Rule) == group) ||
+                        pending.Values.Any(j => Planner.ConflictGroup(j.O.Rule) == group)) ? "동시 예약 충돌" : null;
+                if (reason != null) { store.Finish(o, Result.Skip(reason), now); continue; }
+                Start(o);
+            }
+            ProcessJobs(now);
+            if (now >= cursor) cursor = now;
+            if (store.Checkpoint == null || now - store.Checkpoint >= TimeSpan.FromSeconds(30) || due.Count > 0) store.Cursor(now);
+            if (now >= nextMaintenance)
+            {
+                if (backup == null) backup = store.BackupAsync(now, true);
+                nextMaintenance = now.AddHours(24);
+            }
+            if (now - checkedAt >= TimeSpan.FromMinutes(15)) Reconcile();
+        }
+    }
+}

@@ -1,0 +1,147 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace WinAutoTask.Core;
+
+public enum Trigger { Weekly, EveryNDays, Once, AfterBoot, Idle, Hotkey }
+public enum ActionKind
+{
+    MonitorOff, MonitorOn, Wake, Sleep, Hibernate, Shutdown, Restart, LogOff, RandomShutdown,
+    Launch, CloseApp, RestartApp, Keys, Click, Volume, Sound, Notice, SyncTime
+}
+public enum Outcome { Success, Failed, Skipped, Unconfirmed }
+public enum Operation { Read, Save, Pause, Resume, Reconcile, Settings, Backup, Pulse, Report, Confirm, Health, VerifyDisplay, RevokeDisplay, Restore, AcceptClock, Watch }
+public enum DisplayMode { SignedOut, Locked, Interactive }
+
+public sealed record Schedule
+{
+    public Guid Id { get; init; } = Guid.NewGuid();
+    public string Name { get; init; } = "";
+    public bool Enabled { get; init; }
+    public Trigger Trigger { get; init; }
+    public DateOnly Start { get; init; } = DateOnly.FromDateTime(DateTime.Today);
+    public TimeOnly Time { get; init; } = new(9, 0);
+    public int Days { get; init; } = 127;
+    public int Interval { get; init; } = 1;
+    public int Minutes { get; init; } = 90;
+    public string Hotkey { get; init; } = "";
+    public ActionKind Action { get; init; }
+    public string Value { get; init; } = "";
+    public bool Warn { get; init; } = true;
+    public bool Elevated { get; init; }
+    public bool Force { get; init; }
+    public int Revision { get; init; }
+    [JsonIgnore] public bool Calendar => Trigger is Trigger.Weekly or Trigger.EveryNDays or Trigger.Once;
+    [JsonIgnore]
+    public bool Power => Action is ActionKind.Shutdown or ActionKind.Restart or ActionKind.LogOff
+        or ActionKind.Hibernate or ActionKind.Sleep or ActionKind.RandomShutdown;
+    [JsonIgnore] public bool Monitor => Action is ActionKind.MonitorOn or ActionKind.MonitorOff;
+    [JsonIgnore] public bool NeedsRegistration => Calendar && (Power || Action == ActionKind.Wake);
+    [JsonIgnore] public string Label => Korean.ActionName(Action);
+    [JsonIgnore]
+    public string When => Trigger switch
+    {
+        Trigger.Weekly => $"{Korean.Week(Days)}  {Time:HH:mm:ss}",
+        Trigger.Once => $"{Start:yyyy-MM-dd}  {Time:HH:mm:ss}",
+        Trigger.EveryNDays => I18n.T("{0}일마다  {1:HH:mm:ss}",Interval,Time),
+        Trigger.AfterBoot => I18n.T("부팅 {0}분 후",Minutes),
+        Trigger.Idle => I18n.T("입력 없음 {0}분",Minutes),
+        _ => Hotkey.Replace('.', '+')
+    };
+}
+
+public static class Korean
+{
+    private static readonly string[] Actions = ["모니터 끄기","모니터 켜기","PC 깨우기","절전","최대 절전","시스템 종료",
+        "다시 시작","로그오프","임의 지연 종료","프로그램 실행","프로그램 종료","프로그램 재시작","키 조합 입력","마우스 클릭",
+        "볼륨 설정","WAV 재생","알림 표시","시간 동기화"];
+    public static string ActionName(ActionKind k) => I18n.T(Enum.IsDefined(k) ? Actions[(int)k] : "알 수 없음");
+    public static string TriggerName(Trigger t) => t switch
+    {
+        Trigger.Weekly => I18n.T("요일별"),
+        Trigger.EveryNDays => I18n.T("N일마다"),
+        Trigger.Once => I18n.T("한 번"),
+        Trigger.AfterBoot => I18n.T("부팅 후"),
+        Trigger.Idle => I18n.T("입력 없음"),
+        _ => I18n.T("단축키")
+    };
+    public static string Week(int mask) => mask switch
+    {
+        127 => I18n.T("매일"),
+        31 => I18n.T("평일"),
+        96 => I18n.T("주말"),
+        _ => string.Join("·", "월화수목금토일".Select((day,i)=>(day,i)).Where(p=>(mask & (1<<p.i))!=0).Select(p=>I18n.T(p.day.ToString())))
+    };
+    public static string Result(Outcome s) => s switch
+    {
+        Outcome.Success => I18n.T("성공"),
+        Outcome.Failed => I18n.T("실패"),
+        Outcome.Skipped => I18n.T("건너뜀"),
+        _ => I18n.T("결과 미확인")
+    };
+}
+
+public sealed record Preferences(int StartWait = 0, bool DoubleClick = false, bool EarlyNotice = false, bool IgnoreKana = true);
+public sealed record Configuration(int Format, Preferences Settings, Schedule[] Rules);
+public sealed record Entry(DateTimeOffset Due, DateTimeOffset At, Guid Id, ActionKind Kind, Outcome Status, string Reason, bool Sent, bool Demo)
+{
+    public string Label => Korean.ActionName(Kind);
+    public string Result => Korean.Result(Status);
+    public string AtLocal => At.ToLocalTime().ToString("MM.dd HH:mm:ss");
+    public string DueLocal => Due.ToLocalTime().ToString("MM.dd HH:mm:ss");
+    public string Delivery => I18n.T(Demo ? "모의 실행" : Sent ? "요청 전달" : "미전달");
+}
+public sealed record Session(int Id, bool Locked, long? IdleSeconds, string InputEpoch, string DisplayId, string? HotkeyError = null);
+public sealed record Dispatch(Guid Token, Guid ScheduleId, int Generation, DateTimeOffset Expires, Schedule Rule, bool Prompt = false, bool Deferred = false, bool Early = false);
+public sealed record Result(Outcome Status, string Reason, bool Sent = false)
+{
+    public static Result Skip(string reason) => new(Outcome.Skipped, reason);
+    public static Result Fail(string reason) => new(Outcome.Failed, reason);
+    public static Result Ok(string reason) => new(Outcome.Success, reason, true);
+    public static Result Unknown(string reason) => new(Outcome.Unconfirmed, reason, true);
+}
+public sealed record State
+{
+    public long Version { get; init; }
+    public int Generation { get; init; }
+    public bool Paused { get; init; } = true;
+    public DateTimeOffset? Until { get; init; }
+    public Preferences Settings { get; init; } = new();
+    public Schedule[] Rules { get; init; } = [];
+    public string[] VerifiedDisplays { get; init; } = [];
+}
+public sealed record Diagnostics(string Mode, string Detail, long UptimeSeconds, long SystemUptimeSeconds, double CpuPercent,
+    long PrivateBytes, int Handles, int Threads, DateTimeOffset? LastBackup, string[] Backups, int RecentFailures, bool CanRestore);
+public sealed record Snapshot(State Data, DateTimeOffset Started, DateTimeOffset Now, bool Demo, bool CanEdit,
+    bool AgentOnline, string[] Issues, Entry[] History, string DisplayId, int ExternalCount, string? AgentError, bool ClockHold = false, Diagnostics? Diagnostics = null);
+public sealed record Request(Operation Op)
+{
+    public Guid RequestId { get; init; } = Guid.NewGuid();
+    public long Version { get; init; } = -1;
+    public Schedule[]? Rules { get; init; }
+    public Preferences? Settings { get; init; }
+    public DateTimeOffset? Until { get; init; }
+    public Session? Session { get; init; }
+    public Guid[]? Keys { get; init; }
+    public Guid? Token { get; init; }
+    public Result? Result { get; init; }
+    public bool Defer { get; init; }
+    public int Page { get; init; }
+    public Outcome? Filter { get; init; }
+    public string? DisplayId { get; init; }
+    public string? BackupName { get; init; }
+}
+public sealed record Response(string? Error = null, Snapshot? View = null, Dispatch[]? Jobs = null, int Generation = 0,
+    Schedule[]? Hotkeys = null, bool Paused = true, bool DoubleClick = false, bool CanEdit = false, long Signal = 0, bool FastPulse = false, bool MonitorOnly = false);
+public static class Json
+{
+    public static readonly JsonSerializerOptions Options = new()
+    {
+        MaxDepth = 16,
+        Converters = { new JsonStringEnumConverter(allowIntegerValues: false) },
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
+    };
+    public static T Read<T>(string text) => JsonSerializer.Deserialize<T>(text, Options) ?? throw new JsonException();
+    public static string Write<T>(T value) => JsonSerializer.Serialize(value, Options);
+}

@@ -1,0 +1,67 @@
+name: Windows release checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: 10.0.405
+      - name: Test source
+        shell: pwsh
+        run: |
+          ./scripts/Check-Resources.ps1
+          dotnet restore WinAutoTask.slnx -r win-x64 --locked-mode
+          if ($LASTEXITCODE) {exit 1}
+          dotnet test tests/WinAutoTask.Tests -c Release --no-restore
+  package:
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: 10.0.405
+      - name: Build Lite and Offline
+        shell: pwsh
+        run: |
+          ./scripts/Get-Compiler.ps1
+          ./scripts/Build.ps1
+      - name: Test both languages and transport
+        shell: pwsh
+        run: |
+          ./scripts/Test-Package.ps1
+          ./scripts/Test-Transport.ps1 -AppDirectory artifacts/beta1/Offline/app
+      - name: Test install, recovery, upgrade, removal and reinstall
+        shell: pwsh
+        run: ./scripts/Check-Installer.ps1 -Release artifacts/beta1/release
+      - name: Attest tested installers
+        uses: actions/attest-build-provenance@43d14bc2b83dec42d39ecae14e916627a18bb661 # v3
+        with:
+          subject-path: artifacts/beta1/release/*.exe
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Windows-x64
+          path: artifacts/beta1/release/*
+          if-no-files-found: error
+          retention-days: 10

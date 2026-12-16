@@ -1,0 +1,162 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Hosting.WindowsServices;
+using System.Diagnostics;
+using System.Security.Principal;
+using System.Runtime.InteropServices;
+using WinAutoTask.Core;
+using WinAutoTask.Windows;
+
+namespace WinAutoTask.Service;
+
+internal static class Program
+{
+    public static async Task<int> Main(string[] args)
+    {
+        bool demo = args is ["--sandbox"];
+        if (args is ["--health"]) return await Health.Check();
+        if (args is [Registrar.HelperArgument]) return Registrar.RunHelper();
+        if (args is ["--signal"])
+        {
+            try { await Transport.Call(new(Operation.Health)); return 0; }
+            catch { return 2; }
+        }
+        if (args is ["--display", string mode, string key] && mode is "on" or "off")
+        {
+            if (!WindowsIdentity.GetCurrent().IsSystem) return 3;
+            return Screens.VerifiedPower(key, mode == "on") ? 0 : 2;
+        }
+        if (!demo && (!WindowsServiceHelpers.IsWindowsService() || !WindowsIdentity.GetCurrent().IsSystem))
+        {
+            Console.Error.WriteLine("서비스 설치 후 사용하세요. 모의 실행은 WinAutoTask.Desktop.exe --demo");
+            return 1;
+        }
+        using var mutex = new Mutex(false, demo ? @"Local\" + Transport.Pipe(true) : @"Global\WinAutoTask.Service", out bool created);
+        if (!created) return 2;
+        var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
+        {
+            DisableDefaults = true,
+            ContentRootPath = AppContext.BaseDirectory,
+            ApplicationName = "WinAutoTask.Service"
+        });
+        builder.Services.AddLogging();
+        if (!demo) builder.Services.AddWindowsService(o => o.ServiceName = Transport.ServiceName);
+        builder.Services.AddHostedService(p => new Worker(demo, p.GetRequiredService<IHostApplicationLifetime>()));
+        using var host = builder.Build();
+        await host.RunAsync();
+        return Environment.ExitCode;
+    }
+}
+internal sealed class Worker(bool demo, IHostApplicationLifetime lifetime) : BackgroundService
+{
+    [DllImport("kernel32.dll")] static extern bool QueryUnbiasedInterruptTime(out ulong time);
+    [DllImport("kernel32.dll")] static extern ulong GetTickCount64();
+    static long Awake() => QueryUnbiasedInterruptTime(out ulong ticks) ? (long)(ticks / 10000) : Environment.TickCount64;
+    static long Uptime() => (long)GetTickCount64();
+    long progress = Awake();
+    protected override async Task ExecuteAsync(CancellationToken stopping)
+    {
+        var root = Path.Combine(Environment.GetFolderPath(demo ? Environment.SpecialFolder.LocalApplicationData :
+            Environment.SpecialFolder.CommonApplicationData), "WinAutoTask", demo ? "Sandbox" : "Data");
+        if (demo && Transport.SandboxId != "") root = Path.Combine(Path.GetTempPath(), "wat-smoke-" + Transport.SandboxId);
+        using var watch = new Timer(_ =>
+        {
+            if (!stopping.IsCancellationRequested && Awake() - Interlocked.Read(ref progress) > 60000)
+                Environment.Exit(12);
+        }, null, TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(10));
+        RestartHistory? history=null;
+        try
+        {
+            Directory.CreateDirectory(root);
+            Audit.Start(root);
+            history=demo?null:new RestartHistory(root);
+            int failures;
+            try { failures=history?.Begin(DateTimeOffset.UtcNow,Uptime())??0; }
+            catch(IOException) { failures=3; Audit.Log("Restart history unavailable"); }
+            long Space(){try{return new DriveInfo(Path.GetPathRoot(root)!).AvailableFreeSpace;}catch(IOException){return 0;}}
+            using var store = new Store(root,demo,DateTimeOffset.UtcNow,Uptime(),true);
+            store.CleanTemporary();
+            string? hardware = demo ? null : Screens.Fingerprint();
+            await using var engine = new Coordinator(store, demo, demo ? new SandboxRegistrar() : new Registrar(), TimeProvider.System,
+                Uptime, (r, ct) => SystemActions.Run(r, hardware, ct), hardware, Awake, failures, Space()<100*1024*1024);
+            var server = new PipeHost(engine, demo);
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(stopping);
+            var listener = server.Listen(cancel.Token);
+            long last = Environment.TickCount64;
+            try
+            {
+                while (!stopping.IsCancellationRequested)
+                {
+                    if (listener.IsCompleted) { await listener; break; }
+                    if (demo && Environment.TickCount64 - server.LastContact > (Transport.SandboxId == "" ? 60000 : 12000)) break;
+                    var now = Environment.TickCount64;
+                    // Resume from system sleep is not an unresponsive scheduling thread.
+                    Interlocked.Exchange(ref progress, Awake());
+                    if ((now - last) >= 30000)
+                    {
+                        engine.DiskStatus(Space());
+                        try{history?.Beat(DateTimeOffset.UtcNow);}catch(IOException){Audit.Log("Restart sentinel unavailable");}
+                        last = now;
+                    }
+                    engine.SafeTick();
+                    await Task.Delay(engine.DelayMilliseconds, stopping);
+                }
+            }
+            finally
+            {
+                cancel.Cancel();
+                try { await listener.WaitAsync(TimeSpan.FromSeconds(4)); } catch (OperationCanceledException) { }
+            }
+        }
+        catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
+        catch (Exception e)
+        {
+            try
+            {
+                string message = "WinAutoTask engine stopped (" + e.GetType().Name + ").";
+                if (!demo) EventLog.WriteEntry("WinAutoTask", message, EventLogEntryType.Error, 101);
+                else Console.Error.WriteLine(message);
+            }
+            catch { }
+            Environment.ExitCode = 11;
+            if (!demo) Environment.Exit(11);
+        }
+        finally {
+            if(stopping.IsCancellationRequested && Environment.ExitCode==0)
+                try{history?.CleanStop();}catch(IOException){}
+            Audit.Log("stop " + Environment.ExitCode); lifetime.StopApplication();
+        }
+    }
+}
+internal static class SystemActions
+{
+    [DllImport("powrprof.dll", SetLastError = true)]
+    static extern bool SetSuspendState(bool hibernate, bool force, bool disableWake);
+    public static async Task<Result> Run(Schedule r, string? hardware, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (r.Action is ActionKind.Sleep or ActionKind.Hibernate)
+            return SetSuspendState(r.Action == ActionKind.Hibernate, false, false) ? Result.Ok("절전 API 응답") : Result.Fail("전원 요청 거부");
+        var start = new ProcessStartInfo { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Environment.SystemDirectory };
+        switch (r.Action)
+        {
+            case ActionKind.MonitorOn or ActionKind.MonitorOff when hardware != null:
+                start.FileName = Environment.ProcessPath!;
+                start.ArgumentList.Add("--display"); start.ArgumentList.Add(r.Action == ActionKind.MonitorOn ? "on" : "off"); start.ArgumentList.Add(hardware);
+                break;
+            case ActionKind.SyncTime:
+                start.FileName = Path.Combine(Environment.SystemDirectory, "w32tm.exe"); start.ArgumentList.Add("/resync"); break;
+            case ActionKind.Shutdown or ActionKind.Restart or ActionKind.RandomShutdown:
+                start.FileName = Path.Combine(Environment.SystemDirectory, "shutdown.exe");
+                start.ArgumentList.Add(r.Action == ActionKind.Restart ? "/r" : "/s"); start.ArgumentList.Add("/t"); start.ArgumentList.Add("0"); break;
+            default: return Result.Skip("지원하지 않는 시스템 동작");
+        }
+        ct.ThrowIfCancellationRequested();
+        using var p = Process.Start(start);
+        if (p == null) return Result.Fail("시스템 도구 실행 실패");
+        try { await p.WaitForExitAsync(ct); }
+        catch (OperationCanceledException) { if ((r.Monitor || r.Action==ActionKind.SyncTime) && !p.HasExited) p.Kill(); return Result.Unknown("시스템 응답 없음"); }
+        if (p.ExitCode != 0) return Result.Fail("시스템 도구 오류 " + p.ExitCode);
+        return r.Monitor ? Result.Unknown(AgentMessages.Panel) : r.Power ? Result.Unknown("전원 요청 전달") : Result.Ok("시간 서비스 응답");
+    }
+}

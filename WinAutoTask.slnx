@@ -1,0 +1,10 @@
+<Solution>
+  <Project Path="src/WinAutoTask.Core/WinAutoTask.Core.csproj" />
+  <Project Path="src/WinAutoTask.Windows/WinAutoTask.Windows.csproj" />
+  <Project Path="src/WinAutoTask.Service/WinAutoTask.Service.csproj" />
+  <Project Path="src/WinAutoTask.Setup/WinAutoTask.Setup.csproj" />
+  <Project Path="src/WinAutoTask.Agent/WinAutoTask.Agent.csproj" />
+  <Project Path="src/WinAutoTask.Desktop/WinAutoTask.Desktop.csproj" />
+  <Project Path="tests/WinAutoTask.Tests/WinAutoTask.Tests.csproj" />
+  <Project Path="tests/WinAutoTask.UiChecks/WinAutoTask.UiChecks.csproj" />
+</Solution>

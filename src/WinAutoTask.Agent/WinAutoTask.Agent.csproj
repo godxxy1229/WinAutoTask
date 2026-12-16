@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>WinAutoTask.Agent</RootNamespace>
+    <OutputType>WinExe</OutputType>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationIcon>WinAutoTask.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../WinAutoTask.Core/WinAutoTask.Core.csproj" />
+    <ProjectReference Include="../WinAutoTask.Windows/WinAutoTask.Windows.csproj" />
+  </ItemGroup>
+</Project>
