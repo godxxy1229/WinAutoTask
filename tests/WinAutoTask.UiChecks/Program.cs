@@ -36,7 +36,7 @@ class Program
             Environment.Exit(3);
         }, null, TimeSpan.FromSeconds(TimeLimitSeconds), Timeout.InfiniteTimeSpan);
         // XAML uses the assembly-qualified component paths.
-        var app = new App();
+        var app = new App { OffscreenCheck = true };
         app.InitializeComponent();
         app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
         var window = new MainWindow(true, 0)
@@ -47,7 +47,7 @@ class Program
             Top = -20000,
             ShowActivated = false
         };
-        // Use the dispatcher directly so the production App.OnStartup does not launch a second window.
+        // Only the offscreen demo window belongs to this dispatcher.
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         var frame = new DispatcherFrame();
         int result = 1;
@@ -109,6 +109,7 @@ class Program
     {
         await Until(() => w.Connected, 20000, "sandbox engine did not answer within 20 s");
         await Task.Delay(300);
+        if (Application.Current.Windows.Count != 1) throw new Exception("Unexpected extra window");
         Capture(w, "empty");
         CheckLanguage(w, "home (empty)");
         var checklist = (ItemsControl)w.FindName("Checklist");

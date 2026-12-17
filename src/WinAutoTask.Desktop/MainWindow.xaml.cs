@@ -42,7 +42,7 @@ public partial class MainWindow : Window
         Width = Math.Min(Width, SystemParameters.WorkArea.Width); Height = Math.Min(Height, SystemParameters.WorkArea.Height);
         SizeChanged += (_, _) => Layout();
         Loaded += LoadedUi;
-        Closed += (_, _) => timer.Stop();
+        Closed += (_, _) => { ready = false; timer.Stop(); };
         // A minimized window polls every 30 s. Restoring it refreshes at once.
         timer.Tick += async (_, _) =>
         {
@@ -80,12 +80,14 @@ public partial class MainWindow : Window
         ready = true; Layout(); SelectPage(PageOf(initial));
         if (demo) await StartSandbox();
         await Refresh(true);
+        if (!CanRefresh) return;
         timer.Start();
         if (initial is 2 or 4) NavigateTo(initial);
     }
     async Task StartSandbox()
     {
         try { await Transport.Call(new(Operation.Health), true, 350); return; } catch (Exception) { }
+        if (!CanRefresh) return;
         try
         {
             using var p = Process.Start(new ProcessStartInfo(Transport.Sibling("Service"), "--sandbox")
@@ -94,10 +96,11 @@ public partial class MainWindow : Window
             for (int i = 0; i < 20; i++)
             {
                 await Task.Delay(150);
+                if (!CanRefresh) return;
                 try { await Transport.Call(new(Operation.Health), true, 300); return; } catch (Exception) { }
             }
         }
-        catch (Exception) { SetConnected(false, T("같은 폴더에 모의 엔진이 필요합니다.")); }
+        catch (Exception) { if (CanRefresh) SetConnected(false, T("같은 폴더에 모의 엔진이 필요합니다.")); }
     }
     public void NavigateTo(int command)
     {
@@ -165,14 +168,17 @@ public partial class MainWindow : Window
         WarningText.Text = message;
         if (change && UIElementAutomationPeer.FromElement(WarningText) is { } peer) peer.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
     }
+    bool CanRefresh => ready && !reopening && !Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished;
     async Task Refresh(bool force = false)
     {
-        if (!ready || reopening) return;
+        if (!CanRefresh) return;
         await refreshGate.WaitAsync(); refreshing = true;
         try
         {
+            if (!CanRefresh) return;
             int resultFilter = index == 2 ? HistoryFilter.SelectedIndex : 0;
             var reply = (await Transport.Call(new(Operation.Read) { Page = page, Filter = resultFilter > 0 ? (Outcome)(resultFilter - 1) : null }, demo)).Localized();
+            if (!CanRefresh) return;
             if (reply.Error == T("권한 없음"))
             {
                 SetConnected(false, T("서비스가 요청을 거부했습니다. 서비스와 앱을 같은 버전으로 업데이트하고 로그아웃 후 다시 로그인하세요."));
@@ -240,7 +246,7 @@ public partial class MainWindow : Window
             viewVersion = s.Data.Version;
             Controls();
         }
-        catch (Exception) { SetConnected(false, T("서비스와 연결할 수 없습니다. 설치 및 실행 상태를 확인하세요.")); }
+        catch (Exception) { if (CanRefresh) SetConnected(false, T("서비스와 연결할 수 없습니다. 설치 및 실행 상태를 확인하세요.")); }
         finally { refreshing = false; refreshGate.Release(); }
     }
     static string ModeName(string mode) => mode switch

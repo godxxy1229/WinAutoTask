@@ -9,11 +9,14 @@ namespace WinAutoTask.Desktop;
 
 public partial class App : Application
 {
+    // WPF also queues startup for a test dispatcher that never calls Application.Run.
+    internal bool OffscreenCheck { get; init; }
     Mutex? mutex;
     readonly List<(EventWaitHandle, RegisteredWaitHandle)> handles = [];
     [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int processId);
     protected override void OnStartup(StartupEventArgs e)
     {
+        if (OffscreenCheck) return;
         base.OnStartup(e);
         try { I18n.Refresh(); } catch (Exception) { }
         bool demo = e.Args.Contains("--demo") || (!e.Args.Contains("--live") && Transport.ServicePid() == 0);
