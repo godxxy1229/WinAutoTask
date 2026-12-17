@@ -128,7 +128,7 @@ public partial class MainWindow : Window
         StackPanel[] panels = [Home, Rules, History, Settings, DiagPage];
         for (int i = 0; i < panels.Length; i++) panels[i].Visibility = VisibleIf(i == index);
         PageTitle.Text = ((RadioButton)sender).ToolTip.ToString();
-        NewRule.Visibility = VisibleIf(index <= 1); Scroll.ScrollToTop();
+        HeaderButtons(); Scroll.ScrollToTop();
         if (index != 2) page = 0;
         if (model != null) await Refresh();
     }
@@ -136,10 +136,23 @@ public partial class MainWindow : Window
     void GoHistory(object sender, RoutedEventArgs e) => SelectPage(2);
     bool CanEdit => connected && model?.CanEdit == true && !working;
     bool CanAct => connected && model != null && !working;
+    /// <summary>With no schedules the first-schedule card owns the create action, so Home hides the header copy of it.
+    /// Pause stays available whenever schedules exist or the service reports a problem.</summary>
+    void HeaderButtons()
+    {
+        bool none = connected && model?.Data.Rules.Length == 0;
+        NewRule.Visibility = VisibleIf(index == 1 || index == 0 && !none);
+        bool homeStep = index == 0 && NextStepCard.Visibility == Visibility.Visible;
+        Retry.Visibility = VisibleIf(!homeStep || NextAction.Tag as string != "access");
+        bool resumeOnCard = homeStep && NextAction.Tag as string == "resume";
+        Pause.Visibility = VisibleIf(!resumeOnCard && (!none || model is { } s &&
+            (!s.Data.Paused || s.Data.Until != null || s.Issues.Length > 0 || s.ClockHold || s.Diagnostics is { Mode: not "Normal" })));
+    }
     void Controls()
     {
         Pause.IsEnabled = NewRule.IsEnabled = Actions.IsEnabled = Prefs.IsEnabled = DataActions.IsEnabled = EmptyActions.IsEnabled = CanEdit;
-        Checklist.IsEnabled = CanAct;
+        // Starting the tray, checking permissions again and opening the list do not need editor rights.
+        NextAction.IsEnabled = NextSecondary.IsEnabled = CanAct;
         Verify.IsEnabled = CanEdit && !demo && model?.DisplayId.Length > 0;
         LeaveMonitor.IsEnabled = ClockButton.IsEnabled = DiagBackup.IsEnabled = CanEdit;
         RestoreButton.IsEnabled = CanAct && model?.Diagnostics?.CanRestore == true && BackupList.SelectedItem is string;
@@ -157,13 +170,15 @@ public partial class MainWindow : Window
             AutoStatus.Text = NextName.Text = T("확인할 수 없음"); CountInfo.Text = Runtime.Text = ""; NextTime.Text = "—";
             ServiceStatus.Text = RailStatus.Text = last == null && connecting ? T("연결 중") : T("연결 끊김");
             ServiceStatus.SetResourceReference(ForegroundProperty, "Alert");
-            HomeEmpty.Visibility = Onboarding.Visibility = Visibility.Collapsed;
+            HomeEmpty.Visibility = Onboarding.Visibility = NextStepCard.Visibility = Visibility.Collapsed;
+            Summary.Visibility = TodayCard.Visibility = RecentCard.Visibility = Visibility.Visible;
             Upcoming.ItemsSource = null; Recent.ItemsSource = null; NoLog.Visibility = Visibility.Collapsed;
             List.IsEnabled = Log.IsEnabled = false;
             ModeText.Text = T("연결 끊김"); ModeBadge.SetResourceReference(Border.BackgroundProperty, "Hint");
             ModeText.SetResourceReference(TextBlock.ForegroundProperty, "Alert");
         }
         else List.IsEnabled = Log.IsEnabled = true;
+        HeaderButtons();
         Warning.Visibility = VisibleIf(message.Length > 0);
         WarningText.Text = message;
         if (change && UIElementAutomationPeer.FromElement(WarningText) is { } peer) peer.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
@@ -181,7 +196,7 @@ public partial class MainWindow : Window
             if (!CanRefresh) return;
             if (reply.Error == T("권한 없음"))
             {
-                SetConnected(false, T("서비스가 요청을 거부했습니다. 서비스와 앱을 같은 버전으로 업데이트하고 로그아웃 후 다시 로그인하세요."));
+                SetConnected(false, T("서비스가 요청을 거부했습니다. 서비스와 앱이 같은 버전인지 확인한 뒤 다시 확인을 누르세요."));
                 ServiceStatus.Text = RailStatus.Text = ModeText.Text = T("권한 없음");
                 return;
             }
@@ -190,12 +205,8 @@ public partial class MainWindow : Window
             bool changed = model?.Data.Version != s.Data.Version;
             model = s; vm = new(s); last = DateTime.Now;
             var d = s.Diagnostics;
-            var warnings = s.Issues.ToList();
-            if (s.AgentError != null) warnings.Add(s.AgentError);
-            if (!s.Demo && !s.AgentOnline) warnings.Add(T("활성 콘솔 트레이가 없습니다. 사용자 작업은 실행되지 않습니다."));
-            if (!s.CanEdit) warnings.Add(T("읽기 전용 · 운영자 권한이 필요합니다."));
-            if (d is { Mode: not "Normal" } && d.Detail.Length > 0 && !warnings.Contains(d.Detail)) warnings.Add(d.Detail);
-            SetConnected(true, string.Join("\n", warnings));
+            // The banner carries real faults only. Tray and permission states become the Home next step.
+            SetConnected(true, string.Join("\n", vm.Warnings));
             ServiceStatus.Text = demo ? T("모의 엔진") : T("연결됨");
             ServiceStatus.SetResourceReference(ForegroundProperty, "Good");
             RailStatus.Text = "●  " + (demo ? T("모의 모드") : T("서비스 연결됨"));
@@ -204,24 +215,35 @@ public partial class MainWindow : Window
             bool monitorOnly = d?.Mode == "MonitorOnly", needsOperator = d?.Mode is "NeedsOperator" or "Protected" or "Recovering";
             AutoStatus.Text = s.ClockHold ? T("시각 확인 필요") : s.Data.Paused ? (s.Issues.Length > 0 ? T("중지 확인 필요") : T("일시 중지")) :
                 monitorOnly ? T("모니터 전용") : needsOperator ? ModeName(d!.Mode) : T("사용 중");
-            AutoStatus.SetResourceReference(ForegroundProperty, s.Data.Paused || s.ClockHold || monitorOnly || needsOperator ? "Alert" : "Ink");
+            int enabled = vm.Enabled;
+            bool none = s.Data.Rules.Length == 0;
+            // A clean install is paused with nothing to run. That is shown as a calm status.
+            AutoStatus.SetResourceReference(ForegroundProperty, s.Data.Paused && enabled > 0 || s.ClockHold || monitorOnly || needsOperator ? "Alert" : "Ink");
             Pause.Content = s.Data.Paused ? T("자동화 재개") : T("모두 일시 중지");
-            int enabled = s.Data.Rules.Count(r => r.Enabled);
             CountInfo.Text = s.Data.Paused ? s.Data.Until is { } end ? T("{0}까지", Ui.Local(end, "MM.dd HH:mm")) : T("직접 재개할 때까지") :
                 monitorOnly ? T("모니터 예약만 실행합니다.") : T("예약 {0}건 중 {1}건 켜짐", s.Data.Rules.Length, enabled);
             var first = needsOperator ? null : vm.First;
             NextTime.Text = s.Data.Paused || s.ClockHold || !first.HasValue ? "—" : Ui.Local(first.Value.Due, "HH:mm:ss");
             NextName.Text = s.ClockHold ? T("시계 역행으로 실행 차단 중") : s.Data.Paused ? T("중지 중에는 실행하지 않습니다.") :
                 needsOperator ? ModeName(d!.Mode) : first is { } o ? Ui.Local(o.Due, "MM.dd (ddd)") + " · " + o.Rule.Name : enabled > 0 ? T("조건 대기 또는 일정 만료") : T("실행 예정 없음");
-            var checks = vm.Checklist(demo);
-            Onboarding.Visibility = VisibleIf(s.Data.Rules.Length == 0 && checks.Any(c => !c.Done));
-            OnboardingCount.Text = T("{0}/{1} 완료", checks.Count(c => c.Done), checks.Length);
-            Bind(Checklist, checks);
+            var step = vm.Next;
+            NextStepCard.Visibility = VisibleIf(step != null);
+            if (step != null)
+            {
+                NextTitle.Text = step.Title; NextDetail.Text = step.Detail;
+                NextAction.Content = step.Action; NextAction.Tag = step.Key;
+                AutomationProperties.SetHelpText(NextAction, step.Detail);
+                NextGlyph.Text = step.Key switch { "tray" => "\uE7F4", "access" => "\uE72E", "resume" => "\uE768", _ => "\uE8FD" };
+                NextSecondary.Visibility = VisibleIf(step.Key == "resume");
+            }
+            // No schedules: one first-schedule card replaces the empty summary and today cards.
+            Onboarding.Visibility = VisibleIf(none && s.CanEdit);
+            FirstPause.Visibility = VisibleIf(s.Data.Paused && s.Data.Until == null && !needsOperator && !s.ClockHold);
+            Summary.Visibility = TodayCard.Visibility = VisibleIf(!none);
+            RecentCard.Visibility = VisibleIf(!none || s.History.Length > 0);
+            HeaderButtons();
             var today = vm.Today;
             HomeEmpty.Visibility = VisibleIf(today.Length == 0);
-            EmptyActions.Visibility = VisibleIf(s.Data.Rules.Length == 0 && s.CanEdit);
-            EmptyTitle.Text = s.Data.Rules.Length == 0 ? T("첫 예약을 만들어 보세요") : enabled == 0 ? T("켜진 예약이 없습니다") : T("오늘 남은 일정이 없습니다");
-            EmptySub.Text = s.Data.Rules.Length == 0 ? T("기존 설정을 가져오거나 모니터 예약부터 시작할 수 있습니다.") : T("예약에서 다음 시각을 확인하세요.");
             Bind(Upcoming, today);
             NoLog.Visibility = VisibleIf(s.History.Length == 0);
             Bind(Recent, vm.Recent);
@@ -384,27 +406,39 @@ public partial class MainWindow : Window
         else await Refresh(true);
     }
     void BackupSelected(object sender, SelectionChangedEventArgs e) => Controls();
-    void ChecklistAction(object sender, RoutedEventArgs e)
+    /// <summary>Runs the Home next step. Resume opens the existing confirmation and never resumes by itself.</summary>
+    async void NextStepClick(object sender, RoutedEventArgs e)
     {
-        switch ((sender as FrameworkElement)?.Tag as string)
+        switch (NextAction.Tag as string)
         {
-            case "service": InstallHelp(sender, e); break;
-            case "import": if(CanEdit) ImportClick(sender, e); break;
-            case "tray" when !demo && CanAct:
-                try
-                {
-                    using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
-                    if (new System.Security.Principal.WindowsPrincipal(identity).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator))
-                    {
-                        Info(T("일반 사용자 권한으로 다시 열어 트레이를 시작하세요."));
-                        break;
-                    }
-                    using var process = Process.Start(new ProcessStartInfo(Transport.Sibling("Agent")) { UseShellExecute=false });
-                }
-                catch (Exception ex) when (ex is IOException or System.ComponentModel.Win32Exception or UnauthorizedAccessException or InvalidOperationException)
-                { Info(T("트레이를 시작하지 못했습니다. 설치 파일을 확인하세요.")); }
+            case "tray": await StartTray(); break;
+            case "access": RetryClick(sender, e); break;
+            case "resume": PauseClick(sender, e); break;
+            case "enable":
+                Timeline.IsChecked = false; Search.Clear(); RuleFilter.SelectedIndex = 2;
+                SelectPage(1); ShowList(true);
                 break;
         }
+    }
+    /// <summary>Starts the tray in this signed-in session. Needs a connection only, editor rights are not required.</summary>
+    async Task StartTray()
+    {
+        if (demo || !CanAct) return;
+        try
+        {
+            using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+            if (new System.Security.Principal.WindowsPrincipal(identity).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator))
+            {
+                Info(T("일반 사용자 권한으로 다시 열어 트레이를 시작하세요."));
+                return;
+            }
+            using var process = Process.Start(new ProcessStartInfo(Transport.Sibling("Agent")) { UseShellExecute = false });
+        }
+        catch (Exception ex) when (ex is IOException or System.ComponentModel.Win32Exception or UnauthorizedAccessException or InvalidOperationException)
+        { Info(T("트레이를 시작하지 못했습니다. 설치 파일을 확인하세요.")); return; }
+        // The tray registers with the service shortly after it starts.
+        await Task.Delay(2000);
+        if (CanRefresh) await Refresh(true);
     }
     void LanguageChanged(object sender, SelectionChangedEventArgs e)
     {

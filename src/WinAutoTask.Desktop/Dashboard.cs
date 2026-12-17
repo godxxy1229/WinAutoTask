@@ -3,10 +3,8 @@ using static WinAutoTask.Core.I18n;
 namespace WinAutoTask.Desktop;
 
 public sealed record ShortRow(string Clock, string Name, string Detail, string Status);
-public sealed record CheckRow(string Key, bool Done, string Title, string Detail, string Action)
-{
-    public string State => Done ? T("완료") : T("확인 필요");
-}
+/// <summary>The single most useful action for the Home page. Key selects the handler: tray, access, enable or resume.</summary>
+public sealed record NextStep(string Key, string Title, string Detail, string Action);
 public sealed record RuleRow(Schedule Rule, DateTimeOffset? Date, string Status)
 {
     public string Next => Date is { } d ? Ui.Local(d, "MM.dd (ddd) HH:mm:ss") : Rule.Calendar ? "—" : T("조건 충족 시");
@@ -14,6 +12,7 @@ public sealed record RuleRow(Schedule Rule, DateTimeOffset? Date, string Status)
 public sealed class Dashboard(Snapshot s)
 {
     public Schedule[] Rules => s.Data.Rules;
+    public int Enabled => Rules.Count(r => r.Enabled);
     public DateTimeOffset Now => s.Now.ToLocalTime();
     public IEnumerable<Occurrence> Upcoming => Planner.Range(Rules, Now, Now.AddDays(1), TimeZoneInfo.Local);
     bool Eligible(Schedule rule) => s.Diagnostics?.Mode != "MonitorOnly" || rule.Calendar && rule.Monitor;
@@ -35,17 +34,43 @@ public sealed class Dashboard(Snapshot s)
     public ShortRow[] Today => s.History.Where(e => e.Due.LocalDateTime.Date == Now.Date).Take(2).Reverse().Select(Row).Concat(
         Upcoming.Where(o => o.Due.LocalDateTime.Date == Now.Date).Take(5).Select(o => new ShortRow(
         Ui.Local(o.Due, "HH:mm:ss"), o.Rule.Name, o.Rule.Label + "  ·  " + o.Rule.When, Waiting(o.Rule)))).ToArray();
-    /// <summary>First-run checklist. Each item can be completed without leaving the app.</summary>
-    public CheckRow[] Checklist(bool demo)
+    /// <summary>
+    /// One next step for Home, or null when nothing needs the user. A clean install (paused, no schedules,
+    /// tray online, editor rights) returns null so the first-schedule card is the only call to action.
+    /// Resume always goes through the existing confirmation. Nothing here resumes on its own.
+    /// </summary>
+    public NextStep? Next
     {
-        bool tray = s.Demo || s.AgentOnline;
-        return
-        [
-            new("service", !demo, T("서비스"), demo ? T("모의 엔진으로 실행 중입니다. 실제 예약에는 Windows 서비스 설치가 필요합니다.") : T("Windows 서비스에 연결되었습니다."), demo ? T("설치 안내") : ""),
-            new("tray", tray, T("트레이"), s.Demo ? T("모의 모드에서는 트레이가 필요하지 않습니다.") : tray ? T("트레이가 사용자 작업을 받을 수 있습니다.") : T("로그인한 사용자 세션에서 트레이를 실행하세요."), tray ? "" : T("트레이 시작")),
-            new("access", s.CanEdit, T("권한"), s.CanEdit ? T("예약을 변경할 수 있습니다.") : T("읽기 전용입니다. WinAutoTask Operators 그룹에 추가된 계정으로 로그아웃 후 다시 로그인하세요."), ""),
-            new("import", Rules.Length > 0, T("예약 가져오기"), Rules.Length > 0 ? T("예약 {0}건이 있습니다.", Rules.Length) : T("기존 TXT 설정을 가져오거나 새 예약을 만드세요."), Rules.Length > 0 || !s.CanEdit ? "" : T("가져오기"))
-        ];
+        get
+        {
+            if (!s.Demo && !s.AgentOnline)
+                return new("tray", T("트레이를 시작하세요"), T("활성 콘솔 트레이가 없습니다. 사용자 작업은 실행되지 않습니다."), T("트레이 시작"));
+            if (!s.CanEdit)
+                return new("access", T("읽기 전용으로 열려 있습니다"),
+                    T("관리자에게 현재 계정을 WinAutoTask Operators 그룹에 직접 추가해 달라고 요청한 뒤 다시 확인을 누르세요."), T("다시 확인"));
+            if (Rules.Length > 0 && Enabled == 0)
+                return new("enable", T("켜진 예약이 없습니다"), T("예약 {0}건이 모두 꺼져 있습니다. 내용을 검토한 뒤 사용할 예약을 켜세요.", Rules.Length), T("꺼진 예약 검토"));
+            if (s.Data.Paused && Enabled > 0 && !s.ClockHold && s.Diagnostics?.Mode is not ("Recovering" or "Protected"))
+                return new("resume", T("자동화가 일시 중지되어 있습니다"), T("켜진 예약 {0}건이 실행되지 않습니다. 예약을 검토한 뒤 재개하세요.", Enabled), T("자동화 재개"));
+            return null;
+        }
+    }
+    /// <summary>
+    /// Real faults for the banner: service issues, tray errors and a non-normal mode detail.
+    /// Tray and permission states appear as the next step instead. Exact repeats, lines contained in a longer line,
+    /// and the generic "needs operator" summary sent to read-only users are dropped when a specific line exists.
+    /// </summary>
+    public string[] Warnings
+    {
+        get
+        {
+            var d = s.Diagnostics;
+            var all = s.Issues.Cast<string?>().Append(s.AgentError).Append(d is { Mode: not "Normal" } ? d.Detail : null)
+                .Where(w => !string.IsNullOrWhiteSpace(w)).Select(w => w!.Trim()).Distinct(StringComparer.CurrentCultureIgnoreCase).ToList();
+            string generic = T("운영자 확인 필요");
+            if (all.Count > 1) all.RemoveAll(w => w.Equals(generic, StringComparison.CurrentCultureIgnoreCase));
+            return all.Where(w => !all.Any(o => o.Length > w.Length && o.Contains(w, StringComparison.CurrentCultureIgnoreCase))).ToArray();
+        }
     }
     public RuleRow[] Filter(string text, int filter, bool timeline)
     {

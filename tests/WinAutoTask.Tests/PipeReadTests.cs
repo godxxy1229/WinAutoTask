@@ -18,12 +18,13 @@ public sealed partial class EngineTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var listening = server.Listen(timeout.Token, () => new NamedPipeServerStream(name,
             PipeDirection.InOut,16,PipeTransmissionMode.Byte,PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly,8192,8192));
-        async Task<Response> Call(Operation operation)
+        async Task<Response> Call(Operation operation, Schedule[]? rules = null)
         {
             using var pipe = new NamedPipeClientStream(".", name, PipeAccessRights.ReadWrite |
                 PipeAccessRights.Synchronize, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification, HandleInheritability.None);
             await pipe.ConnectAsync(timeout.Token);
-            await Transport.WriteAsync(pipe, new Request(operation), timeout.Token);
+            var request = new Request(operation) { Rules = rules, Version = db.Current.Version };
+            await Transport.WriteAsync(pipe, request, timeout.Token);
             return await Transport.ReadAsync<Response>(pipe,timeout.Token);
         }
         try
@@ -36,7 +37,20 @@ public sealed partial class EngineTests
             Assert.True(view.Data.Paused);
             Assert.Null((await Call(Operation.Health)).Error);
             Assert.NotNull((await Call(Operation.Watch)).Error);
-            if (!view.CanEdit) Assert.NotNull((await Call(Operation.Resume)).Error);
+            var schedule = r with { Name = "First schedule", Action = ActionKind.MonitorOff, Enabled = false };
+            var saved = await Call(Operation.Save, [schedule]);
+            if (view.CanEdit)
+            {
+                Assert.Null(saved.Error);
+                var updated = (await Call(Operation.Read)).View!;
+                Assert.Equal(schedule.Id, Assert.Single(updated.Data.Rules).Id);
+            }
+            else
+            {
+                Assert.NotNull(saved.Error);
+                Assert.Empty(db.Current.Rules);
+                Assert.NotNull((await Call(Operation.Resume)).Error);
+            }
             Assert.True(db.Current.Paused);
         }
         finally { timeout.Cancel(); await listening.WaitAsync(TimeSpan.FromSeconds(6)); }

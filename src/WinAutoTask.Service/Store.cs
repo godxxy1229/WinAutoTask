@@ -65,11 +65,23 @@ public sealed partial class Store : IDisposable
         var estimate = (now - TimeSpan.FromMilliseconds(ticks)).ToUnixTimeSeconds();
         Boot = long.TryParse(Get("boot"), out long prev) && Math.Abs(prev - estimate) < 120 ? prev.ToString() : estimate.ToString();
         Put("boot", Boot);
-        // A recovery/install marker must also revoke any automatic resume time.
-        Uncertain = Get("uncertain") == "1" || (raw != null && (File.Exists(marker) != Current.Paused ||
-            File.Exists(marker) && new FileInfo(marker).Length != 1));
+        // Setup deliberately stops automation, including any timer to resume it.
+        // Match the exact marker; an unknown or interrupted write is still a fault.
+        bool present = File.Exists(marker);
+        var flag = present && new FileInfo(marker).Length <= 7 ? File.ReadAllBytes(marker) : [];
+        bool installation = flag.AsSpan().SequenceEqual("install"u8);
+        bool priorAlert = Get("uncertain") == "1";
+        // Beta 1/2 recorded a normal upgrade as a mismatch. An already paused,
+        // empty profile has no scheduled actions to review after reinstalling.
+        if (installation && priorAlert && Current is { Paused: true, Until: null, Rules.Length: 0 })
+        {
+            Put("uncertain","0");
+            priorAlert = false;
+        }
+        Uncertain = priorAlert || (!installation && ((present && flag is not [1]) ||
+            (raw != null && present != Current.Paused)));
         if (Uncertain) Put("uncertain", "1");
-        if (raw == null || Uncertain) Save(Current with { Paused = true, Until = null });
+        if (raw == null || Uncertain || installation) Save(Current with { Paused = true, Until = null });
         if (Current.Paused) MarkPaused();
         Sql("UPDATE runs SET status=3, reason='interrupted',sent=0 WHERE status=-1");
     }

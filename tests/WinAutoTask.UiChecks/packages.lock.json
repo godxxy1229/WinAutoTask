@@ -8,14 +8,14 @@
       "winautotask.desktop": {
         "type": "Project",
         "dependencies": {
-          "WinAutoTask.Core": "[0.2.0-beta.2, )",
-          "WinAutoTask.Windows": "[0.2.0-beta.2, )"
+          "WinAutoTask.Core": "[0.2.0-beta.3, )",
+          "WinAutoTask.Windows": "[0.2.0-beta.3, )"
         }
       },
       "winautotask.windows": {
         "type": "Project",
         "dependencies": {
-          "WinAutoTask.Core": "[0.2.0-beta.2, )"
+          "WinAutoTask.Core": "[0.2.0-beta.3, )"
         }
       }
     },

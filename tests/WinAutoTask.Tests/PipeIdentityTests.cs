@@ -13,7 +13,7 @@ public sealed class PipeIdentityTests
         using var local = WindowsIdentity.GetCurrent();
         var principal = new WindowsPrincipal(local);
         var expected = local.IsSystem || principal.IsInRole(WindowsBuiltInRole.Administrator) ||
-            principal.IsInRole(Environment.MachineName + @"\WinAutoTask Operators");
+            OperatorAccess.ReadMembers("WinAutoTask Operators", sid => sid == local.User || principal.IsInRole(sid));
 
         // Match the exact access flags and impersonation level of Desktop and Agent.
         var name = "WinAutoTask.Tests." + Guid.NewGuid().ToString("N");

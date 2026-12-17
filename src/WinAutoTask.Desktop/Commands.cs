@@ -33,7 +33,7 @@ public partial class MainWindow
         return ok;
     }
     void InstallHelp(object sender, RoutedEventArgs e) => Info(
-        T("모의 예약과 실제 서비스는 분리됩니다.\n\n실제 사용은 WinAutoTask-Setup-x64.exe 또는 오프라인 설치 파일을 실행하세요. 설치 후 다시 로그인하고 시작 메뉴에서 WinAutoTask를 여세요.\n\n모의 설정을 옮기려면 설정에서 JSON으로 내보낸 뒤 실제 모드에서 가져오세요."));
+        T("모의 예약과 실제 서비스는 분리됩니다.\n\n실제 사용은 WinAutoTask-Setup-x64.exe 또는 오프라인 설치 파일을 실행하세요. 설치가 끝나면 시작 메뉴에서 WinAutoTask를 여세요.\n\n모의 설정을 옮기려면 설정에서 JSON으로 내보낸 뒤 실제 모드에서 가져오세요."));
     async void PauseClick(object sender, RoutedEventArgs e)
     {
         if (!CanEdit || model == null) return;
@@ -97,6 +97,12 @@ public partial class MainWindow
         if (await Change(new(Operation.Save) { Rules = next, Version = original.Version }))
         {
             Timeline.IsChecked = false; Search.Clear(); RuleFilter.SelectedIndex = 0;
+            if (original.Rules.Length == 0 && original.Paused)
+            {
+                SelectPage(0);
+                Scroll.ScrollToTop();
+                return;
+            }
             SelectPage(1); ShowList(true);
             List.SelectedItem = List.Items.OfType<RuleRow>().FirstOrDefault(r => r.Rule.Id == edited.Id);
             if (List.SelectedItem != null) List.ScrollIntoView(List.SelectedItem);

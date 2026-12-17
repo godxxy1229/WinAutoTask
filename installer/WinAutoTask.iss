@@ -1,7 +1,7 @@
 ﻿; WinAutoTask machine-wide installer (Inno Setup 6.4 or later).
 ; Compile with:
 ;   ISCC /DAppSource=<absolute app folder> /DOutputRoot=<absolute output folder> /DVariant=Lite|Offline
-;        /DRuntimeUrl=<official .NET 10 Desktop Runtime x64 URL> /DRuntimeHash=<sha256> /DAppVersion=0.2.0-beta.2 WinAutoTask.iss
+;        /DRuntimeUrl=<official .NET 10 Desktop Runtime x64 URL> /DRuntimeHash=<sha256> /DAppVersion=0.2.0-beta.3 WinAutoTask.iss
 ; RuntimeUrl and RuntimeHash are required only for the Lite variant.
 
 #if Ver < EncodeVer(6, 4, 0)
@@ -17,7 +17,7 @@
   #define Variant "Lite"
 #endif
 #ifndef AppVersion
-  #define AppVersion "0.2.0-beta.2"
+  #define AppVersion "0.2.0-beta.3"
 #endif
 #if Variant == "Lite"
   #ifndef RuntimeUrl
@@ -96,8 +96,14 @@ Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"
 [CustomMessages]
 english.OperatorLabel=Operator account
 korean.OperatorLabel=운영자 계정
-english.StartTray=Start the WinAutoTask tray app
-korean.StartTray=WinAutoTask 트레이 시작
+english.OpenApp=Open WinAutoTask
+korean.OpenApp=WinAutoTask 열기
+english.OperatorTitle=Who will manage schedules?
+korean.OperatorTitle=누가 예약을 관리하나요?
+english.OperatorIntro=The selected Windows account can manage schedules on this PC immediately.
+korean.OperatorIntro=선택한 Windows 계정은 설치 직후 이 PC의 예약을 관리할 수 있습니다.
+english.OperatorHint=Check the signed-in account below. To choose another user, enter PC\name or DOMAIN\name. Only choose a trusted user. Operators can run programs and schedule shutdowns. Existing operators keep their access.
+korean.OperatorHint=아래 계정이 예약을 관리할 사용자인지 확인하세요. 다른 사용자는 PC이름\계정 또는 도메인\계정으로 입력하세요. 프로그램 실행과 PC 종료를 예약할 수 있으므로 신뢰하는 사용자만 지정하세요. 기존 운영자 권한은 유지됩니다.
 english.RollbackFailed=Installation and automatic rollback failed. Check the service, tasks and backup before retrying.%n%n%1
 korean.RollbackFailed=설치와 자동 복원에 실패했습니다. 다시 시도하기 전에 서비스, 작업 및 백업을 확인하세요.%n%n%1
 english.HelperMissing=The setup helper could not start. Check the installation files and .NET 10 Desktop Runtime (x64), or repair with the Offline installer.
@@ -118,14 +124,14 @@ english.RuntimeUntrusted=The downloaded .NET runtime installer does not have a v
 korean.RuntimeUntrusted=내려받은 .NET 런타임 설치 파일에 올바른 Microsoft 서명이 없어 실행하지 않았습니다.
 english.RuntimeInstallFailed=The .NET runtime installer did not finish successfully (code %1).
 korean.RuntimeInstallFailed=.NET 런타임 설치가 정상적으로 끝나지 않았습니다(코드 %1).
-english.InvalidOperator=The /Operator value is not valid.
-korean.InvalidOperator=/Operator 값이 올바르지 않습니다.
+english.InvalidOperator=Enter a valid operator account, such as PC\name or DOMAIN\name.
+korean.InvalidOperator=운영자 계정을 PC이름\계정 또는 도메인\계정 형식으로 확인하세요.
 english.InstallRolledBack=Installation failed and the previous state was restored. Automation stays paused.%n%n%1
 korean.InstallRolledBack=설치에 실패하여 이전 상태로 되돌렸습니다. 자동화는 일시 중지 상태로 유지됩니다.%n%n%1
 english.UninstallFailed=WinAutoTask could not be unregistered, so nothing was removed.%n%n%1
 korean.UninstallFailed=WinAutoTask 등록을 해제하지 못해 아무것도 제거하지 않았습니다.%n%n%1
-english.FinishedPaused=WinAutoTask was installed with automation paused. Sign out and sign in again to start the tray agent and apply operator membership. Settings and history are kept in %1.
-korean.FinishedPaused=WinAutoTask가 자동화 일시 중지 상태로 설치되었습니다. 트레이 에이전트를 시작하고 운영자 권한을 적용하려면 로그아웃한 뒤 다시 로그인하세요. 설정과 기록은 %1에 보관됩니다.
+english.FinishedPaused=Open WinAutoTask to create or review schedules. Automation stays paused until you select Resume automation. Settings and history are kept in %1.
+korean.FinishedPaused=WinAutoTask를 열고 예약을 만들거나 확인하세요. 직접 ‘자동화 재개’를 누를 때까지 일시 중지됩니다. 설정과 기록은 %1에 보관됩니다.
 english.ShortcutComment=Open WinAutoTask
 korean.ShortcutComment=WinAutoTask 열기
 
@@ -136,7 +142,7 @@ Source: "{#AppSource}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs 
 Name: "{commonprograms}\WinAutoTask"; Filename: "{app}\WinAutoTask.Desktop.exe"; Parameters: "--live"; WorkingDir: "{app}"; Comment: "{cm:ShortcutComment}"
 
 [Run]
-Filename: "{app}\WinAutoTask.Agent.exe"; Description: "{cm:StartTray}"; Flags: nowait postinstall runasoriginaluser skipifsilent; Check: SetupSucceeded
+Filename: "{app}\WinAutoTask.Desktop.exe"; Parameters: "--live"; Description: "{cm:OpenApp}"; Flags: nowait postinstall runasoriginaluser skipifsilent; Check: SetupSucceeded
 
 [Code]
 const
@@ -148,6 +154,92 @@ var
   Prepared, Installed, RolledBack: Boolean;
   FailureExitCode: Integer;
   FailureMessage: String;
+  OperatorPage: TInputQueryWizardPage;
+
+{ The setup process may run under a different account after UAC. Suggest the
+  user of this Windows session, then pass only the account the admin reviewed. }
+function WTSQuerySessionInformation(Server: THandle; Session: DWORD; Info: Integer;
+  var Buffer: UINT_PTR; var Bytes: DWORD): BOOL;
+  external 'WTSQuerySessionInformationW@{sys}\wtsapi32.dll stdcall setuponly';
+procedure WTSFreeMemory(Buffer: UINT_PTR);
+  external 'WTSFreeMemory@{sys}\wtsapi32.dll stdcall setuponly';
+function CopyWideString(Destination: String; Source: UINT_PTR; Capacity: Integer): UINT_PTR;
+  external 'lstrcpynW@kernel32.dll stdcall setuponly';
+
+function SessionText(Info: Integer): String;
+var
+  Buffer: UINT_PTR;
+  Bytes: DWORD;
+  Text: String;
+  N: Integer;
+begin
+  Result := '';
+  if not WTSQuerySessionInformation(0, $FFFFFFFF, Info, Buffer, Bytes) then Exit;
+  try
+    if (Buffer = 0) or (Bytes < 2) or (Bytes > 1024) or ((Bytes mod 2) <> 0) then Exit;
+    SetLength(Text, Bytes div 2);
+    if CopyWideString(Text, Buffer, Length(Text)) = 0 then Exit;
+    N := Pos(#0, Text);
+    if N > 0 then Result := Copy(Text, 1, N - 1)
+    else Result := Text;
+  finally
+    WTSFreeMemory(Buffer);
+  end;
+end;
+
+function LookupAccountName(SystemName: UINT_PTR; Account, Sid: String; var SidBytes: DWORD;
+  Domain: String; var DomainChars, Kind: DWORD): BOOL;
+  external 'LookupAccountNameW@advapi32.dll stdcall setuponly';
+
+function IsUserAccount(Account: String): Boolean;
+var
+  Sid, Domain: String;
+  SidBytes, DomainChars, Kind: DWORD;
+begin
+  { Only individual user accounts are offered in the interactive wizard.
+    Setup also resolves the account before touching the previous installation. }
+  SetLength(Sid, 64);
+  SidBytes := 2 * Length(Sid);
+  SetLength(Domain, 512);
+  DomainChars := Length(Domain);
+  Kind := 0;
+  Result := LookupAccountName(0, Account, Sid, SidBytes, Domain, DomainChars, Kind);
+  if Result then Result := Kind = 1; { SidTypeUser }
+end;
+
+procedure InitializeWizard;
+var
+  UserName, Domain: String;
+begin
+  if WizardSilent or (Trim(ExpandConstant('{param:Operator|}')) <> '') then
+    Exit;
+  OperatorPage := CreateInputQueryPage(wpLicense, CustomMessage('OperatorTitle'),
+    CustomMessage('OperatorIntro'), CustomMessage('OperatorHint'));
+  OperatorPage.Add(CustomMessage('OperatorLabel'), False);
+  UserName := SessionText(5); { WTSUserName }
+  Domain := SessionText(7);   { WTSDomainName }
+  if (UserName <> '') and (Domain <> '') then
+    OperatorPage.Values[0] := Domain + '\' + UserName;
+end;
+
+function ChosenAccount: String;
+begin
+  Result := Trim(ExpandConstant('{param:Operator|}'));
+  if OperatorPage <> nil then
+    Result := Trim(OperatorPage.Values[0]);
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := True;
+  if OperatorPage = nil then Exit;
+  if CurPageID <> OperatorPage.ID then Exit;
+  Result := (Pos('\', ChosenAccount) > 1) and (Pos('\', ChosenAccount) < Length(ChosenAccount))
+    and (Pos('"', ChosenAccount) = 0) and (Length(ChosenAccount) <= 256);
+  if Result then Result := IsUserAccount(ChosenAccount);
+  if not Result then
+    MsgBox(CustomMessage('InvalidOperator'), mbError, MB_OK);
+end;
 
 function SetupSucceeded: Boolean;
 begin
@@ -168,7 +260,7 @@ function RunHelper(const Exe, Args: String; var Code: Integer): Boolean;
 begin
   Result := False;
   Code := -1;
-  Log('WinAutoTask helper: ' + Args);
+  Log('Running WinAutoTask setup helper');
   if not FileExists(Exe) then
   begin
     Log('WinAutoTask helper is missing: ' + Exe);
@@ -200,11 +292,11 @@ function OperatorArgument(var Args: String): Boolean;
 var
   Value: String;
 begin
-  Value := Trim(ExpandConstant('{param:Operator|}'));
+  Value := ChosenAccount;
   Result := Pos('"', Value) = 0;
   if Value = '' then
     Args := ' --operator-current'
-  else if CompareText(Value, 'none') = 0 then
+  else if (OperatorPage = nil) and (CompareText(Value, 'none') = 0) then
     Args := ' --no-operator'
   else
     Args := ' --operator ' + AddQuotes(Value);
@@ -339,7 +431,7 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  Code, RollbackCode: Integer;
+  Code, RollbackCode, TrayCode: Integer;
   Args: String;
 begin
   if CurStep <> ssPostInstall then
@@ -348,6 +440,14 @@ begin
   if RunHelper(ExpandConstant('{app}\') + HelperName, 'install' + Args, Code) then
   begin
     Installed := True;
+    { Ordinary [Run] entries execute before ssPostInstall. Start the session
+      agent only after the service is ready and the installer has committed. }
+    if not WizardSilent then
+    begin
+      if not ExecAsOriginalUser(ExpandConstant('{app}\WinAutoTask.Agent.exe'), '',
+        ExpandConstant('{app}'), SW_SHOWNORMAL, ewNoWait, TrayCode) then
+        Log('Tray launch deferred to Home or the health task. Code ' + IntToStr(TrayCode));
+    end;
     Exit;
   end;
   RolledBack := RunHelper(TempHelper, 'rollback', RollbackCode);
@@ -368,7 +468,7 @@ var
 begin
   if CurPageID = wpReady then
   begin
-    Account := Trim(ExpandConstant('{param:Operator|}'));
+    Account := ChosenAccount;
     if Account = '' then
       Account := GetUserNameString;
     WizardForm.ReadyMemo.Lines.Add(CustomMessage('OperatorLabel') + '  ' + Account);

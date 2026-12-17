@@ -31,7 +31,7 @@ internal static class Program
                     Console.Error.WriteLine("WinAutoTask: request rejected");
                     return 3;
                 }
-                Console.WriteLine($"connected=true operator={view.CanEdit} paused={view.Data.Paused} agent={view.AgentOnline}");
+                Console.WriteLine($"connected=true operator={view.CanEdit} paused={view.Data.Paused} agent={view.AgentOnline} mode={view.Diagnostics?.Mode}");
                 return 0;
             }
             catch (Exception e) { Console.Error.WriteLine("WinAutoTask: " + e.GetType().Name); return 2; }

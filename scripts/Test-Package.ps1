@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$Output='artifacts\beta2')
+param([string]$Output='artifacts\beta3')
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 $prev=$env:WAT_TEST_LANGUAGE

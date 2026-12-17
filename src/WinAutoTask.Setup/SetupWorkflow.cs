@@ -168,6 +168,13 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log)
         FolderSecurity.RejectLinkedPath(layout.DataDirectory);
         if (File.Exists(layout.PauseMarker) && File.GetAttributes(layout.PauseMarker).HasFlag(FileAttributes.ReparsePoint))
             throw new SetupReviewException("The pause marker is a link.");
+        // Keep an unrecognized recovery marker for the service to diagnose.
+        if (File.Exists(layout.PauseMarker))
+        {
+            if (new FileInfo(layout.PauseMarker).Length > 7) return;
+            var flag = File.ReadAllBytes(layout.PauseMarker);
+            if (flag is not [1] && !flag.AsSpan().SequenceEqual("install"u8)) return;
+        }
         File.WriteAllText(layout.PauseMarker, SetupLayout.PauseReason);
     }
 

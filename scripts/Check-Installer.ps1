@@ -25,7 +25,7 @@ function Invoke-InstallerCheck([string]$Flavor) {
     if((Get-ScheduledTask -TaskPath '\WinAutoTask\' -TaskName Agent).Settings.ExecutionTimeLimit -ne 'PT0S'){throw 'Agent runtime limit'}
     Get-ScheduledTask -TaskPath '\WinAutoTask\' -TaskName Health | Select-Object TaskName,State
     $status=& (Join-Path $folder 'WinAutoTask.Service.exe') --check
-    if ($LASTEXITCODE -or $status -notmatch 'connected=true .*paused=True') {throw "Installed service IPC check failed: $status"}
+    if ($LASTEXITCODE -or $status -notmatch 'connected=true operator=True paused=True .*mode=Normal') {throw "Installed service IPC check failed: $status"}
     Write-Host "PASS $Flavor installed paused, service confirmed $status"
 }
 function Unregister-TestInstallation {

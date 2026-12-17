@@ -40,24 +40,6 @@
     </Border>
    </Grid>
   </DataTemplate>
-  <DataTemplate x:Key="CheckItem">
-   <Grid Margin="0,7" AutomationProperties.Name="{Binding Title}" AutomationProperties.HelpText="{Binding State}">
-    <Grid.ColumnDefinitions><ColumnDefinition Width="34"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-    <TextBlock x:Name="Mark" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE73E;" Foreground="{DynamicResource Good}" FontSize="16" VerticalAlignment="Center"/>
-    <StackPanel Grid.Column="1" VerticalAlignment="Center">
-     <TextBlock Text="{Binding Title}" FontWeight="SemiBold"/>
-     <TextBlock Text="{Binding Detail}" Style="{StaticResource Sub}"/>
-    </StackPanel>
-    <Button x:Name="Act" Grid.Column="2" Content="{Binding Action}" Tag="{Binding Key}" Click="ChecklistAction" Margin="8,0,0,0" VerticalAlignment="Center"/>
-   </Grid>
-   <DataTemplate.Triggers>
-    <DataTrigger Binding="{Binding Done}" Value="False">
-     <Setter TargetName="Mark" Property="Text" Value="&#xEA3A;"/>
-     <Setter TargetName="Mark" Property="Foreground" Value="{DynamicResource Alert}"/>
-    </DataTrigger>
-    <DataTrigger Binding="{Binding Action}" Value=""><Setter TargetName="Act" Property="Visibility" Value="Collapsed"/></DataTrigger>
-   </DataTemplate.Triggers>
-  </DataTemplate>
  </Window.Resources>
  <Grid Background="{DynamicResource Canvas}">
   <Grid.ColumnDefinitions><ColumnDefinition Width="208" x:Name="RailWidth"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
@@ -105,14 +87,36 @@
      </DockPanel>
     </Border>
     <StackPanel x:Name="Home">
-     <Border x:Name="Onboarding" Style="{StaticResource Panel}" Margin="0,0,0,16" Visibility="Collapsed">
-      <StackPanel>
-       <DockPanel>
-        <TextBlock DockPanel.Dock="Right" x:Name="OnboardingCount" Style="{StaticResource Sub}" VerticalAlignment="Center"/>
-        <TextBlock Text="{l:T '시작 점검'}" Style="{StaticResource H2}"/>
-       </DockPanel>
-       <TextBlock Text="{l:T '처음 사용할 때 아래 항목을 확인하세요. 모두 완료되면 이 안내는 숨겨집니다.'}" Style="{StaticResource Sub}" Margin="0,6,0,4"/>
-       <ItemsControl x:Name="Checklist" ItemTemplate="{StaticResource CheckItem}" Focusable="False" AutomationProperties.Name="{l:T '시작 점검'}"/>
+     <!-- One next step at most: tray, permission, paused with schedules on, or every schedule off. -->
+     <Border x:Name="NextStepCard" Style="{StaticResource Panel}" Margin="0,0,0,16" Visibility="Collapsed" AutomationProperties.Name="{l:T '다음 단계'}">
+      <DockPanel>
+       <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center" Margin="14,0,0,0">
+        <Button x:Name="NextSecondary" Content="{l:T '예약 보기'}" Click="GoRules" Margin="0,4,8,4" Visibility="Collapsed"/>
+        <Button x:Name="NextAction" Click="NextStepClick" Style="{DynamicResource AccentButtonStyle}" MinHeight="36" Padding="16,6" Margin="0,4"/>
+       </WrapPanel>
+       <Border Width="40" Height="40" CornerRadius="20" Background="{DynamicResource Tint}" VerticalAlignment="Center" Margin="0,0,14,0">
+        <TextBlock x:Name="NextGlyph" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE946;" Foreground="{DynamicResource Blue}" FontSize="18" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+       </Border>
+       <StackPanel VerticalAlignment="Center">
+        <TextBlock x:Name="NextTitle" FontWeight="SemiBold" FontSize="16" TextWrapping="Wrap"/>
+        <TextBlock x:Name="NextDetail" Style="{StaticResource Sub}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+       </StackPanel>
+      </DockPanel>
+     </Border>
+     <!-- First schedule. Shown only while there are no schedules. Create is the primary action and import is optional. -->
+     <Border x:Name="Onboarding" Style="{StaticResource Panel}" Margin="0,0,0,16" Padding="28,34,28,30" Visibility="Collapsed">
+      <StackPanel HorizontalAlignment="Center" MaxWidth="580">
+       <Border Width="60" Height="60" CornerRadius="30" Background="{DynamicResource Tint}" HorizontalAlignment="Center">
+        <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE823;" Foreground="{DynamicResource Blue}" FontSize="28" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+       </Border>
+       <TextBlock x:Name="FirstTitle" Text="{l:T '첫 예약을 만들어 보세요'}" FontSize="22" FontWeight="SemiBold" TextAlignment="Center" TextWrapping="Wrap" Margin="0,18,0,8"/>
+       <TextBlock Text="{l:T '모니터 켜기와 끄기, 알림, 프로그램 실행 같은 작업을 정한 시각에 자동으로 실행합니다.'}" Style="{StaticResource Sub}" TextAlignment="Center" TextWrapping="Wrap"/>
+       <TextBlock x:Name="FirstPause" Text="{l:T '저장한 예약은 ‘자동화 재개’를 눌러야 실행됩니다.'}" Style="{StaticResource Sub}" TextAlignment="Center" TextWrapping="Wrap" Margin="0,4,0,0"/>
+       <WrapPanel x:Name="EmptyActions" HorizontalAlignment="Center" Margin="0,22,0,0">
+        <Button x:Name="FirstCreate" Content="{l:T '＋  새 예약 만들기'}" Click="AddClick" Style="{DynamicResource AccentButtonStyle}" MinHeight="38" Padding="22,6" Margin="5" ToolTip="Ctrl+N"/>
+        <Button x:Name="FirstImport" Content="{l:T '기존 설정 가져오기'}" Click="ImportClick" MinHeight="38" Margin="5"/>
+       </WrapPanel>
+       <TextBlock Text="{l:T '기존 TXT나 JSON에서 가져온 예약은 검토 후 직접 켤 수 있습니다.'}" Style="{StaticResource Sub}" FontSize="12" TextAlignment="Center" TextWrapping="Wrap" Margin="0,16,0,0"/>
       </StackPanel>
      </Border>
      <UniformGrid x:Name="Summary" Columns="3" Margin="-5,0">
@@ -138,22 +142,17 @@
        </StackPanel>
       </Border>
      </UniformGrid>
-     <Border Style="{StaticResource Panel}" Margin="0,16,0,0">
+     <Border x:Name="TodayCard" Style="{StaticResource Panel}" Margin="0,16,0,0">
       <StackPanel>
        <DockPanel><Button DockPanel.Dock="Right" Content="{l:T '예약 전체 보기  ›'}" Click="GoRules"/><TextBlock Text="{l:T '오늘의 일정'}" Style="{StaticResource H2}"/></DockPanel>
-       <StackPanel x:Name="HomeEmpty" Margin="0,22,0,10">
-        <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE823;" Foreground="{DynamicResource Blue}" FontSize="32" HorizontalAlignment="Center"/>
-        <TextBlock x:Name="EmptyTitle" FontWeight="SemiBold" TextAlignment="Center" FontSize="17" Margin="0,12,0,6" TextWrapping="Wrap"/>
-        <TextBlock x:Name="EmptySub" Style="{StaticResource Sub}" TextAlignment="Center"/>
-        <WrapPanel x:Name="EmptyActions" HorizontalAlignment="Center" Margin="0,18,0,0">
-         <Button Content="{l:T 'TXT 가져오기'}" Click="ImportClick" Margin="4"/>
-         <Button Content="{l:T '새 예약 만들기'}" Click="AddClick" Margin="4"/>
-        </WrapPanel>
+       <StackPanel x:Name="HomeEmpty" Margin="0,18,0,6">
+        <TextBlock x:Name="EmptyTitle" FontWeight="SemiBold" TextAlignment="Center" FontSize="16" TextWrapping="Wrap" Text="{l:T '오늘 남은 일정이 없습니다'}"/>
+        <TextBlock x:Name="EmptySub" Style="{StaticResource Sub}" TextAlignment="Center" TextWrapping="Wrap" Margin="0,4,0,0" Text="{l:T '예약에서 다음 시각을 확인하세요.'}"/>
        </StackPanel>
        <ItemsControl x:Name="Upcoming" ItemTemplate="{StaticResource EventRow}"/>
       </StackPanel>
      </Border>
-     <Border Style="{StaticResource Panel}" Margin="0,16,0,0">
+     <Border x:Name="RecentCard" Style="{StaticResource Panel}" Margin="0,16,0,0">
       <StackPanel>
        <DockPanel><Button DockPanel.Dock="Right" Content="{l:T '기록 보기  ›'}" Click="GoHistory"/><TextBlock Text="{l:T '최근 실행'}" Style="{StaticResource H2}"/></DockPanel>
        <TextBlock x:Name="NoLog" Text="{l:T '아직 실행 기록이 없습니다.'}" Margin="0,16,0,6" Style="{StaticResource Sub}"/>

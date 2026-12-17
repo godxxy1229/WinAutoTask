@@ -65,22 +65,7 @@ internal sealed class PipeHost(Coordinator coordinator, bool demo)
         }
         catch { client?.Dispose(); throw; }
     }
-    internal static bool IsOperator(WindowsIdentity client)
-    {
-        var principal = new WindowsPrincipal(client);
-        if (client.IsSystem || principal.IsInRole(WindowsBuiltInRole.Administrator)) return true;
-        try
-        {
-            var account = new NTAccount(Environment.MachineName, "WinAutoTask Operators");
-            var operators = (SecurityIdentifier)account.Translate(typeof(SecurityIdentifier));
-            return principal.IsInRole(operators);
-        }
-        catch (Exception ex) when (ex is IdentityNotMappedException or UnauthorizedAccessException or System.Security.SecurityException)
-        {
-            // A missing or inaccessible operators group never grants write access.
-            return false;
-        }
-    }
+    internal static bool IsOperator(WindowsIdentity client) => OperatorAccess.Check(client);
     Peer Identify(NamedPipeServerStream pipe, Request req)
     {
         if (demo) return new(true);
