@@ -50,7 +50,8 @@ try {
         $images=Join-Path $guides 'images'
         New-Item -ItemType Directory -Path $images -Force | Out-Null
         Copy-Item -LiteralPath 'docs\guide.md','docs\guide.ko.md' -Destination $guides
-        foreach($image in 'home-en','home-ko','editor-en','editor-ko','start-en','start-ko'){
+        foreach($image in 'home-en','home-ko','editor-en','editor-ko','start-en','start-ko',
+            'schedules-en','schedules-ko','import-en','import-ko'){
             Copy-Item -LiteralPath "docs\images\$image.png" -Destination $images
         }
         if($variant -eq 'Offline'){

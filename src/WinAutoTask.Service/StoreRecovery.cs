@@ -31,10 +31,47 @@ public sealed partial class Store
                 System.Globalization.DateTimeStyles.None,out _)
             && !File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint);
     }
+    static State ValidateSnapshot(SqliteConnection source)
+    {
+        using var verify = source.CreateCommand();
+        verify.CommandText = "PRAGMA integrity_check";
+        if ((string?)verify.ExecuteScalar() != "ok") throw new InvalidDataException();
+        verify.CommandText = "PRAGMA user_version";
+        if ((long?)verify.ExecuteScalar() != 1) throw new InvalidDataException();
+        verify.CommandText = "SELECT v FROM meta WHERE k='state'";
+        var state = Json.Read<State>((string?)verify.ExecuteScalar() ?? throw new InvalidDataException());
+        if (state.Rules == null || state.Settings == null || state.VerifiedDisplays == null ||
+            Validation.All(state.Rules, state.Settings) != null) throw new InvalidDataException();
+        return state;
+    }
+
+    // Only complete, application-owned recovery directories can be discarded.
+    void PruneRestoreCopies(string? keep = null)
+    {
+        try
+        {
+            var copies = new DirectoryInfo(root).EnumerateDirectories("before-restore-*")
+                .Where(d => Guid.TryParseExact(d.Name["before-restore-".Length..], "N", out _) &&
+                    !d.Attributes.HasFlag(FileAttributes.ReparsePoint) && File.Exists(Path.Combine(d.FullName, "state.db")))
+                .OrderByDescending(d => d.CreationTimeUtc).ToArray();
+            keep ??= copies.FirstOrDefault()?.FullName;
+            foreach (var dir in copies)
+            {
+                if (string.Equals(dir.FullName, keep, StringComparison.OrdinalIgnoreCase)) continue;
+                var files = dir.GetFileSystemInfos();
+                if (files.Any(f => f is not FileInfo || f.Attributes.HasFlag(FileAttributes.ReparsePoint) ||
+                    f.Name is not ("state.db" or "state.db-wal" or "state.db-shm" or "state.db-journal"))) continue;
+                foreach (var file in files) file.Delete();
+                dir.Delete();
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Audit.Log("Restore copy cleanup deferred"); }
+    }
+
     internal string[] Snapshots()
     {
         try{return Directory.EnumerateFiles(root,"snapshot-*.bak").Where(IsSnapshot)
-            .OrderDescending().Take(7).Select(p=>Path.GetFileName(p)!).ToArray();}
+            .OrderDescending().Take(1).Select(p=>Path.GetFileName(p)!).ToArray();}
         catch(Exception e)when(e is IOException or UnauthorizedAccessException){return [];}
     }
     static void DeleteTemporary(string name)
@@ -51,7 +88,8 @@ public sealed partial class Store
     }
     internal void Restore(string name,DateTimeOffset now,long ticks)
     {
-        if(!Snapshots().Contains(name,StringComparer.Ordinal))throw new InvalidDataException();
+        // Legacy installations may have older snapshots until the first successful backup.
+        if (name != Path.GetFileName(name) || !IsSnapshot(Path.Combine(root,name))) throw new InvalidDataException();
         var path=Path.Combine(root,name);
         var live=Path.Combine(root,"state.db");
         var staged=Path.Combine(root,"restore-"+Guid.NewGuid().ToString("N")+".tmp");
@@ -61,14 +99,7 @@ public sealed partial class Store
             using(var source=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=path,Pooling=false,Mode=SqliteOpenMode.ReadOnly}.ToString()))
             {
                 source.Open();
-                using var verify=source.CreateCommand();
-                verify.CommandText="PRAGMA integrity_check";
-                if ((string?)verify.ExecuteScalar()!="ok")throw new InvalidDataException();
-                verify.CommandText="PRAGMA user_version";
-                if ((long?)verify.ExecuteScalar()!=1)throw new InvalidDataException();
-                verify.CommandText="SELECT v FROM meta WHERE k='state'";
-                var s=Json.Read<State>((string?)verify.ExecuteScalar()??throw new InvalidDataException());
-                if(s.Rules==null || s.Settings==null || s.VerifiedDisplays==null || Validation.All(s.Rules,s.Settings)!=null)throw new InvalidDataException();
+                var s = ValidateSnapshot(source);
                 using var dest=Open(staged);
                 source.BackupDatabase(dest);
                 // A restored database cannot silently resume the old schedule or inherit a display approval.
@@ -91,6 +122,7 @@ public sealed partial class Store
             Load(now,ticks);
             Unrestrict();
             Unavailable=false;
+            PruneRestoreCopies(saved);
         }
         finally{DeleteTemporary(staged);}
     }

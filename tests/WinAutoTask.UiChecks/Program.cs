@@ -1,7 +1,9 @@
 using System.IO;
+using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -204,9 +206,296 @@ class Program
             await Task.Delay(100);
         }
     }
+    /// <summary>Import settings comparison lists differences only and explains each one in the current language.</summary>
+    static void CheckSettingDifferences()
+    {
+        if (PreferenceChanges.Compare(new(), new()).Length != 0) throw new Exception("equal settings listed as changes");
+        var diff = PreferenceChanges.Compare(new(0, false, false, true), new(30, false, true, true));
+        if (diff.Select(d => d.Key).ToArray() is not ["StartWait", "EarlyNotice"]) throw new Exception("settings differences: " + string.Join(",", diff.Select(d => d.Key)));
+        foreach (var d in diff)
+        {
+            if (new[] { d.Name, d.Meaning, d.Current, d.Incoming }.Any(string.IsNullOrWhiteSpace) || d.Current == d.Incoming) throw new Exception("settings difference text missing: " + d.Key);
+            if (!korean && Hangul(d.Name + d.Meaning + d.Current + d.Incoming)) throw new Exception("untranslated settings difference: " + d.Name);
+        }
+    }
+    static TChild? Child<TChild>(DependencyObject parent) where TChild : DependencyObject
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is TChild hit) return hit;
+            if (Child<TChild>(child) is { } deep) return deep;
+        }
+        return null;
+    }
+    /// <summary>The row switch of one schedule in the Schedules grid.</summary>
+    static CheckBox SwitchFor(MainWindow w, Guid id)
+    {
+        var list = (DataGrid)w.FindName("List");
+        list.UpdateLayout();
+        var row = list.Items.OfType<RuleRow>().FirstOrDefault(r => r.Rule.Id == id) ?? throw new Exception("schedule row missing");
+        list.ScrollIntoView(row); list.UpdateLayout();
+        var container = list.ItemContainerGenerator.ContainerFromItem(row) as DataGridRow ?? throw new Exception("schedule row not realized");
+        return Child<CheckBox>(container) ?? throw new Exception("row switch missing");
+    }
+    /// <summary>What a mouse click does: toggle without replacing the binding, then raise Click.</summary>
+    static void Press(CheckBox box)
+    {
+        if (!box.IsVisible || !box.IsEnabled) throw new Exception("switch is not available");
+        box.SetCurrentValue(ToggleButton.IsCheckedProperty, box.IsChecked != true);
+        box.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, box));
+    }
+    static void Press(Window w, string name)
+    {
+        var button = (Button)w.FindName(name);
+        if (!button.IsVisible || !button.IsEnabled) throw new Exception(name + " is not available");
+        button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, button));
+    }
+    /// <summary>
+    /// Schedules tab on demo data: instant switch, risky switch routed to the editor with confirmation, failed save resets the switch,
+    /// bulk changes limited to filtered rows, review rows skipped, no resume, selection actions only with a selection and kept after saves.
+    /// Confirmations are answered yes through the test hook. Nothing reaches a device. The demo engine only records.
+    /// </summary>
+    static async Task CheckSchedules(MainWindow w, Func<Request, Task<Response>> send)
+    {
+        var answers = new List<string>();
+        Editor? opened = null;
+        Dialogs.Answer = text => { answers.Add(text); return true; };
+        w.ShowEditor = e => { opened = e; return false; };
+        var list = (DataGrid)w.FindName("List");
+        var search = (TextBox)w.FindName("Search");
+        var filter = (ComboBox)w.FindName("RuleFilter");
+        async Task<State> Read() => (await send(new(Operation.Read))).View!.Data;
+        async Task Settle(Func<State, bool> done, string failure)
+        {
+            for (int i = 0; ; i++)
+            {
+                if (done(await Read())) break;
+                if (i > 60) throw new TimeoutException(failure);
+                await Task.Delay(100);
+            }
+            await Until(() => list.Tag is true, 6000, "edit guard did not return after a save");
+            await Task.Delay(200);
+        }
+        static bool On(State s, Guid id) => s.Rules.First(r => r.Id == id).Enabled;
+        var launch = new Schedule { Name = korean ? "메모장 실행" : "Open Notepad", Action = ActionKind.Launch, Value = @"C:\Windows\System32\notepad.exe", Time = new(23, 30, 0), Enabled = false };
+        try
+        {
+            var s0 = await Read();
+            await send(new(Operation.Save) { Version = s0.Version, Rules = [.. s0.Rules, launch] });
+            await send(new(Operation.Pause) { Version = (await Read()).Version });
+            var pause = (Button)w.FindName("Pause");
+            await Until(() => list.Items.OfType<RuleRow>().Any(r => r.Rule.Id == launch.Id) && pause.Content as string == I18n.T("자동화 재개") && list.Tag is true,
+                8000, "schedules tab did not show the new state");
+            await Task.Delay(200);
+            var s = await Read();
+            var weekly = s.Rules.First(r => r.Action == ActionKind.Notice && !r.Enabled);
+            var reminder = s.Rules.First(r => r.Action == ActionKind.Notice && r.Enabled);
+
+            // A quick-enable schedule switches at once without a dialog.
+            Press(SwitchFor(w, weekly.Id));
+            await Settle(x => On(x, weekly.Id), "switch did not turn the schedule on");
+            if (SwitchFor(w, weekly.Id).IsChecked != true) throw new Exception("switch does not show the saved state");
+            if (answers.Count != 0 || opened != null) throw new Exception("quick-enable switch asked for confirmation");
+
+            // A program launch needs review. The switch opens the editor with explicit confirmation and changes nothing itself.
+            Press(SwitchFor(w, launch.Id));
+            if (opened == null) throw new Exception("risky switch did not open the editor");
+            if (((FrameworkElement)opened.FindName("Consent")).Visibility != Visibility.Visible || ((Button)opened.FindName("Save")).IsEnabled)
+                throw new Exception("editor opened from a switch does not require explicit confirmation");
+            await Task.Delay(300);
+            if (On(await Read(), launch.Id)) throw new Exception("risky schedule turned on without review");
+            if (SwitchFor(w, launch.Id).IsChecked == true) throw new Exception("risky switch left in the on position");
+
+            // A failed save (stale version) is reported and the switch returns to the saved state.
+            var field = typeof(MainWindow).GetField("model", BindingFlags.NonPublic | BindingFlags.Instance) ?? throw new Exception("model field missing");
+            var snap = (Snapshot)field.GetValue(w)!;
+            field.SetValue(w, snap with { Data = snap.Data with { Version = snap.Data.Version - 1 } });
+            Press(SwitchFor(w, weekly.Id));
+            await Until(() => answers.Count > 0, 8000, "failed switch save was not reported");
+            await Until(() => list.Tag is true, 6000, "edit guard did not return after a failed save");
+            await Task.Delay(300);
+            if (!On(await Read(), weekly.Id)) throw new Exception("stale switch save changed the schedule");
+            if (SwitchFor(w, weekly.Id).IsChecked != true) throw new Exception("switch kept the failed state");
+            answers.Clear();
+
+            // Turning off is always instant, including after the failure.
+            Press(SwitchFor(w, weekly.Id));
+            await Settle(x => !On(x, weekly.Id), "switch did not turn the schedule off");
+
+            // Search narrows bulk changes to the rows shown.
+            search.Text = korean ? "회의실" : "Meeting room";
+            var shown = list.Items.OfType<RuleRow>().Select(r => r.Rule.Id).ToHashSet();
+            if (shown.Count != 2) throw new Exception("search should show two schedules, got " + shown.Count);
+            if (((Button)w.FindName("BulkOff")).Content as string != I18n.T("검색 결과 끄기") || ((Button)w.FindName("BulkOn")).Content as string != I18n.T("검색 결과 켜기"))
+                throw new Exception("filtered bulk buttons are not labelled as search results");
+            var before = await Read();
+            Press(w, "BulkOff");
+            await Settle(x => x.Rules.Where(r => shown.Contains(r.Id)).All(r => !r.Enabled), "filtered turn-off did not apply");
+            var after = await Read();
+            foreach (var r in before.Rules.Where(r => !shown.Contains(r.Id)))
+                if (On(after, r.Id) != r.Enabled) throw new Exception("bulk change touched a hidden row: " + r.Name);
+            if (answers.Count != 1) throw new Exception("bulk turn-off did not confirm exactly once");
+            Press(w, "BulkOn");
+            await Settle(x => x.Rules.Where(r => shown.Contains(r.Id)).All(r => r.Enabled), "filtered turn-on did not apply");
+            if (!(await Read()).Paused) throw new Exception("bulk turn-on resumed automation");
+
+            // Status filter: the eligible schedule turns on, the launch that needs review is skipped.
+            search.Text = ""; filter.SelectedIndex = 2;
+            var offIds = list.Items.OfType<RuleRow>().Select(r => r.Rule.Id).ToHashSet();
+            if (!offIds.Contains(weekly.Id) || !offIds.Contains(launch.Id) || list.Items.OfType<RuleRow>().Any(r => r.Rule.Enabled))
+                throw new Exception("status filter shows unexpected rows");
+            var beforeFilter = await Read();
+            Press(w, "BulkOn");
+            await Settle(x => On(x, weekly.Id), "eligible schedule not turned on by the filtered bulk action");
+            var bulk = await Read();
+            if (On(bulk, launch.Id)) throw new Exception("bulk action turned on a schedule that needs review");
+            if (!bulk.Paused) throw new Exception("bulk action resumed automation");
+            foreach (var r in beforeFilter.Rules.Where(r => !offIds.Contains(r.Id)))
+                if (On(bulk, r.Id) != r.Enabled) throw new Exception("filtered bulk action touched a hidden row: " + r.Name);
+            filter.SelectedIndex = 0;
+            if (((Button)w.FindName("BulkOn")).Content as string != I18n.T("전체 켜기") || ((Button)w.FindName("BulkOff")).Content as string != I18n.T("전체 끄기"))
+                throw new Exception("unfiltered bulk buttons are not labelled for all rows");
+
+            // Selection actions appear only with a selection and keep the selection across saves.
+            list.SelectedItems.Clear(); w.UpdateLayout();
+            if (Visible(w, "SelectionGroup")) throw new Exception("selection actions shown without a selection");
+            list.SelectedItem = list.Items.OfType<RuleRow>().First(r => r.Rule.Id == reminder.Id); w.UpdateLayout();
+            if (!Visible(w, "SelectionGroup") || !((Button)w.FindName("EditButton")).IsEnabled) throw new Exception("selection actions missing for one selected row");
+            Press(w, "SelectedOff");
+            await Settle(x => !On(x, reminder.Id), "selected turn-off did not apply");
+            if (On(await Read(), reminder.Id) || !On(await Read(), weekly.Id)) throw new Exception("selected turn-off changed other rows");
+            if (!list.SelectedItems.OfType<RuleRow>().Any(r => r.Rule.Id == reminder.Id)) throw new Exception("selection lost after a save");
+            Press(w, "SelectedOn");
+            await Settle(x => On(x, reminder.Id), "selected turn-on did not apply");
+            list.SelectedItems.Add(list.Items.OfType<RuleRow>().First(r => r.Rule.Id == weekly.Id)); w.UpdateLayout();
+            if (((Button)w.FindName("EditButton")).IsEnabled || ((Button)w.FindName("CopyButton")).IsEnabled) throw new Exception("edit or copy enabled for several rows");
+            if (!korean && Shown(w).FirstOrDefault(Hangul) is { } bad && bad != "한국어") throw new Exception("untranslated schedules text: " + bad);
+
+            // Use the actual Schedules buttons and modal Apply, bypassing only the native file pickers.
+            search.Text = launch.Name;
+            var original = await Read();
+            var path = Path.Combine(Path.GetTempPath(), $"wat-ui-{Guid.NewGuid():N}.json");
+            try
+            {
+                answers.Clear();
+                w.PickExportFile = w.PickImportFile = () => path;
+                Press(w, "ListExport");
+                await Until(() => answers.Count > 0, 8000, "JSON export did not complete");
+                var json = await File.ReadAllTextAsync(path);
+                var exported = Json.Read<Configuration>(json);
+                if (exported.Format != 1 || exported.Settings != original.Settings || !original.Rules.SequenceEqual(exported.Rules)
+                    || json.Contains("VerifiedDisplays") || json.Contains("History")) throw new Exception("filtered export changed the configuration");
+                var extra = new Schedule { Name = "UI test", Action = ActionKind.Notice, Value = "Demo only", Time = new(14, 2), Enabled = true };
+                var incoming = original.Settings with { StartWait = 17 };
+                await File.WriteAllTextAsync(path, Json.Write(new Configuration(1, incoming, [.. exported.Rules, extra])));
+                Exception? modalError = null;
+                w.ShowImport = review =>
+                {
+                    Offscreen(review);
+                    review.ContentRendered += (_, _) =>
+                    {
+                        try
+                        {
+                            if (review.Current?.Added.Length != 1 || review.ApplySettings) throw new Exception("incorrect import preview");
+                            review.Choose(ImportMode.Preserve, true);
+                            Press(review, "Apply");
+                        }
+                        catch (Exception ex) { modalError = ex; review.Close(); }
+                    };
+                    return review.ShowDialog();
+                };
+                answers.Clear();
+                Press(w, "ListImport");
+                await Settle(x => x.Rules.Length == original.Rules.Length + 1 || modalError != null || answers.Count > 0, "JSON import did not finish");
+                if (modalError != null) throw modalError;
+                var imported = await Read();
+                if (!imported.Paused || imported.Settings != incoming || imported.Rules.Length != original.Rules.Length + 1 ||
+                    !imported.Rules.Single(r => r.Name == extra.Name).Enabled || On(imported, launch.Id))
+                    throw new Exception("incorrect import state: " + string.Join(" ", answers));
+                await send(new(Operation.Save) { Version = imported.Version, Rules = original.Rules, Settings = original.Settings });
+                Console.WriteLine("PASS filtered full export, modal import, duplicate exclusion, settings and paused state");
+            }
+            finally
+            {
+                w.PickExportFile = w.PickImportFile = null;
+                w.ShowImport = null;
+                File.Delete(path);
+            }
+        }
+        finally
+        {
+            Dialogs.Answer = null; w.ShowEditor = null;
+            opened?.Close();
+            search.Text = ""; filter.SelectedIndex = 0;
+            var s = await Read();
+            await send(new(Operation.Save) { Version = s.Version, Rules = s.Rules.Where(r => r.Id != launch.Id).ToArray() });
+            if (await Read() is { Paused: true } paused) await send(new(Operation.Resume) { Version = paused.Version });
+        }
+    }
+    static ImportReview Offscreen(ImportReview review)
+    {
+        review.WindowStartupLocation = WindowStartupLocation.Manual; review.Left = -20000; review.Top = -20000;
+        review.ShowActivated = false; review.ShowInTaskbar = false; review.Width = 1000; review.Height = 910;
+        return review;
+    }
+    /// <summary>
+    /// Import review on synthetic TXT and JSON: Preserve is the default, TXT turns on quick-eligible rows only, review rows keep
+    /// action, time and target visible, mode and settings changes recalculate at once, and the settings option exists only for differences.
+    /// </summary>
+    static async Task CheckImport(State state)
+    {
+        string txt = string.Join("\n", "StartWait:30", "EnableNotifyIconClick:True",
+            "09:15:07:000//ShowBalloonMsg//" + (korean ? "회의 10분 전입니다." : "Meeting in 10 minutes.") + "//Monday.Wednesday",
+            "18:00:00:000//Shutdown//-//Friday",
+            @"08:30:00:000//StartApp//C:\Windows\System32\notepad.exe:False//Monday",
+            "not a schedule");
+        var plan = Migration.Parse(txt, state.Settings, DateOnly.FromDateTime(DateTime.Today));
+        var review = Offscreen(new ImportReview(state, plan, false, "a.txt", true));
+        review.Show(); await Task.Delay(450);
+        try
+        {
+            if (review.Mode != ImportMode.Preserve || ((RadioButton)review.FindName("ModeKeep")).IsChecked != true) throw new Exception("import does not default to the original state");
+            if (!Visible(review, "SettingsCard") || ((CheckBox)review.FindName("UseSettings")).IsChecked == true || review.ApplySettings)
+                throw new Exception("settings option must be shown unticked when the file's settings differ");
+            if (review.SettingDifferences.Count != 2) throw new Exception("only changed settings may be listed, got " + review.SettingDifferences.Count);
+            var preview = review.Current ?? throw new Exception("no preview");
+            if (preview.Error != null) throw new Exception("synthetic import blocked: " + preview.Error);
+            var notice = review.Rows.FirstOrDefault(r => r.Action.Contains(Korean.ActionName(ActionKind.Notice)));
+            if (notice?.Status != ImportDisposition.Enabled) throw new Exception("TXT notice is not turned on in the original-state mode");
+            if (review.Rows.First(r => r.Action.Contains(Korean.ActionName(ActionKind.Shutdown))).Status == ImportDisposition.Enabled) throw new Exception("power schedule turned on by import");
+            var app = review.Rows.FirstOrDefault(r => r.Target.Contains("notepad.exe")) ?? throw new Exception("program target hidden in the import review");
+            if (app.Status == ImportDisposition.Enabled || !app.Action.Contains(Korean.ActionName(ActionKind.Launch)) || app.Reason.Length == 0)
+                throw new Exception("program row lacks action, reason or stays enabled");
+            if (preview.Added.Any(r => r.Enabled && !ScheduleChanges.CanQuickEnable(r))) throw new Exception("import turned on a schedule that needs review");
+            if (!((Button)review.FindName("Apply")).IsEnabled) throw new Exception("apply disabled for a valid import");
+            Capture(review, "import");
+            CheckLanguage(review, "import");
+            VisualChecks.Run(review, "import", output, suffix);
+            review.Choose(ImportMode.Disabled, false);
+            if (review.Current!.Added.Any(r => r.Enabled) || review.Rows.Any(r => r.Status == ImportDisposition.Enabled)) throw new Exception("all-off mode still turns schedules on");
+            review.Choose(ImportMode.EnableEligible, true);
+            if (!review.ApplySettings || review.Rows.All(r => r.Status != ImportDisposition.Enabled)) throw new Exception("eligible mode or settings choice did not update");
+            review.Choose(ImportMode.Preserve, false);
+            if (review.ApplySettings || review.Current!.Added.Length != preview.Added.Length) throw new Exception("returning to the default did not restore the preview");
+        }
+        finally { review.Close(); }
+        // JSON with the current settings: no settings option at all, and the saved on state is kept for an eligible schedule.
+        var rule = new Schedule { Name = korean ? "가져온 점심 알림" : "Imported lunch reminder", Action = ActionKind.Notice, Value = korean ? "점심 시간입니다." : "Lunch time.", Time = new(12, 5, 13), Days = 31, Enabled = true };
+        var json = Offscreen(new ImportReview(state, ScheduleChanges.FromJson(Json.Write(new Configuration(1, state.Settings, [rule]))), true, "settings.json", true));
+        json.Show(); await Task.Delay(350);
+        try
+        {
+            if (Visible(json, "SettingsCard") || json.SettingDifferences.Count != 0) throw new Exception("settings option shown although nothing differs");
+            if (json.Rows is not [{ Status: ImportDisposition.Enabled }]) throw new Exception("JSON saved on state not kept for an eligible schedule");
+            CheckLanguage(json, "import (json)");
+        }
+        finally { json.Close(); }
+    }
     static async Task Run(MainWindow w)
     {
         CheckHomeRules();
+        CheckSettingDifferences();
         await Until(() => w.Connected, 20000, "sandbox engine did not answer within 20 s");
         await Task.Delay(300);
         if (Application.Current.Windows.Count != 1) throw new Exception("Unexpected extra window");
@@ -277,12 +566,36 @@ class Program
             }
             if (idx == 1)
             {
+                // The normal populated Schedules tab: switches, bulk buttons and no selection.
+                foreach (var name in new[] { "BulkOn", "BulkOff" })
+                    if (!Visible(w, name)) throw new Exception(name + " hidden on the schedules tab");
+                if (Visible(w, "SelectionGroup") || Visible(w, "NoteBar")) throw new Exception("selection actions or a stale note shown without a selection");
+                VisualChecks.Run(w, "schedules", output, suffix);
+                await CheckSchedules(w, Send);
+                // Keep a selection to prove the timeline hides selection actions.
+                var list = (DataGrid)w.FindName("List");
+                await Until(() => list.Items.Count > 0, 6000, "schedule list empty");
+                list.SelectedItem = list.Items[0];
                 var timeline = (CheckBox)w.FindName("Timeline");
                 timeline.IsChecked = true;
                 timeline.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
                 await Task.Delay(250);
                 Capture(w, "timeline");
                 if (((Canvas)w.FindName("Track")).Children.Count < 12) throw new Exception("timeline empty");
+                if (((DataGridColumn)list.Columns[0]).Visibility == Visibility.Visible && list.Columns[0] is DataGridTemplateColumn)
+                    throw new Exception("timeline shows switches");
+                foreach (var name in new[] { "BulkGroup", "SelectionGroup" })
+                    if (Visible(w, name)) throw new Exception(name + " shown on the timeline");
+                timeline.IsChecked = false;
+                timeline.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+                list.SelectedItems.Clear();
+            }
+            if (idx == 2 && !Visible(w, "Retention")) throw new Exception("history retention explanation hidden");
+            if (idx == 4 && final.Diagnostics is { } diag && !((TextBlock)w.FindName("BackupInfo")).Text.Contains(I18n.T("보관 중 {0}개", diag.Backups.Length)))
+            {
+                // Read the latest list in case a backup finished between snapshots.
+                var latest = (await Send(new(Operation.Read))).View!.Diagnostics!;
+                if (!((TextBlock)w.FindName("BackupInfo")).Text.Contains(I18n.T("보관 중 {0}개", latest.Backups.Length))) throw new Exception("operator backup count missing");
             }
             if (idx == 4)
             {
@@ -293,9 +606,11 @@ class Program
                 if (((Button)w.FindName("RestoreButton")).IsEnabled && final.Diagnostics?.CanRestore != true) throw new Exception("restore enabled without permission");
             }
         }
+        await CheckImport((await Send(new(Operation.Read))).View!.Data);
         w.Width = 680; w.NavigateTo(0);
         await Task.Delay(400); Capture(w, "compact");
-        await Send(new(Operation.Pause) { Version = final.Data.Version });
-        Console.WriteLine($"PASS ({(korean ? "ko" : "en")}): isolated demo IPC, safe default, first-schedule home, next steps, unique banner lines, save/resume, single execution, pause, editor and 5 WPF views");
+        await Send(new(Operation.Pause) { Version = (await Send(new(Operation.Read))).View!.Data.Version });
+        Console.WriteLine($"PASS ({(korean ? "ko" : "en")}): isolated demo IPC, safe default, first-schedule home, next steps, unique banner lines, save/resume, single execution, pause, editor, " +
+            "row switches, filtered and selected bulk changes, read-only timeline, import modes and settings differences, and 5 WPF views");
     }
 }

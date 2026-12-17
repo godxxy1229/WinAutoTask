@@ -19,6 +19,7 @@
   <data name="PC 깨우기" xml:space="preserve"><value>Wake PC</value></data>
   <data name="PC 깨우기와 화면 켜기는 별도입니다." xml:space="preserve"><value>Waking the PC and turning on the display are separate.</value></data>
   <data name="TXT · JSON 가져오기" xml:space="preserve"><value>Import TXT · JSON</value></data>
+  <data name="TXT에는 켜짐 정보가 없어 가능한 예약을 켭니다. 개별 확인이 필요하거나 충돌하는 예약은 꺼진 상태로 추가합니다." xml:space="preserve"><value>TXT files have no on/off state. Eligible schedules start on. Conflicts and items requiring review stay off.</value></data>
   <data name="UTF-8로 읽을 수 없습니다. CP949로 다시 읽을까요?" xml:space="preserve"><value>Cannot read as UTF-8. Read again as CP949?</value></data>
   <data name="WAV 재생" xml:space="preserve"><value>Play WAV</value></data>
   <data name="WinAutoTask (모의)" xml:space="preserve"><value>WinAutoTask (demo)</value></data>
@@ -39,6 +40,7 @@
   <data name="Windows 예약 응답 지연 · 중지 결과 미확인" xml:space="preserve"><value>Windows tasks slow to respond · pause unconfirmed</value></data>
   <data name="Windows 활성 예약   {0}" xml:space="preserve"><value>Active Windows tasks   {0}</value></data>
   <data name="X.Y 형식의 화면 좌표를 입력하세요." xml:space="preserve"><value>Enter screen coordinates as X.Y.</value></data>
+  <data name="{0}&#xA;&#xA;현재 예약, 설정, 실행 기록을 이 백업 내용으로 바꿉니다. 장비 승인은 초기화되고 자동화는 일시 중지됩니다. 복원 직전 사본은 1개만 따로 보관합니다." xml:space="preserve"><value>{0}&#xA;&#xA;Replace current schedules, settings and history with this backup? Display approvals will be cleared and automation will pause. One separate copy of the data from before the restore is kept.</value></data>
   <data name="{0}&#xA;&#xA;현재 예약과 설정을 이 백업으로 바꿉니다. 필요하면 먼저 현재 상태를 백업하세요." xml:space="preserve"><value>{0}&#xA;&#xA;The current schedules and settings will be replaced with this backup. Back up the current state first if you need it.</value></data>
   <data name="{0} 10분 전입니다." xml:space="preserve"><value>{0} starts in 10 minutes.</value></data>
   <data name="{0} · {1}&#xA;{2}&#xA;저장하시겠습니까?" xml:space="preserve"><value>{0} · {1}&#xA;{2}&#xA;Save this schedule?</value></data>
@@ -51,23 +53,43 @@
   <data name="{0}분 · 원본 기준" xml:space="preserve"><value>{0} min · original setting</value></data>
   <data name="{0}일 {1}시간 {2}분" xml:space="preserve"><value>{0} d {1} h {2} min</value></data>
   <data name="{0}일마다  {1:HH:mm:ss}" xml:space="preserve"><value>Every {0} days  {1:HH:mm:ss}</value></data>
+  <data name="{0}초" xml:space="preserve"><value>{0} s</value></data>
   <data name="{0}초 대기" xml:space="preserve"><value>Wait {0} seconds</value></data>
   <data name="{0}초 후 {1} 예정입니다.&#xA;현재 작업을 저장하세요." xml:space="preserve"><value>{1} in {0} seconds.&#xA;Save your work now.</value></data>
+  <data name="{0}행" xml:space="preserve"><value>{0} line(s)</value></data>
+  <data name="‘{0}’ 사용" xml:space="preserve"><value>Schedule ‘{0}’ on</value></data>
+  <data name="{0}&#xA;편집 화면에서 예약을 수정할까요?" xml:space="preserve"><value>{0}&#xA;Open the editor to change this schedule?</value></data>
   <data name="‘{0}’ 예약이 같은 대상의 다른 예약과 겹칩니다." xml:space="preserve"><value>‘{0}’ overlaps another schedule for this target.</value></data>
   <data name="’ 예약이 같은 대상" xml:space="preserve"><value>’ overlaps another schedule</value></data>
   <data name="‹ 이전" xml:space="preserve"><value>‹ Previous</value></data>
+  <data name="가능한 예약 모두 켜기" xml:space="preserve"><value>Enable all eligible</value></data>
   <data name="가져오기" xml:space="preserve"><value>Import</value></data>
   <data name="가져오기 검토" xml:space="preserve"><value>Review import</value></data>
+  <data name="가져오기 결과" xml:space="preserve"><value>Import results</value></data>
+  <data name="가져오기 화면에서 행마다 결과를 미리 보고, 원래 상태대로 추가할지, 가능한 예약만 켤지, 모두 끈 채로 추가할지 고릅니다. 내보내기는 모든 예약과 설정을 JSON 파일 하나에 저장합니다." xml:space="preserve"><value>Import previews each line and lets you keep the original state, turn on only eligible schedules or add all turned off. Export saves every schedule and setting to one JSON file.</value></data>
+  <data name="가져오기를 마쳤습니다. 예약 {0}건 추가 · 켜짐 {1}건 · 꺼짐 {2}건" xml:space="preserve"><value>Import finished. Added {0} schedule(s) · {1} on · {2} off</value></data>
   <data name="가져온 예약은 검토할 수 있도록 모두 꺼진 상태로 추가됩니다." xml:space="preserve"><value>Imported schedules are added turned off so you can review them.</value></data>
+  <data name="가져올 내용을 확인할 수 없습니다. 파일 형식을 확인하세요." xml:space="preserve"><value>The file contents could not be checked. Check the file format.</value></data>
   <data name="강제 종료 안 함" xml:space="preserve"><value>No forced termination</value></data>
+  <data name="강제 종료 허용" xml:space="preserve"><value>Force close allowed</value></data>
   <data name="같은 폴더에 모의 엔진이 필요합니다." xml:space="preserve"><value>The demo engine must be in the same folder.</value></data>
+  <data name="개별 편집에서 동작을 확인한 후 켜세요." xml:space="preserve"><value>Review this action in the editor before enabling it.</value></data>
+  <data name="개별 확인이 필요해 건너뜀 {0}건 · 편집 화면에서 확인한 뒤 켜세요." xml:space="preserve"><value>Skipped {0} that need individual review · Review them in the editor to turn them on.</value></data>
   <data name="건너뜀" xml:space="preserve"><value>Skipped</value></data>
+  <data name="건너뜀 · 개별 확인 {0}건 · 충돌 등 {1}건" xml:space="preserve"><value>Skipped · {0} for review · {1} blocked</value></data>
   <data name="검색" xml:space="preserve"><value>Search</value></data>
+  <data name="검색 결과 {0}건 · 켜짐 {1}건 · 꺼짐 {2}건" xml:space="preserve"><value>{0} result(s) · {1} on · {2} off</value></data>
+  <data name="검색 결과 끄기" xml:space="preserve"><value>Turn off results</value></data>
+  <data name="검색 결과 켜기" xml:space="preserve"><value>Turn on results</value></data>
   <data name="검증 해제" xml:space="preserve"><value>Remove verification</value></data>
   <data name="결과" xml:space="preserve"><value>Result</value></data>
+  <data name="결과 미리 보기" xml:space="preserve"><value>Preview</value></data>
   <data name="결과 미확인" xml:space="preserve"><value>Unconfirmed</value></data>
+  <data name="켜기 불가" xml:space="preserve"><value>Blocked</value></data>
+  <data name="켜기 불가 · 제외" xml:space="preserve"><value>Blocked · Excluded</value></data>
   <data name="경고 확인 만료" xml:space="preserve"><value>Confirmation timed out</value></data>
   <data name="경과 시간 (분)" xml:space="preserve"><value>Elapsed time (minutes)</value></data>
+  <data name="관리자 권한" xml:space="preserve"><value>Administrator</value></data>
   <data name="구분자를 확인하세요." xml:space="preserve"><value>Check the separator.</value></data>
   <data name="권한" xml:space="preserve"><value>Permissions</value></data>
   <data name="권한 설정 확인" xml:space="preserve"><value>Check permission setting</value></data>
@@ -76,14 +98,21 @@
   <data name="기록" xml:space="preserve"><value>History</value></data>
   <data name="기록 보기" xml:space="preserve"><value>View history</value></data>
   <data name="기록 보기  ›" xml:space="preserve"><value>View history  ›</value></data>
+  <data name="기록을 선택하면 아래에 상세 내용이 표시됩니다. 놓친 작업은 나중에 다시 실행하지 않습니다." xml:space="preserve"><value>Select an entry to see its details below. Missed jobs are not run later.</value></data>
+  <data name="기존 TXT나 JSON은 가져오기 전에 행마다 결과를 미리 보고, 추가할 때 켜짐 여부를 고를 수 있습니다." xml:space="preserve"><value>Preview each line of an existing TXT or JSON file before importing and choose which schedules are turned on when added.</value></data>
   <data name="기존 설정 및 WinAutoTask" xml:space="preserve"><value>Legacy settings and WinAutoTask</value></data>
   <data name="기한이 유효하지 않습니다." xml:space="preserve"><value>Invalid expiration time.</value></data>
   <data name="긴 행" xml:space="preserve"><value>Long line</value></data>
   <data name="깨우기 예약 도달 · 물리 상태 미확인" xml:space="preserve"><value>Wake time reached · hardware state unknown</value></data>
   <data name="깨우기는 날짜와 시각이 필요합니다." xml:space="preserve"><value>Wake requires a date and time.</value></data>
+  <data name="꺼진 예약은 예약 목록에서 검토한 뒤 켜세요." xml:space="preserve"><value>Review schedules that are off in the schedule list before turning them on.</value></data>
   <data name="꺼짐" xml:space="preserve"><value>Off</value></data>
+  <data name="꺼짐 · 켜기 불가" xml:space="preserve"><value>Off · Blocked</value></data>
+  <data name="꺼짐 · 확인 필요" xml:space="preserve"><value>Off · Needs review</value></data>
   <data name="끄기" xml:space="preserve"><value>Turn off</value></data>
+  <data name="끄려면 누르세요." xml:space="preserve"><value>Select to turn off.</value></data>
   <data name="내보내기를 마쳤습니다. 이 파일에는 경로와 알림 문구가 포함될 수 있습니다." xml:space="preserve"><value>Export finished. This file may contain paths and notification text.</value></data>
+  <data name="충돌 또는 설정 문제로 건너뜀 {0}건" xml:space="preserve"><value>Skipped {0} due to conflicts or invalid settings</value></data>
   <data name="다시 시작" xml:space="preserve"><value>Restart</value></data>
   <data name="다시 확인" xml:space="preserve"><value>Check again</value></data>
   <data name="다음 24시간   ·   {0}건" xml:space="preserve"><value>Next 24 hours   ·   {0} item(s)</value></data>
@@ -98,16 +127,21 @@
   <data name="단축키 없음" xml:space="preserve"><value>No hotkey</value></data>
   <data name="단축키는 모니터 전원에만 사용할 수 있습니다." xml:space="preserve"><value>Hotkeys are available only for display power actions.</value></data>
   <data name="단축키에서 한영 전환 키 제외" xml:space="preserve"><value>Ignore the Korean/English toggle key in shortcuts</value></data>
+  <data name="단축키에서 한영 키 제외" xml:space="preserve"><value>Exclude the Korean/English key from hotkeys</value></data>
   <data name="대기" xml:space="preserve"><value>Waiting</value></data>
   <data name="대상 또는 입력 조건 변경" xml:space="preserve"><value>Target or input condition changed</value></data>
+  <data name="대상 예약이 이미 모두 꺼져 있습니다." xml:space="preserve"><value>All target schedules are already off.</value></data>
+  <data name="대상 예약이 이미 모두 켜져 있습니다." xml:space="preserve"><value>All target schedules are already on.</value></data>
   <data name="대상을 찾지 못함" xml:space="preserve"><value>Target not found</value></data>
   <data name="데이터 관리" xml:space="preserve"><value>Data management</value></data>
   <data name="데이터를 보호하기 위해 변경을 제한하고 있습니다. 아래 백업에서 복원할 수 있습니다." xml:space="preserve"><value>Changes are limited to protect your data. You can restore from a backup below.</value></data>
   <data name="동시 실행 한도" xml:space="preserve"><value>Concurrent job limit reached</value></data>
   <data name="동시 예약 충돌" xml:space="preserve"><value>Concurrent schedule conflict</value></data>
   <data name="동작" xml:space="preserve"><value>Action</value></data>
+  <data name="동작 · 시각" xml:space="preserve"><value>Action · Time</value></data>
   <data name="동작 또는 값이 올바르지 않습니다." xml:space="preserve"><value>Invalid action or value.</value></data>
   <data name="동작 또는 대상 확인 필요" xml:space="preserve"><value>Check action or target</value></data>
+  <data name="동작, 대상, 실행 시각을 검토하고 아래 확인란을 선택한 뒤 저장하면 켜집니다. 저장하지 않으면 꺼진 상태로 남습니다." xml:space="preserve"><value>Review the action, target and time, select the confirmation below and save to turn it on. If you do not save, it stays off.</value></data>
   <data name="동작과 대상, 실행 권한 및 저장하지 않은 작업의 손실 가능성을 확인했습니다." xml:space="preserve"><value>I have checked the action, target and permissions, and that unsaved work may be lost.</value></data>
   <data name="동작을 확인한 후 체크해 주세요." xml:space="preserve"><value>Review the action, then tick the confirmation box.</value></data>
   <data name="등록 실패" xml:space="preserve"><value>Registration failed</value></data>
@@ -133,8 +167,12 @@
   <data name="모니터 전용" xml:space="preserve"><value>Monitor only</value></data>
   <data name="모니터 전용 모드를 해제합니다. 지나간 예약은 실행하지 않습니다.&#xA;켜진 예약 {0}건" xml:space="preserve"><value>Monitor-only mode will end. Missed schedules will not run.&#xA;Enabled schedules: {0}</value></data>
   <data name="모니터 켜기" xml:space="preserve"><value>Turn displays on</value></data>
+  <data name="모두 꺼진 상태로 추가" xml:space="preserve"><value>Add all turned off</value></data>
   <data name="모두 일시 중지" xml:space="preserve"><value>Pause all</value></data>
+  <data name="모드를 바꾸면 아래 결과가 바로 다시 계산됩니다. 어떤 모드도 자동화를 재개하지 않습니다." xml:space="preserve"><value>Changing the mode recalculates the results below right away. No mode resumes automation.</value></data>
   <data name="모든 모니터 대상 · 미검증 장비의 로그인 전 및 잠금 제어는 건너뜁니다." xml:space="preserve"><value>Applies to all monitors · control while signed out or locked is skipped on unverified hardware.</value></data>
+  <data name="모든 예약과 설정을 JSON 파일 하나로 저장합니다." xml:space="preserve"><value>Save every schedule and setting to one JSON file.</value></data>
+  <data name="모든 예약을 꺼진 상태로 추가합니다. 검토한 뒤 예약 목록의 스위치로 켜세요." xml:space="preserve"><value>Adds every schedule turned off. Review them, then use the switches in the schedule list to turn them on.</value></data>
   <data name="모의" xml:space="preserve"><value>Demo</value></data>
   <data name="모의 모드" xml:space="preserve"><value>Demo mode</value></data>
   <data name="모의 모드  ·  실제 서비스는 변경하지 않음" xml:space="preserve"><value>Demo mode  ·  the real service is not changed</value></data>
@@ -151,16 +189,21 @@
   <data name="미래의 시각을 선택하세요." xml:space="preserve"><value>Choose a time in the future.</value></data>
   <data name="미전달" xml:space="preserve"><value>Not sent</value></data>
   <data name="밀리초 또는 추가 구분자 확인" xml:space="preserve"><value>Check milliseconds or extra separators</value></data>
+  <data name="바뀌는 설정" xml:space="preserve"><value>Settings that change</value></data>
+  <data name="모니터 제어와 단축키, 알림, 볼륨, WAV 재생만 켭니다. 충돌하는 예약은 꺼진 상태로 추가합니다." xml:space="preserve"><value>Turns on display controls and hotkeys, notifications, volume and WAV playback. Conflicting schedules stay off.</value></data>
+  <data name="바로 켤 수 있는 예약이 없습니다." xml:space="preserve"><value>No schedules can be turned on directly.</value></data>
   <data name="반복" xml:space="preserve"><value>Repeat</value></data>
   <data name="반복 간격 (일)" xml:space="preserve"><value>Interval (days)</value></data>
   <data name="반복 조건" xml:space="preserve"><value>Repeat condition</value></data>
   <data name="백업 만들기" xml:space="preserve"><value>Create backup</value></data>
   <data name="백업 목록을 확인할 수 없습니다." xml:space="preserve"><value>The backup list is not available.</value></data>
   <data name="백업 및 복원" xml:space="preserve"><value>Backup and restore</value></data>
+  <data name="백업 복원" xml:space="preserve"><value>Restore backup</value></data>
   <data name="백업 복원 실패 · 원본 보관" xml:space="preserve"><value>Restore failed · original retained</value></data>
   <data name="백업 상태 확인 필요" xml:space="preserve"><value>Check backup status.</value></data>
   <data name="백업 실패 · 저장소 확인" xml:space="preserve"><value>Backup failed · check storage</value></data>
   <data name="백업 진행 중 · 나중에 확인하세요." xml:space="preserve"><value>Backup in progress. Check again later.</value></data>
+  <data name="복원하면 예약, 설정, 실행 기록과 중복 실행 방지 정보가 백업 내용으로 바뀝니다. 장비 승인은 초기화되고 자동화는 일시 중지됩니다. 복원 직전 사본은 1개만 따로 보관합니다." xml:space="preserve"><value>Restoring replaces schedules, settings, history and duplicate prevention data. It clears display approvals and pauses automation. One separate copy of the data from before the restore is kept.</value></data>
   <data name="백업에서 복원" xml:space="preserve"><value>Restore from backup</value></data>
   <data name="백업을 복원했습니다. 예약을 검토한 뒤 필요한 예약을 켜세요." xml:space="preserve"><value>The backup was restored. Review the schedules and turn on the ones you need.</value></data>
   <data name="변경 또는 중지됨" xml:space="preserve"><value>Modified or paused</value></data>
@@ -176,6 +219,7 @@
   <data name="복귀" xml:space="preserve"><value>Return</value></data>
   <data name="복귀 후 만료" xml:space="preserve"><value>Expired after resume</value></data>
   <data name="복원" xml:space="preserve"><value>Restore</value></data>
+  <data name="복원하려면 먼저 자동화를 일시 중지하세요." xml:space="preserve"><value>Pause automation before restoring.</value></data>
   <data name="복원할 백업" xml:space="preserve"><value>Backup to restore</value></data>
   <data name="복제" xml:space="preserve"><value>Duplicate</value></data>
   <data name="복제할 예약 한 건을 선택하세요." xml:space="preserve"><value>Select one schedule to duplicate.</value></data>
@@ -194,9 +238,13 @@
   <data name="사용자 작업 실패" xml:space="preserve"><value>User action failed</value></data>
   <data name="사용자가 취소함" xml:space="preserve"><value>Canceled by user</value></data>
   <data name="사용자에게 관리자 권한 요청" xml:space="preserve"><value>Ask the user for administrator rights</value></data>
+  <data name="사유 · 변환 결과" xml:space="preserve"><value>Reason · Result</value></data>
   <data name="사전 알림 {0}" xml:space="preserve"><value>Early notice {0}</value></data>
   <data name="삭제" xml:space="preserve"><value>Delete</value></data>
   <data name="상세 내용을 보려면 기록을 선택하세요. 놓친 작업은 다시 실행하지 않습니다." xml:space="preserve"><value>Select an entry to see details. Missed tasks are not run again.</value></data>
+  <data name="상태" xml:space="preserve"><value>Status</value></data>
+  <data name="상태별 보기" xml:space="preserve"><value>Filter by status</value></data>
+  <data name="새 백업이 {0}에 만든 기존 백업을 대체합니다.&#xA;백업에는 예약, 설정, 실행 기록이 들어 있습니다. 계속하시겠습니까?" xml:space="preserve"><value>The new backup replaces the existing backup from {0}.&#xA;A backup contains schedules, settings and history. Continue?</value></data>
   <data name="새 예약" xml:space="preserve"><value>New schedule</value></data>
   <data name="새 예약 만들기" xml:space="preserve"><value>Create schedule</value></data>
   <data name="서비스" xml:space="preserve"><value>Service</value></data>
@@ -204,24 +252,36 @@
   <data name="서비스 또는 시계 공백" xml:space="preserve"><value>Service or clock discontinuity</value></data>
   <data name="서비스 상태" xml:space="preserve"><value>Service status</value></data>
   <data name="서비스 설치 후 사용하세요. 모의 실행은 WinAutoTask.Desktop.exe --demo" xml:space="preserve"><value>Install the service first. To simulate, run WinAutoTask.Desktop.exe --demo</value></data>
+  <data name="서비스 시작 후 대기" xml:space="preserve"><value>Wait after service start</value></data>
   <data name="서비스 실행 시간   {0}" xml:space="preserve"><value>Service uptime   {0}</value></data>
   <data name="서비스 연결 끊김" xml:space="preserve"><value>Service disconnected</value></data>
   <data name="서비스 연결됨" xml:space="preserve"><value>Service connected</value></data>
   <data name="서비스 중단 중 지나감" xml:space="preserve"><value>Missed while the service was offline</value></data>
+  <data name="서비스가 시작된 뒤 이 시간 안에 예정된 시각 예약은 건너뜁니다." xml:space="preserve"><value>Time-based schedules due within this time after the service starts are skipped.</value></data>
   <data name="서비스가 자동으로 복구하는 중입니다. 잠시 후 다시 확인하세요." xml:space="preserve"><value>The service is recovering automatically. Check again shortly.</value></data>
   <data name="서비스가 정상적으로 예약을 처리하고 있습니다." xml:space="preserve"><value>The service is processing schedules normally.</value></data>
   <data name="서비스에 연결된 후 다시 시도하세요." xml:space="preserve"><value>Try again after the service is connected.</value></data>
   <data name="서비스에서 장비를 찾지 못함" xml:space="preserve"><value>The service found no display hardware</value></data>
   <data name="서비스와 연결할 수 없습니다. 설치 및 실행 상태를 확인하세요." xml:space="preserve"><value>Cannot connect to the service. Check that it is installed and running.</value></data>
+  <data name="선택 {0}건" xml:space="preserve"><value>{0} selected</value></data>
   <data name="선택된 변경 사항이 없습니다." xml:space="preserve"><value>No changes are selected.</value></data>
   <data name="선택한 백업 복원" xml:space="preserve"><value>Restore selected backup</value></data>
+  <data name="선택한 예약 끄기" xml:space="preserve"><value>Turn off selected schedules</value></data>
+  <data name="선택한 예약 중 꺼진 예약을 켭니다." xml:space="preserve"><value>Turn on the selected schedules that are off.</value></data>
+  <data name="선택한 예약 중 켜진 예약을 끕니다." xml:space="preserve"><value>Turn off the selected schedules that are on.</value></data>
+  <data name="선택한 예약 켜기" xml:space="preserve"><value>Turn on selected schedules</value></data>
+  <data name="선택한 예약 한 건을 편집합니다." xml:space="preserve"><value>Edit the selected schedule.</value></data>
+  <data name="선택한 예약을 꺼진 사본으로 복제합니다." xml:space="preserve"><value>Duplicate the selected schedule as a copy that is turned off.</value></data>
+  <data name="선택한 예약을 삭제합니다." xml:space="preserve"><value>Delete the selected schedules.</value></data>
   <data name="설정" xml:space="preserve"><value>Settings</value></data>
+  <data name="설정 {0}건 변경" xml:space="preserve"><value>{0} setting(s) changed</value></data>
   <data name="설정 변경 또는 대기" xml:space="preserve"><value>Modified or waiting</value></data>
   <data name="설정 열기" xml:space="preserve"><value>Open settings</value></data>
   <data name="설정 용량 초과" xml:space="preserve"><value>Configuration is too large.</value></data>
   <data name="설정 저장" xml:space="preserve"><value>Save settings</value></data>
   <data name="설정 화면을 열지 못했습니다." xml:space="preserve"><value>Could not open the settings window.</value></data>
   <data name="설정도 적용 · 시작 대기 {0}초, 더블클릭 {1}, 사전 알림 {2}, 한영 제외 {3}" xml:space="preserve"><value>Also apply settings · start delay {0} s, double-click {1}, early notice {2}, ignore Korean/English key {3}</value></data>
+  <data name="설정만 적용" xml:space="preserve"><value>Apply settings only</value></data>
   <data name="설정을 저장했습니다." xml:space="preserve"><value>Settings saved.</value></data>
   <data name="설정이 변경됐습니다. 새로 고친 뒤 다시 시도하세요." xml:space="preserve"><value>Settings have changed. Refresh and try again.</value></data>
   <data name="설치 안내" xml:space="preserve"><value>Installation guide</value></data>
@@ -231,6 +291,7 @@
   <data name="수" xml:space="preserve"><value>Wed</value></data>
   <data name="수락" xml:space="preserve"><value>Accept</value></data>
   <data name="스레드" xml:space="preserve"><value>Threads</value></data>
+  <data name="스위치로 바로 켜고 끕니다. 확인이 필요한 예약은 편집 화면에서 켭니다. Ctrl 또는 Shift 키로 여러 행을 선택할 수 있습니다." xml:space="preserve"><value>Use a switch to turn a schedule on or off. Schedules that need review are turned on in the editor. Hold Ctrl or Shift to select several rows.</value></data>
   <data name="승인" xml:space="preserve"><value>Approve</value></data>
   <data name="시" xml:space="preserve"><value>Hour</value></data>
   <data name="시각 또는 구분자 오류" xml:space="preserve"><value>Invalid time or separator</value></data>
@@ -254,6 +315,7 @@
   <data name="시스템 요청 전달됨" xml:space="preserve"><value>System request sent</value></data>
   <data name="시스템 응답 없음" xml:space="preserve"><value>No system response</value></data>
   <data name="시스템 종료" xml:space="preserve"><value>Shut down</value></data>
+  <data name="시스템 종료나 다시 시작 예약 10분 전에 미리 알림을 표시합니다." xml:space="preserve"><value>Shows a notice 10 minutes before a scheduled shutdown or restart.</value></data>
   <data name="시작 날짜" xml:space="preserve"><value>Start date</value></data>
   <data name="시작 날짜를 입력하세요." xml:space="preserve"><value>Enter a start date.</value></data>
   <data name="시작 대기 (초)" xml:space="preserve"><value>Start delay (seconds)</value></data>
@@ -267,6 +329,7 @@
   <data name="실행 결과 수신" xml:space="preserve"><value>Result received</value></data>
   <data name="실행 기록" xml:space="preserve"><value>Run history</value></data>
   <data name="실행 기록만 남깁니다. 장치와 전원에 명령을 보내지 않습니다." xml:space="preserve"><value>Runs are logged without controlling devices or changing power settings.</value></data>
+  <data name="실행 기록은 최근 7일 동안 최대 500건까지 보관하고, 오래된 기록부터 지웁니다. 한 페이지에 50건씩 표시합니다." xml:space="preserve"><value>History keeps up to 500 entries from the last 7 days and removes the oldest first. Each page shows 50 entries.</value></data>
   <data name="실행 시각 (시 · 분 · 초)" xml:space="preserve"><value>Run time (hour · minute · second)</value></data>
   <data name="실행 시각 경과" xml:space="preserve"><value>Scheduled time passed</value></data>
   <data name="실행 예정 없음" xml:space="preserve"><value>Nothing scheduled</value></data>
@@ -274,6 +337,7 @@
   <data name="실행 차단 중 · Windows 예약 확인 중" xml:space="preserve"><value>Blocked · checking Windows tasks</value></data>
   <data name="실행기 오류" xml:space="preserve"><value>Executor error</value></data>
   <data name="아직 백업이 없습니다." xml:space="preserve"><value>No backups yet.</value></data>
+  <data name="아직 백업이 없습니다. 서비스가 시작되고 약 5분 뒤에 자동으로 만듭니다." xml:space="preserve"><value>No backup yet. One is made automatically about 5 minutes after the service starts.</value></data>
   <data name="아직 실행 기록이 없습니다." xml:space="preserve"><value>No runs yet.</value></data>
   <data name="알 수 없는 명령" xml:space="preserve"><value>Unknown command</value></data>
   <data name="알 수 없음" xml:space="preserve"><value>Unknown</value></data>
@@ -293,13 +357,22 @@
   <data name="예약" xml:space="preserve"><value>Schedules</value></data>
   <data name="예약 ID가 중복되거나 비어 있습니다." xml:space="preserve"><value>Duplicate or missing schedule ID.</value></data>
   <data name="예약 {0}건 중 {1}건 켜짐" xml:space="preserve"><value>{1} of {0} schedules on</value></data>
+  <data name="예약 {0}건 추가" xml:space="preserve"><value>Add {0} schedule(s)</value></data>
+  <data name="예약 {0}건 추가 · 켜짐 {1}건 · 꺼짐 {2}건" xml:space="preserve"><value>{0} schedule(s) to add · {1} on · {2} off</value></data>
+  <data name="예약 {0}건과 프로그램 설정을 내보냈습니다. 이 파일에는 경로, 키 조합, 알림 문구가 포함될 수 있습니다." xml:space="preserve"><value>Exported {0} schedule(s) and the program settings. The file may contain paths, key combinations and notification text.</value></data>
+  <data name="예약 {0}건을 껐습니다." xml:space="preserve"><value>Turned off {0} schedule(s).</value></data>
   <data name="예약 {0}건을 끈 상태로 추가합니다. 중복과 미해결 행은 제외합니다." xml:space="preserve"><value>{0} schedule(s) will be added turned off. Duplicates and unresolved rows are excluded.</value></data>
+  <data name="예약 {0}건을 끕니다." xml:space="preserve"><value>Turn off {0} schedule(s).</value></data>
+  <data name="예약 {0}건을 삭제했습니다." xml:space="preserve"><value>Deleted {0} schedule(s).</value></data>
   <data name="예약 {0}건을 추가했습니다. 검토 후 사용할 예약을 켜세요." xml:space="preserve"><value>Added {0} schedule(s). Review them and turn on the ones you want to use.</value></data>
+  <data name="예약 {0}건을 켭니다." xml:space="preserve"><value>Turn on {0} schedule(s).</value></data>
+  <data name="예약 {0}건을 켰습니다." xml:space="preserve"><value>Turned on {0} schedule(s).</value></data>
   <data name="예약 목록" xml:space="preserve"><value>Schedule list</value></data>
   <data name="예약 상태" xml:space="preserve"><value>Schedule status</value></data>
   <data name="예약 시각에 경고를 시작합니다. 60초 후 실행하며 1회 연기할 수 있습니다." xml:space="preserve"><value>A warning starts at the scheduled time. It runs after 60 seconds and can be postponed once.</value></data>
   <data name="예약 이름" xml:space="preserve"><value>Schedule name</value></data>
   <data name="예약 전체 보기  ›" xml:space="preserve"><value>All schedules  ›</value></data>
+  <data name="예약 켜기 확인" xml:space="preserve"><value>Confirm turning on</value></data>
   <data name="예약 편집" xml:space="preserve"><value>Edit schedule</value></data>
   <data name="예약 폴더 없음 · 설치 복구 필요" xml:space="preserve"><value>Missing task folder · repair installation</value></data>
   <data name="예약 확인" xml:space="preserve"><value>Confirm schedule</value></data>
@@ -311,6 +384,7 @@
   <data name="오늘까지" xml:space="preserve"><value>Until end of today</value></data>
   <data name="오늘의 일정" xml:space="preserve"><value>Today</value></data>
   <data name="완료" xml:space="preserve"><value>Done</value></data>
+  <data name="외 {0}건" xml:space="preserve"><value>and {0} more</value></data>
   <data name="요일 확인 필요" xml:space="preserve"><value>Check weekdays</value></data>
   <data name="요일, 반복 간격 또는 경과 분을 확인하세요." xml:space="preserve"><value>Check the weekdays, interval and minutes.</value></data>
   <data name="요일별" xml:space="preserve"><value>Weekly</value></data>
@@ -318,6 +392,7 @@
   <data name="운영자 권한이 필요합니다." xml:space="preserve"><value>Operator privileges required.</value></data>
   <data name="운영자 확인 필요" xml:space="preserve"><value>Needs operator</value></data>
   <data name="운영자 확인이 필요합니다. 기록과 위 안내를 확인한 뒤 조치하세요." xml:space="preserve"><value>An operator needs to check this. Review the history and the message above, then act.</value></data>
+  <data name="원본 상태 유지" xml:space="preserve"><value>Preserve original states</value></data>
   <data name="원인을 확인했으며 모든 켜진 예약의 실행을 다시 허용합니다." xml:space="preserve"><value>I have checked the cause and allow all enabled schedules to run again.</value></data>
   <data name="월" xml:space="preserve"><value>Mon</value></data>
   <data name="월요일 화요일 수요일 목요일 금요일 토요일 일요일" xml:space="preserve"><value>Monday Tuesday Wednesday Thursday Friday Saturday Sunday</value></data>
@@ -325,17 +400,21 @@
   <data name="유효하지 않은 응답" xml:space="preserve"><value>Invalid response</value></data>
   <data name="유휴 종료" xml:space="preserve"><value>Shut down when idle</value></data>
   <data name="음량 (0~100)" xml:space="preserve"><value>Volume (0-100)</value></data>
+  <data name="음량 {0}" xml:space="preserve"><value>Volume {0}</value></data>
   <data name="응답 가능한 콘솔 세션 없음" xml:space="preserve"><value>No responsive console session</value></data>
   <data name="응답 대기 중" xml:space="preserve"><value>Waiting for response</value></data>
   <data name="이 동작은 값이 필요하지 않습니다." xml:space="preserve"><value>This action needs no value.</value></data>
+  <data name="이 상태에 해당하는 행이 없습니다." xml:space="preserve"><value>No rows have this status.</value></data>
   <data name="이 서비스 버전은 진단 정보를 제공하지 않습니다." xml:space="preserve"><value>This service version does not provide diagnostics.</value></data>
   <data name="이 작업은 승격할 수 없습니다." xml:space="preserve"><value>This action does not support elevation.</value></data>
+  <data name="이 파일은 적용할 수 없습니다." xml:space="preserve"><value>This file cannot be applied.</value></data>
   <data name="이 폴더에는 원본이 우선 읽는 a.txt도 있습니다. 지금 선택한 파일만 읽을까요?" xml:space="preserve"><value>This folder also has a.txt, which the original program reads first. Read only the selected file?</value></data>
   <data name="이름" xml:space="preserve"><value>Name</value></data>
   <data name="이름 또는 동작으로 검색하세요. Ctrl 키로 여러 행을 선택할 수 있습니다." xml:space="preserve"><value>Search by name or action. Hold Ctrl to select several rows.</value></data>
   <data name="이름을 1~64자로 입력하세요." xml:space="preserve"><value>Enter a name of 1 to 64 characters.</value></data>
   <data name="이름이나 동작 검색" xml:space="preserve"><value>Search name or action</value></data>
   <data name="이미 있는 예약 · 제외" xml:space="preserve"><value>Already exists · excluded</value></data>
+  <data name="이미 전달된 요청은 취소하지 못할 수 있습니다." xml:space="preserve"><value>Requests that were already sent may not be cancelled.</value></data>
   <data name="이번 예약 취소" xml:space="preserve"><value>Cancel this run</value></data>
   <data name="인식 불가" xml:space="preserve"><value>Unrecognized</value></data>
   <data name="일" xml:space="preserve"><value>Sun</value></data>
@@ -343,8 +422,31 @@
   <data name="일부 단축키를 등록하지 못했습니다." xml:space="preserve"><value>Some hotkeys could not be registered.</value></data>
   <data name="일시 중지" xml:space="preserve"><value>Paused</value></data>
   <data name="일시 중지됨" xml:space="preserve"><value>Paused</value></data>
+  <data name="서비스 시작 약 5분 후부터 하루에 한 번 백업합니다. 자동·수동 백업을 합쳐 검증이 끝난 최신 1개를 보관합니다." xml:space="preserve"><value>The service backs up data about 5 minutes after startup and daily thereafter. Only the latest verified backup is kept, whether automatic or manual.</value></data>
+  <data name="자동화가 실행 중입니다. 켜진 예약은 적용 직후 실행될 수 있습니다." xml:space="preserve"><value>Automation is running. Schedules that are turned on may run right after this is applied.</value></data>
+  <data name="자동화는 일시 중지 상태로 유지됩니다. 가져오기로 재개되지 않습니다." xml:space="preserve"><value>Automation stays paused. Importing does not resume it.</value></data>
+  <data name="자동화는 일시 중지 상태로 유지됩니다. 이 작업으로 재개되지 않습니다." xml:space="preserve"><value>Automation stays paused. This action does not resume it.</value></data>
+  <data name="전체" xml:space="preserve"><value>All</value></data>
+  <data name="전체 {0}건 · 켜짐 {1}건 · 꺼짐 {2}건" xml:space="preserve"><value>{0} total · {1} on · {2} off</value></data>
+  <data name="전체 끄기" xml:space="preserve"><value>Turn all off</value></data>
+  <data name="전체 켜기" xml:space="preserve"><value>Turn all on</value></data>
+  <data name="중복 · 제외" xml:space="preserve"><value>Duplicate · Excluded</value></data>
+  <data name="지금 백업" xml:space="preserve"><value>Back up now</value></data>
+  <data name="지금 백업은 예약, 설정, 실행 기록을 검증된 스냅샷 하나로 저장하며 이전 백업을 대체합니다. 복원은 진단 화면에서 합니다." xml:space="preserve"><value>Back up now saves schedules, settings and history as one verified snapshot and replaces the previous backup. Restore it from the Diagnostics page.</value></data>
+  <data name="지금부터 24시간 동안의 시각 예약입니다. 이 보기에서는 켜기와 끄기를 바꿀 수 없습니다." xml:space="preserve"><value>Time-based schedules for the next 24 hours. Schedules cannot be turned on or off in this view.</value></data>
+  <data name="진행 중인 작업이 끝나면 복원할 수 있습니다." xml:space="preserve"><value>You can restore once the current work finishes.</value></data>
+  <data name="최대 10페이지까지 볼 수 있습니다." xml:space="preserve"><value>Up to 10 pages are available.</value></data>
+  <data name="최대 {0}분 지연" xml:space="preserve"><value>Up to {0} min delay</value></data>
+  <data name="추가할 때의 상태" xml:space="preserve"><value>State when added</value></data>
+  <data name="추가할 예약 없음" xml:space="preserve"><value>Nothing to add</value></data>
+  <data name="켜기 전에 편집 화면에서 동작을 확인합니다." xml:space="preserve"><value>Opens the editor to review the action before turning it on.</value></data>
+  <data name="켜기 전에 확인이 필요한 예약입니다" xml:space="preserve"><value>This schedule needs review before it is turned on</value></data>
+  <data name="켜려면 누르세요." xml:space="preserve"><value>Select to turn on.</value></data>
+  <data name="켜면 트레이 아이콘을 두 번 클릭해 일시 중지·재개 확인 창을 엽니다. 끄면 한 번 클릭으로 홈을 엽니다." xml:space="preserve"><value>When on, double-clicking the tray icon opens the pause or resume confirmation. When off, a single click opens Home.</value></data>
+  <data name="켜면 한영 전환 키가 들어간 단축키 예약을 켤 수 없습니다." xml:space="preserve"><value>When on, hotkey schedules that include the Korean/English key cannot be turned on.</value></data>
   <data name="트레이 시작" xml:space="preserve"><value>Start tray</value></data>
   <data name="일반 사용자 권한으로 다시 열어 트레이를 시작하세요." xml:space="preserve"><value>Reopen as a standard user to start the tray.</value></data>
+  <data name="트레이 아이콘 더블클릭" xml:space="preserve"><value>Double-click the tray icon</value></data>
   <data name="트레이를 시작하지 못했습니다. 설치 파일을 확인하세요." xml:space="preserve"><value>The tray could not start. Check the installed files.</value></data>
   <data name="임의 지연 종료" xml:space="preserve"><value>Delayed shutdown</value></data>
   <data name="입력 없음" xml:space="preserve"><value>When idle</value></data>
@@ -446,6 +548,8 @@
   <data name="트레이 응답 없음" xml:space="preserve"><value>Tray agent unavailable</value></data>
   <data name="트레이 중지 응답 대기 중" xml:space="preserve"><value>Waiting for the tray to confirm pause</value></data>
   <data name="파일 크기(1 MiB), 형식 버전, 인코딩 또는 읽기 권한을 확인하세요." xml:space="preserve"><value>Check the file size (1 MiB), format version, encoding or read permission.</value></data>
+  <data name="저장된 켜짐·꺼짐을 유지합니다. 개별 확인이 필요하거나 충돌하는 예약은 꺼진 상태로 추가합니다." xml:space="preserve"><value>Keeps the saved on/off state. Conflicts and items requiring review stay off.</value></data>
+  <data name="파일에 저장된 프로그램 설정도 가져오기" xml:space="preserve"><value>Also import the program settings saved in the file</value></data>
   <data name="파일이 변경되었습니다. 다시 선택하세요." xml:space="preserve"><value>The file has changed. Select it again.</value></data>
   <data name="편집" xml:space="preserve"><value>Edit</value></data>
   <data name="편집 취소" xml:space="preserve"><value>Cancel editing</value></data>
@@ -453,6 +557,8 @@
   <data name="평일" xml:space="preserve"><value>Weekdays</value></data>
   <data name="표시 언어" xml:space="preserve"><value>Display language</value></data>
   <data name="표시 언어는 이 PC의 현재 사용자에게만 저장됩니다. 변경하면 창을 다시 열어 바로 적용합니다." xml:space="preserve"><value>The display language is saved for the current user on this PC only. Changing it reopens the window to apply it right away.</value></data>
+  <data name="표시된 예약 중 꺼진 {0}건이 대상입니다." xml:space="preserve"><value>Applies to {0} shown schedule(s) that are off.</value></data>
+  <data name="표시된 예약 중 켜진 {0}건이 대상입니다." xml:space="preserve"><value>Applies to {0} shown schedule(s) that are on.</value></data>
   <data name="프로그램" xml:space="preserve"><value>Programs</value></data>
   <data name="프로그램 실행" xml:space="preserve"><value>Start program</value></data>
   <data name="프로그램 재시작" xml:space="preserve"><value>Restart program</value></data>
@@ -463,13 +569,17 @@
   <data name="한영 키 제외 {0}" xml:space="preserve"><value>Ignore Hangul key {0}</value></data>
   <data name="한영 키 제외 설정을 확인하세요." xml:space="preserve"><value>Check the Hangul key setting.</value></data>
   <data name="항목" xml:space="preserve"><value>Item</value></data>
+  <data name="항목 {0}개" xml:space="preserve"><value>{0} item(s)</value></data>
   <data name="해제 실패" xml:space="preserve"><value>Removal failed</value></data>
   <data name="해제 실패 · " xml:space="preserve"><value>Removal failed · </value></data>
   <data name="핸들" xml:space="preserve"><value>Handles</value></data>
   <data name="행 길이 초과" xml:space="preserve"><value>Line too long</value></data>
   <data name="현장 왕복 시험 확인됨" xml:space="preserve"><value>On-site round-trip test confirmed</value></data>
+  <data name="현재 설정과 다른 {0}개 항목만 표시합니다. 선택하지 않으면 현재 설정을 그대로 둡니다." xml:space="preserve"><value>Only the {0} setting(s) that differ from the current settings are shown. If you leave this unselected, the current settings stay as they are.</value></data>
+  <data name="현재 설정을 읽지 못했습니다. 다시 시도하세요." xml:space="preserve"><value>Could not read the current configuration. Try again.</value></data>
   <data name="현재 시각 수락" xml:space="preserve"><value>Accept current time</value></data>
   <data name="현재 시스템 시각 {0}을 기준으로 예약을 다시 계산합니다.&#xA;시각이 잘못된 상태에서 수락하면 예약이 의도하지 않은 시각에 실행될 수 있습니다." xml:space="preserve"><value>Schedules will be recalculated from the current system time {0}.&#xA;If the clock is wrong, schedules may run at unintended times.</value></data>
+  <data name="현재 예약, 설정, 실행 기록이 백업 내용으로 바뀌는 것을 확인했습니다." xml:space="preserve"><value>I understand that the current schedules, settings and history will be replaced with the backup.</value></data>
   <data name="현재 예약과 설정이 백업 내용으로 바뀌는 것을 확인했습니다." xml:space="preserve"><value>I understand that the current schedules and settings will be replaced by the backup.</value></data>
   <data name="현재 작업 상태와 운영자 권한을 확인하세요." xml:space="preserve"><value>Check the current task state and operator rights.</value></data>
   <data name="현재 활성 화면에 전달됩니다. 잠금 상태에서는 건너뜁니다." xml:space="preserve"><value>Sent to the active screen. Skipped while locked.</value></data>
@@ -485,6 +595,7 @@
   <data name="확인 안 됨 · 무인 실행 차단" xml:space="preserve"><value>Not verified · unattended runs blocked</value></data>
   <data name="확인 중" xml:space="preserve"><value>Checking</value></data>
   <data name="확인 필요" xml:space="preserve"><value>Action needed</value></data>
+  <data name="확인 필요 · 제외" xml:space="preserve"><value>Needs review · Excluded</value></data>
   <data name="확인 후 적용" xml:space="preserve"><value>Apply after review</value></data>
   <data name="확인할 수 없음" xml:space="preserve"><value>Unavailable</value></data>
   <data name="활성 작업 남음" xml:space="preserve"><value>Active task remains</value></data>
@@ -509,4 +620,6 @@
   <data name="서비스가 요청을 거부했습니다. 서비스와 앱이 같은 버전인지 확인한 뒤 다시 확인을 누르세요." xml:space="preserve"><value>The service rejected the request. Make sure the app and the service are the same version, then select Check again.</value></data>
   <data name="모의 예약과 실제 서비스는 분리됩니다.&#xA;&#xA;실제 사용은 WinAutoTask-Setup-x64.exe 또는 오프라인 설치 파일을 실행하세요. 설치가 끝나면 시작 메뉴에서 WinAutoTask를 여세요.&#xA;&#xA;모의 설정을 옮기려면 설정에서 JSON으로 내보낸 뒤 실제 모드에서 가져오세요." xml:space="preserve"><value>Demo schedules are kept separate from the real service.&#xA;&#xA;Run WinAutoTask-Setup-x64.exe or the offline installer. When setup finishes, open WinAutoTask from Start.&#xA;&#xA;To move demo settings, export them as JSON in Settings and import the file in real mode.</value></data>
   <data name="저장한 예약은 ‘자동화 재개’를 눌러야 실행됩니다." xml:space="preserve"><value>Saved schedules will wait until you select Resume automation.</value></data>
+  <data name="원본에서 켜짐" xml:space="preserve"><value>On in original file</value></data>
+  <data name="원본에서 꺼짐" xml:space="preserve"><value>Off in original file</value></data>
 </root>

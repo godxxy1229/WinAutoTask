@@ -222,12 +222,12 @@ public sealed partial class EngineTests : IAsyncLifetime
         Ready();
         clock.Now = clock.Now.AddDays(365);
         Open();
-        var rows = Enumerable.Range(0, 9).SelectMany(i => db.History(i, null)).ToList();
+        var rows = Enumerable.Range(0, 9).SelectMany(i => db.History(i, null, clock.Now)).ToList();
         Assert.Equal(365, rows.Count);
         Assert.All(rows, x => Assert.Equal(Outcome.Skipped, x.Status));
         Assert.Equal(365, rows.DistinctBy(x => x.Due).Count());
         Open();
-        Assert.Equal(15, db.History(7, null).Length);
+        Assert.Equal(15, db.History(7, null, clock.Now).Length);
         Assert.Equal(0, calls);
     }
     [Fact]
@@ -258,7 +258,7 @@ public sealed partial class EngineTests : IAsyncLifetime
         {
             Assert.True(clone.Current.Paused);
             Assert.Single(clone.Current.Rules);
-            Assert.Single(clone.History(0, null));
+            Assert.Single(clone.History(0, null, clock.Now));
         }
         foreach (var file in Directory.GetFiles(restored)) File.Delete(file);
         Directory.Delete(restored);

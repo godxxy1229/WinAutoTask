@@ -1,12 +1,13 @@
 using Microsoft.Win32;
-using Validation = WinAutoTask.Core.Validation;
-using Trigger = WinAutoTask.Core.Trigger;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Media;
 using WinAutoTask.Core;
 using WinAutoTask.Windows;
 using static WinAutoTask.Core.I18n;
@@ -14,8 +15,19 @@ namespace WinAutoTask.Desktop;
 
 public partial class MainWindow
 {
-    void Info(string text) => MessageBox.Show(this, text, "WinAutoTask", MessageBoxButton.OK, MessageBoxImage.Information);
-    bool Confirm(string text) => MessageBox.Show(this, text, "WinAutoTask", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
+    void Info(string text)
+    {
+        if (Dialogs.Answer is { } answer) { answer(text); return; }
+        MessageBox.Show(this, text, "WinAutoTask", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+    bool Confirm(string text) => Dialogs.Answer is { } answer ? answer(text) :
+        MessageBox.Show(this, text, "WinAutoTask", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
+    // Hooks are only active in the isolated offscreen test application.
+    bool Testing => demo && Application.Current is App { OffscreenCheck: true };
+    internal Func<Editor, bool?>? ShowEditor { get; set; }
+    internal Func<ImportReview, bool?>? ShowImport { get; set; }
+    internal Func<string?>? PickImportFile { get; set; }
+    internal Func<string?>? PickExportFile { get; set; }
     /// <summary>Sends one change. Recovery requests skip the editor permission check because the service decides.</summary>
     async Task<bool> Change(Request request, bool edit = true)
     {
@@ -70,63 +82,195 @@ public partial class MainWindow
     async void RestoreClick(object sender, RoutedEventArgs e)
     {
         if (!CanAct || model is not { Diagnostics.CanRestore: true } s || BackupList.SelectedItem is not string name) return;
-        var ok = new CheckBox { Content = new TextBlock { Text = T("현재 예약과 설정이 백업 내용으로 바뀌는 것을 확인했습니다."), TextWrapping = TextWrapping.Wrap } };
-        if (!Dialogs.Confirm(this, T("백업에서 복원"),
-            T("{0}\n\n현재 예약과 설정을 이 백업으로 바꿉니다. 필요하면 먼저 현재 상태를 백업하세요.", name), ok, T("복원"))) return;
+        var ok = new CheckBox { Content = new TextBlock { Text = T("현재 예약, 설정, 실행 기록이 백업 내용으로 바뀌는 것을 확인했습니다."), TextWrapping = TextWrapping.Wrap } };
+        if (!Dialogs.Confirm(this, T("백업 복원"),
+            T("{0}\n\n현재 예약, 설정, 실행 기록을 이 백업 내용으로 바꿉니다. 장비 승인은 초기화되고 자동화는 일시 중지됩니다. 복원 직전 사본은 1개만 따로 보관합니다.", name), ok, T("복원"))) return;
         if (await Change(new(Operation.Restore) { BackupName = name, Version = s.Data.Version }, false))
             Info(T("백업을 복원했습니다. 예약을 검토한 뒤 필요한 예약을 켜세요."));
     }
     void AddClick(object sender, RoutedEventArgs e) => Edit(null, false);
     void EditClick(object sender, RoutedEventArgs e)
     {
-        if (List.SelectedItem is RuleRow row && List.SelectedItems.Count == 1) Edit(row.Rule, false);
-        else if (sender != List) Info(T("편집할 예약 한 건을 선택하세요."));
+        if (List.SelectedItem is RuleRow row && Selected.Length == 1) Edit(row.Rule, false);
+        else Info(T("편집할 예약 한 건을 선택하세요."));
+    }
+    /// <summary>Double-click edits the row under the pointer. Clicks on a switch, a header or a scroll bar never open the editor.</summary>
+    void ListDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != MouseButton.Left) return;
+        for (var d = e.OriginalSource as DependencyObject; d != null && d != List;
+             d = d is Visual or System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d))
+        {
+            if (d is ToggleButton or ScrollBar or DataGridColumnHeader) return;
+            if (d is DataGridRow { Item: RuleRow row }) { e.Handled = true; if (CanEdit) Edit(row.Rule, false); return; }
+        }
     }
     void CopyClick(object sender, RoutedEventArgs e)
     {
-        if (List.SelectedItem is RuleRow row && List.SelectedItems.Count == 1) Edit(row.Rule, true); else Info(T("복제할 예약 한 건을 선택하세요."));
+        if (List.SelectedItem is RuleRow row && Selected.Length == 1) Edit(row.Rule, true); else Info(T("복제할 예약 한 건을 선택하세요."));
     }
-    async void Edit(Schedule? rule, bool copy)
+    /// <summary>Opens the editor. With enabling set, the schedule is opened turned on and the editor asks for explicit confirmation.</summary>
+    async void Edit(Schedule? rule, bool copy, bool enabling = false)
     {
         if (!CanEdit || model == null) return;
         var original = model.Data;
+        bool fresh = rule == null || copy;
         if (copy && rule != null) rule = rule with { Id = Guid.NewGuid(), Name = T("{0} 복사본", rule.Name[..Math.Min(58, rule.Name.Length)]), Enabled = false, Revision = 0 };
-        var dialog = new Editor(rule, original, demo) { Owner = this };
-        if (dialog.ShowDialog() != true || dialog.Saved is not { } edited) return;
+        var dialog = new Editor(rule, original, demo, enabling) { Owner = this };
+        bool? shown = Testing && ShowEditor is { } hook ? hook(dialog) : dialog.ShowDialog();
+        if (shown != true || dialog.Saved is not { } edited) return;
         var next = original.Rules.Where(r => r.Id != edited.Id).Append(edited).ToArray();
         if (await Change(new(Operation.Save) { Rules = next, Version = original.Version }))
         {
-            Timeline.IsChecked = false; Search.Clear(); RuleFilter.SelectedIndex = 0;
             if (original.Rules.Length == 0 && original.Paused)
             {
+                Timeline.IsChecked = false; Search.Clear(); RuleFilter.SelectedIndex = 0;
                 SelectPage(0);
                 Scroll.ScrollToTop();
                 return;
             }
+            // New schedules and copies clear the filters so the result is visible. Edits keep the user's view.
+            if (fresh) { Timeline.IsChecked = false; Search.Clear(); RuleFilter.SelectedIndex = 0; }
             SelectPage(1); ShowList(true);
-            List.SelectedItem = List.Items.OfType<RuleRow>().FirstOrDefault(r => r.Rule.Id == edited.Id);
-            if (List.SelectedItem != null) List.ScrollIntoView(List.SelectedItem);
+            var row = List.Items.OfType<RuleRow>().FirstOrDefault(r => r.Rule.Id == edited.Id);
+            if (row != null) { List.SelectedItems.Clear(); List.SelectedItem = row; List.ScrollIntoView(row); }
         }
     }
-    void EnableClick(object sender, RoutedEventArgs e) => Batch(true);
-    void DisableClick(object sender, RoutedEventArgs e) => Batch(false);
-    void DeleteClick(object sender, RoutedEventArgs e) => Batch(null);
-    async void Batch(bool? value)
+    /// <summary>A double click on a switch toggles once. The second press is swallowed.</summary>
+    void SwitchMouseDown(object sender, MouseButtonEventArgs e) { if (e.ClickCount > 1) e.Handled = true; }
+    /// <summary>
+    /// One row switch. Turning off always saves at once. Turning on asks Core: a quick-enable schedule saves at once,
+    /// a schedule that needs review opens the editor with explicit confirmation, and an overlap offers the editor.
+    /// The switch shows the requested state while the save runs and returns to the saved state on any failure.
+    /// </summary>
+    async void SwitchClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not CheckBox box || box.DataContext is not RuleRow row) return;
+        e.Handled = true;
+        bool want = box.IsChecked == true;
+        var id = row.Rule.Id;
+        void Settle() => box.SetCurrentValue(ToggleButton.IsCheckedProperty, model?.Data.Rules.FirstOrDefault(r => r.Id == id)?.Enabled ?? row.Rule.Enabled);
+        if (!CanEdit || model == null || Timeline.IsChecked == true) { Settle(); return; }
+        var s = model.Data;
+        if (s.Rules.FirstOrDefault(r => r.Id == id) is not { } rule || rule.Enabled == want) { Settle(); return; }
+        bool keyboard = box.IsKeyboardFocused;
+        Schedule[] next;
+        if (want)
+        {
+            var plan = ScheduleChanges.Enable(s, [id], DateTimeOffset.Now, TimeZoneInfo.Local);
+            if (plan.Changed == 0)
+            {
+                Settle();
+                if (plan.Conflicts > 0 && plan.Review == 0)
+                {
+                    if (Confirm(T("{0}\n편집 화면에서 예약을 수정할까요?", plan.FirstConflict!))) Edit(rule, false, true);
+                }
+                else Edit(rule, false, true);
+                return;
+            }
+            next = plan.Rules;
+        }
+        else next = s.Rules.Select(r => r.Id == id ? r with { Enabled = false } : r).ToArray();
+        bool ok = await Change(new(Operation.Save) { Rules = next, Version = s.Version });
+        if (!ok) Settle();
+        if (keyboard) FocusSwitch(id);
+    }
+    void FocusSwitch(Guid id)
+    {
+        var item = List.Items.OfType<RuleRow>().FirstOrDefault(r => r.Rule.Id == id);
+        if (item == null) return;
+        List.ScrollIntoView(item); List.UpdateLayout();
+        if (List.ItemContainerGenerator.ContainerFromItem(item) is DataGridRow container && Descendant<CheckBox>(container) is { } toggle) toggle.Focus();
+    }
+    static TChild? Descendant<TChild>(DependencyObject parent) where TChild : DependencyObject
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is TChild hit) return hit;
+            if (Descendant<TChild>(child) is { } deep) return deep;
+        }
+        return null;
+    }
+    void Note(string text)
+    {
+        ChangeNote.Text = text;
+        NoteBar.Visibility = VisibleIf(text.Length > 0);
+    }
+    static string Names(IEnumerable<Schedule> rules, int max = 8)
+    {
+        var all = rules.ToArray();
+        return string.Join("\n", all.Take(max).Select(r => "·  " + r.Name + "  ·  " + r.Label + "  ·  " + r.When)) +
+            (all.Length > max ? "\n" + T("외 {0}건", all.Length - max) : "");
+    }
+    void EnableClick(object sender, RoutedEventArgs e) => ChangeEnabled(Displayed, true, Filtered ? T("검색 결과 켜기") : T("전체 켜기"));
+    void DisableClick(object sender, RoutedEventArgs e) => ChangeEnabled(Displayed, false, Filtered ? T("검색 결과 끄기") : T("전체 끄기"));
+    void SelectedOnClick(object sender, RoutedEventArgs e) => ChangeEnabled(Selected, true, T("선택한 예약 켜기"));
+    void SelectedOffClick(object sender, RoutedEventArgs e) => ChangeEnabled(Selected, false, T("선택한 예약 끄기"));
+    /// <summary>
+    /// Turns the given schedules on or off. Scope is the displayed rows or the selection, never hidden rows.
+    /// Turning on goes through Core: schedules that need review or overlap are skipped and listed.
+    /// Nothing here pauses or resumes automation.
+    /// </summary>
+    async void ChangeEnabled(Schedule[] scope, bool enable, string title)
+    {
+        if (!CanEdit || model == null || Timeline.IsChecked == true) return;
+        var s = model.Data;
+        var saved = s.Rules.ToDictionary(r => r.Id);
+        var targets = scope.Select(r => saved.GetValueOrDefault(r.Id)).OfType<Schedule>().Where(r => r.Enabled != enable).ToArray();
+        if (targets.Length == 0) { Note(enable ? T("대상 예약이 이미 모두 켜져 있습니다.") : T("대상 예약이 이미 모두 꺼져 있습니다.")); return; }
+        Schedule[] next, changed;
+        string skipped = "";
+        int review = 0, conflicts = 0;
+        if (enable)
+        {
+            var plan = ScheduleChanges.Enable(s, targets.Select(r => r.Id), DateTimeOffset.Now, TimeZoneInfo.Local);
+            var after = plan.Rules.ToDictionary(r => r.Id);
+            changed = targets.Where(r => after.GetValueOrDefault(r.Id)?.Enabled == true).ToArray();
+            var left = targets.Where(r => !changed.Contains(r)).ToArray();
+            var needsReview = left.Where(r => !ScheduleChanges.CanQuickEnable(r)).ToArray();
+            review = plan.Review; conflicts = plan.Conflicts;
+            List<string> lines = [];
+            if (review > 0) lines.Add(T("개별 확인이 필요해 건너뜀 {0}건 · 편집 화면에서 확인한 뒤 켜세요.", review) + (needsReview.Length > 0 ? "\n" + Names(needsReview, 5) : ""));
+            if (conflicts > 0) lines.Add(T("충돌 또는 설정 문제로 건너뜀 {0}건", conflicts) + (left.Length > needsReview.Length ? "\n" + Names(left.Except(needsReview), 5) : ""));
+            skipped = string.Join("\n\n", lines);
+            if (plan.Changed == 0 || changed.Length == 0) { Info(T("바로 켤 수 있는 예약이 없습니다.") + (skipped.Length > 0 ? "\n\n" + skipped : "")); return; }
+            next = plan.Rules;
+        }
+        else
+        {
+            changed = targets;
+            var ids = targets.Select(r => r.Id).ToHashSet();
+            next = s.Rules.Select(r => ids.Contains(r.Id) ? r with { Enabled = false } : r).ToArray();
+        }
+        string body = (enable ? T("예약 {0}건을 켭니다.", changed.Length) : T("예약 {0}건을 끕니다.", changed.Length)) + "\n" + Names(changed) +
+            (skipped.Length > 0 ? "\n\n" + skipped : "");
+        bool running = !s.Paused;
+        var note = new TextBlock
+        {
+            TextWrapping = TextWrapping.Wrap,
+            FontWeight = enable && running ? FontWeights.SemiBold : FontWeights.Normal,
+            Text = enable ? running ? T("자동화가 실행 중입니다. 켜진 예약은 적용 직후 실행될 수 있습니다.") : T("자동화는 일시 중지 상태로 유지됩니다. 이 작업으로 재개되지 않습니다.") :
+                T("이미 전달된 요청은 취소하지 못할 수 있습니다.")
+        };
+        note.SetResourceReference(TextBlock.ForegroundProperty, enable && running ? "Alert" : "Muted");
+        if (!Dialogs.Confirm(this, title, body, note, enable ? T("켜기") : T("끄기"), 560)) return;
+        if (await Change(new(Operation.Save) { Rules = next, Version = s.Version }))
+        {
+            string done = enable ? T("예약 {0}건을 켰습니다.", changed.Length) : T("예약 {0}건을 껐습니다.", changed.Length);
+            Note(done + (review + conflicts > 0 ? "  ·  " + T("건너뜀 · 개별 확인 {0}건 · 충돌 등 {1}건", review, conflicts) : ""));
+        }
+    }
+    async void DeleteClick(object sender, RoutedEventArgs e)
     {
         if (!CanEdit || model == null) return;
         var s = model.Data;
-        var selected = List.SelectedItems.Cast<RuleRow>().Select(x => x.Rule).DistinctBy(r => r.Id).ToArray();
+        var selected = Selected;
         if (selected.Length == 0) { Info(T("목록에서 예약을 먼저 선택하세요.")); return; }
         var ids = selected.Select(r => r.Id).ToHashSet();
-        string verb = value switch { true => T("켜기"), false => T("끄기"), _ => T("삭제") };
-        var msg = string.Join("\n", selected.Take(10).Select(r => r.Name + " · " + r.Label + " · " + r.When));
-        if (value == true && selected.Any(r => r.Power || r.Elevated || r.Force || r.Action is ActionKind.Keys or ActionKind.Click or ActionKind.CloseApp or ActionKind.RestartApp))
-        {
-            Info(T("전원, 입력, 승격, 프로그램 종료·재시작 예약은 개별 편집 화면에서 내용을 확인하고 켜세요.")); return;
-        }
-        if (!Confirm(T("{0}개 예약 {1}\n\n{2}\n\n계속하시겠습니까?", ids.Count, verb, msg))) return;
-        var rules = s.Rules.Where(r => value.HasValue || !ids.Contains(r.Id)).Select(r => ids.Contains(r.Id) ? r with { Enabled = value == true } : r).ToArray();
-        await Change(new(Operation.Save) { Rules = rules, Version = s.Version });
+        if (!Confirm(T("{0}개 예약 {1}\n\n{2}\n\n계속하시겠습니까?", ids.Count, T("삭제"), Names(selected, 10)))) return;
+        if (await Change(new(Operation.Save) { Rules = s.Rules.Where(r => !ids.Contains(r.Id)).ToArray(), Version = s.Version }))
+            Note(T("예약 {0}건을 삭제했습니다.", ids.Count));
     }
     async void SaveSettings(object sender, RoutedEventArgs e)
     {
@@ -147,91 +291,112 @@ public partial class MainWindow
         }
         await Change(new(revoke ? Operation.RevokeDisplay : Operation.VerifyDisplay) { DisplayId = s.DisplayId, Version = s.Data.Version });
     }
+    /// <summary>Manual and automatic backups share one verified snapshot, so a new backup replaces the previous one.</summary>
     async void BackupClick(object sender, RoutedEventArgs e)
     {
+        if (!CanEdit || model == null) return;
+        if (model.Diagnostics?.LastBackup is { } b &&
+            !Confirm(T("새 백업이 {0}에 만든 기존 백업을 대체합니다.\n백업에는 예약, 설정, 실행 기록이 들어 있습니다. 계속하시겠습니까?", Ui.Local(b, "yyyy-MM-dd HH:mm")))) return;
         if (await Change(new(Operation.Backup))) Info(T("로컬 데이터 폴더에 검증된 백업을 저장했습니다."));
     }
+    /// <summary>Exports every schedule and the program settings, read fresh from the service.</summary>
     async void ExportClick(object sender, RoutedEventArgs e)
     {
         if (!CanEdit || model == null) return;
-        var dialog = new SaveFileDialog { Filter = T("WinAutoTask 설정") + "|*.json", FileName = "WinAutoTask-" + DateTime.Today.ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture) };
-        if (dialog.ShowDialog(this) != true) return;
+        var picker = Testing ? PickExportFile : null;
+        string? path = picker?.Invoke();
+        if (picker == null)
+        {
+            var dialog = new SaveFileDialog { Filter = T("WinAutoTask 설정") + "|*.json", FileName = "WinAutoTask-" + DateTime.Today.ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture) };
+            if (dialog.ShowDialog(this) == true) path = dialog.FileName;
+        }
+        if (path == null) return;
+        State data;
         try
         {
-            var output = new Configuration(1, model.Data.Settings, model.Data.Rules);
-            await File.WriteAllTextAsync(dialog.FileName, JsonSerializer.Serialize(output, new JsonSerializerOptions(Json.Options) { WriteIndented = true }));
-            Info(T("내보내기를 마쳤습니다. 이 파일에는 경로와 알림 문구가 포함될 수 있습니다."));
+            var reply = (await Transport.Call(new(Operation.Read), demo)).Localized();
+            if (reply.View is not { CanEdit: true } view) { Info(reply.Error ?? T("현재 설정을 읽지 못했습니다. 다시 시도하세요.")); return; }
+            data = view.Data;
+        }
+        catch (Exception) { Info(T("현재 설정을 읽지 못했습니다. 다시 시도하세요.")); return; }
+        try
+        {
+            var output = new Configuration(1, data.Settings, data.Rules);
+            await File.WriteAllTextAsync(path, JsonSerializer.Serialize(output, new JsonSerializerOptions(Json.Options) { WriteIndented = true }));
+            Info(T("예약 {0}건과 프로그램 설정을 내보냈습니다. 이 파일에는 경로, 키 조합, 알림 문구가 포함될 수 있습니다.", data.Rules.Length));
         }
         catch (Exception) { Info(T("저장 권한과 경로를 확인하세요.")); }
     }
+    static string ImportProblem(Exception ex)
+    {
+        string generic = T("파일 크기(1 MiB), 형식 버전, 인코딩 또는 읽기 권한을 확인하세요.");
+        return ex is InvalidDataException && ex.Message.Length > 0 && ex.Message != new InvalidDataException().Message ? ex.Message : generic;
+    }
+    /// <summary>
+    /// Reads TXT or JSON, shows the review window and saves exactly the previewed result as one versioned save.
+    /// The file must be unchanged between preview and apply.
+    /// </summary>
     async void ImportClick(object sender, RoutedEventArgs e)
     {
         if (!CanEdit || model == null) return;
         var state = model.Data;
-        var file = new OpenFileDialog { Filter = T("기존 설정 및 WinAutoTask") + "|*.txt;*.json" };
-        if (file.ShowDialog(this) != true) return;
+        var picker = Testing ? PickImportFile : null;
+        string? path = picker?.Invoke();
+        if (picker == null)
+        {
+            var file = new OpenFileDialog { Filter = T("기존 설정 및 WinAutoTask") + "|*.txt;*.json" };
+            if (file.ShowDialog(this) == true) path = file.FileName;
+        }
+        if (path == null) return;
         try
         {
-            string alt = Path.Combine(Path.GetDirectoryName(file.FileName)!, "a.txt");
-            if (file.FileName.EndsWith(".txt", StringComparison.OrdinalIgnoreCase) && File.Exists(alt)
-                && !file.FileName.Equals(alt, StringComparison.OrdinalIgnoreCase) &&
+            string alt = Path.Combine(Path.GetDirectoryName(path)!, "a.txt");
+            if (path.EndsWith(".txt", StringComparison.OrdinalIgnoreCase) && File.Exists(alt)
+                && !path.Equals(alt, StringComparison.OrdinalIgnoreCase) &&
                 !Confirm(T("이 폴더에는 원본이 우선 읽는 a.txt도 있습니다. 지금 선택한 파일만 읽을까요?"))) return;
-            if (new FileInfo(file.FileName).Length > 1048576) throw new InvalidDataException();
-            byte[] data = await File.ReadAllBytesAsync(file.FileName);
+            if (new FileInfo(path).Length > 1048576) throw new InvalidDataException(T("1 MiB 이하 파일만 가져올 수 있습니다."));
+            byte[] data = await File.ReadAllBytesAsync(path);
             string text;
             try { text = Migration.Decode(data); }
             catch (DecoderFallbackException) { if (!Confirm(T("UTF-8로 읽을 수 없습니다. CP949로 다시 읽을까요?"))) return; text = Migration.Decode(data, true); }
-            ImportPlan plan;
-            if (file.FileName.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
-            {
-                var cfg = Json.Read<Configuration>(text);
-                if (cfg.Format != 1 || cfg.Settings == null || cfg.Rules == null || cfg.Rules.Length > 256) throw new InvalidDataException();
-                plan = new(cfg.Rules.Select((r, i) => Validation.Rule(r) is { } error ? new ImportLine(i + 1, r.Name, T("변환 필요"), error) :
-                    new ImportLine(i + 1, r.Name, T("적용 가능"), r.Label + " · " + r.When, r)).ToArray(), cfg.Settings);
-            }
-            else plan = Migration.Parse(text, state.Settings, DateOnly.FromDateTime(DateTime.Today));
-            static Schedule Neutral(Schedule r) => r with { Id = Guid.Empty, Enabled = false, Revision = 0, Name = "", Start = r.Trigger == Trigger.Weekly ? DateOnly.MinValue : r.Start };
-            var seen = state.Rules.Select(Neutral).ToHashSet();
-            List<Schedule> added = [];
-            var rows = plan.Lines.Select(l =>
-            {
-                if (l.Rule == null) return l;
-                if (!seen.Add(Neutral(l.Rule))) return l with { Category = T("중복"), Message = T("이미 있는 예약 · 제외"), Rule = null };
-                added.Add(l.Rule with { Id = Guid.NewGuid(), Revision = 0, Enabled = false });
-                return l;
-            }).ToArray();
-            var table = new DataGrid { IsReadOnly = true, AutoGenerateColumns = false, ItemsSource = rows, Height = 305, HeadersVisibility = DataGridHeadersVisibility.Column };
-            foreach (var (name, key, width) in new[] { (T("줄"), "Line", 55), (T("항목"), "Item", 155), (T("분류"), "Category", 115), (T("변환 결과"), "Message", 340) })
-                table.Columns.Add(new DataGridTextColumn { Header = name, Binding = new System.Windows.Data.Binding(key), Width = width });
-            var panel = new StackPanel();
-            panel.Children.Add(table);
-            var prefs = plan.Settings;
-            var use = new CheckBox
-            {
-                Content = new TextBlock
-                {
-                    TextWrapping = TextWrapping.Wrap,
-                    Text = T("설정도 적용 · 시작 대기 {0}초, 더블클릭 {1}, 사전 알림 {2}, 한영 제외 {3}", prefs.StartWait, Ui.OnOff(prefs.DoubleClick), Ui.OnOff(prefs.EarlyNotice), Ui.OnOff(prefs.IgnoreKana))
-                },
-                Margin = new Thickness(0, 12, 0, 0)
-            };
-            panel.Children.Add(use);
-            string summary = string.Join("  ·  ", rows.GroupBy(l => l.Category).Select(g => g.Key + " " + g.Count()));
-            if (!Dialogs.Confirm(this, T("가져오기 검토"), summary + "\n" + T("예약 {0}건을 끈 상태로 추가합니다. 중복과 미해결 행은 제외합니다.", added.Count), panel, T("확인 후 적용"), 780)) return;
-            var check = await File.ReadAllBytesAsync(file.FileName);
+            bool isJson = path.EndsWith(".json", StringComparison.OrdinalIgnoreCase);
+            var plan = isJson ? ScheduleChanges.FromJson(text) : Migration.Parse(text, state.Settings, DateOnly.FromDateTime(DateTime.Today));
+            var review = new ImportReview(state, plan, isJson, Path.GetFileName(path), demo) { Owner = this };
+            bool? shown = Testing && ShowImport is { } hook ? hook(review) : review.ShowDialog();
+            if (shown != true || review.Result is not { Error: null } preview) return;
+            var check = await File.ReadAllBytesAsync(path);
             if (!SHA256.HashData(data).SequenceEqual(SHA256.HashData(check))) { Info(T("파일이 변경되었습니다. 다시 선택하세요.")); return; }
-            if (added.Count == 0 && use.IsChecked != true) { Info(T("선택된 변경 사항이 없습니다.")); return; }
-            if (await Change(new(Operation.Save) { Version = state.Version, Rules = [.. state.Rules, .. added], Settings = use.IsChecked == true ? prefs : null }))
-            { SelectPage(1); Info(T("예약 {0}건을 추가했습니다. 검토 후 사용할 예약을 켜세요.", added.Count)); }
+            bool settings = review.ApplySettings;
+            if (preview.Added.Length == 0 && !settings) { Info(T("선택된 변경 사항이 없습니다.")); return; }
+            if (await Change(new(Operation.Save) { Version = state.Version, Rules = [.. state.Rules, .. preview.Added], Settings = settings ? plan.Settings : null }))
+            {
+                int on = preview.Added.Count(r => r.Enabled);
+                Timeline.IsChecked = false; Search.Clear(); RuleFilter.SelectedIndex = 0;
+                SelectPage(1); ShowList(true);
+                // Select the new rows so they can be reviewed, switched or removed together.
+                var ids = preview.Added.Select(r => r.Id).ToHashSet();
+                List.SelectedItems.Clear();
+                foreach (var row in List.Items.OfType<RuleRow>().Where(r => ids.Contains(r.Rule.Id))) List.SelectedItems.Add(row);
+                Note(T("가져오기를 마쳤습니다. 예약 {0}건 추가 · 켜짐 {1}건 · 꺼짐 {2}건", preview.Added.Length, on, preview.Added.Length - on) +
+                    (settings ? "  ·  " + T("설정 {0}건 변경", review.SettingDifferences.Count) : ""));
+            }
         }
-        catch (Exception) { Info(T("파일 크기(1 MiB), 형식 버전, 인코딩 또는 읽기 권한을 확인하세요.")); }
+        catch (Exception ex) { Info(ImportProblem(ex)); }
     }
 }
 static class Dialogs
 {
-    /// <summary>Modal confirmation. A CheckBox input must be ticked before the action button is enabled.</summary>
-    public static bool Confirm(Window owner, string title, string message, FrameworkElement input, string action, double width = 510)
+    /// <summary>UI check hook. When set, confirmations and notices return its answer instead of opening a window.</summary>
+    static Func<string, bool>? testAnswer;
+    internal static Func<string, bool>? Answer
     {
+        get => Application.Current is App { OffscreenCheck: true } ? testAnswer : null;
+        set => testAnswer = value;
+    }
+    /// <summary>Modal confirmation. A CheckBox input must be ticked before the action button is enabled.</summary>
+    public static bool Confirm(Window owner, string title, string message, FrameworkElement? input, string action, double width = 510)
+    {
+        if (Answer is { } answer) return answer(title + "\n" + message);
         var win = new Window
         {
             Owner = owner,
@@ -249,7 +414,7 @@ static class Dialogs
         var body = new StackPanel { Margin = new Thickness(24) };
         body.Children.Add(new TextBlock { Text = title, FontSize = 21, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
         body.Children.Add(new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 14, 0, 18) });
-        body.Children.Add(input);
+        if (input != null) body.Children.Add(input);
         var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 20, 0, 0) };
         var cancel = new Button { Content = T("취소"), IsCancel = true, MinWidth = 92, Height = 36, Margin = new Thickness(0, 0, 8, 0) };
         var ok = new Button { Content = action, MinWidth = 102, Height = 36 };

@@ -110,6 +110,18 @@ public static class Validation
         }
     }
 
+    internal static string? ActivationError(Schedule rule, Preferences settings, IEnumerable<Schedule> enabled)
+    {
+        if (settings.IgnoreKana && rule.Trigger == Trigger.Hotkey && InputKeys.Chord(rule.Hotkey).Contains(21))
+            return I18n.T("한영 키 제외 설정을 확인하세요.");
+        var group = Group(rule);
+        if (group != null && enabled.Any(r => Group(r) == group && Planner.Overlap(r, rule)))
+            return I18n.T("‘{0}’ 예약이 같은 대상의 다른 예약과 겹칩니다.", rule.Name);
+        return null;
+    }
+
+    static string? Group(Schedule rule) => rule.Trigger == Trigger.Hotkey ? "hotkey" : Planner.ConflictGroup(rule);
+
     public static string? All(Schedule[] rules, Preferences settings)
     {
         if (rules.Length > 256 || settings.StartWait is < 0 or > 86400) return I18n.T("예약은 256개, 시작 지연은 86,400초까지 가능합니다.");
@@ -120,11 +132,10 @@ public static class Validation
             if (r == null || !ids.Add(r.Id)) return I18n.T("예약 ID가 중복되거나 비어 있습니다.");
             if (Rule(r) is { } error) return error;
             if (!r.Enabled) continue;
-            if (settings.IgnoreKana && r.Trigger == Trigger.Hotkey && InputKeys.Chord(r.Hotkey).Contains(21)) return I18n.T("한영 키 제외 설정을 확인하세요.");
-            var group = r.Trigger == Trigger.Hotkey ? "hotkey" : Planner.ConflictGroup(r);
+            var group = Group(r);
             if (group == null) continue;
             if (!groups.TryGetValue(group, out var prev)) groups[group] = prev = [];
-            if (prev.Any(x => Planner.Overlap(x, r))) return I18n.T("‘{0}’ 예약이 같은 대상의 다른 예약과 겹칩니다.",r.Name);
+            if (ActivationError(r, settings, prev) is { } problem) return problem;
             prev.Add(r);
         }
         return null;

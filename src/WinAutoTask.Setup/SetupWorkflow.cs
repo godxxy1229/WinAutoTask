@@ -59,7 +59,6 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log)
             RunningPrograms.Close(layout, CloseGrace);
             WritePauseMarker();
             var backup = SetupBackup.Create(layout, hadService, DateTime.UtcNow);
-            SetupBackup.Prune(layout, SetupLayout.KeptBackups);
             log.Write("Backup created: " + Path.GetFileName(backup.Directory));
         }
         catch
@@ -108,8 +107,13 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log)
         var backup = SetupBackup.Pending(layout);
         if (backup == null) return;
         File.Delete(layout.PendingFile);
-        try { if (Directory.Exists(backup.AppCopy)) Directory.Delete(backup.AppCopy, true); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        try
+        {
+            if (Directory.Exists(backup.AppCopy)) Directory.Delete(backup.AppCopy, true);
+            // Do not evict a rollback source on a failed upgrade or a clock rollback.
+            SetupBackup.Prune(layout, SetupLayout.KeptBackups, backup.Directory);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or SetupReviewException)
         {
             log.Write("Completed backup cleanup deferred until pruning.");
         }

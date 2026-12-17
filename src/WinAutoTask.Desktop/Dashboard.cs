@@ -8,6 +8,10 @@ public sealed record NextStep(string Key, string Title, string Detail, string Ac
 public sealed record RuleRow(Schedule Rule, DateTimeOffset? Date, string Status)
 {
     public string Next => Date is { } d ? Ui.Local(d, "MM.dd (ddd) HH:mm:ss") : Rule.Calendar ? "—" : T("조건 충족 시");
+    /// <summary>Accessible name of the row switch.</summary>
+    public string Toggle => T("‘{0}’ 사용", Rule.Name);
+    public string SwitchTip => Rule.Enabled ? T("끄려면 누르세요.") :
+        ScheduleChanges.CanQuickEnable(Rule) ? T("켜려면 누르세요.") : T("켜기 전에 편집 화면에서 동작을 확인합니다.");
 }
 public sealed class Dashboard(Snapshot s)
 {

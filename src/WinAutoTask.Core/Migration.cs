@@ -3,7 +3,7 @@ using System.Text;
 
 namespace WinAutoTask.Core;
 
-public sealed record ImportLine(int Line, string Item, string Category, string Message, Schedule? Rule = null);
+public sealed record ImportLine(int Line, string Item, string Category, string Message, Schedule? Rule = null, bool IsPreference = false);
 public sealed record ImportPlan(ImportLine[] Lines, Preferences Settings)
 {
     public Schedule[] Rules => Lines.Where(l => l.Rule != null).Select(l => l.Rule!).ToArray();
@@ -49,12 +49,13 @@ public static class Migration
             bool isFlag = bool.TryParse(v, out var flag);
             bool minutes = int.TryParse(v, out int n) && n is >= 1 and <= 525600;
             void Set(string message, string? category = null, Schedule? r = null) => rows[index] = new(index + 1, key, category??Ok, message, r);
+            void Preference(string message) => rows[index] = new(index + 1, key, Ok, message, IsPreference: true);
             switch (k)
             {
-                case "startwait" when int.TryParse(v, out int wait) && wait is >= 0 and <= 86400: prefs = prefs with { StartWait = wait }; Set(I18n.T("{0}초 대기",wait)); break;
-                case "enablenotifyiconclick" when isFlag: prefs = prefs with { DoubleClick = flag }; Set(I18n.T("트레이 더블클릭 {0}",v)); break;
-                case "showshutdownmessagebefore" when isFlag: prefs = prefs with { EarlyNotice = flag }; Set(I18n.T("사전 알림 {0}",v)); break;
-                case "kanamodedisable" when isFlag: prefs = prefs with { IgnoreKana = flag }; Set(I18n.T("한영 키 제외 {0}",v)); break;
+                case "startwait" when int.TryParse(v, out int wait) && wait is >= 0 and <= 86400: prefs = prefs with { StartWait = wait }; Preference(I18n.T("{0}초 대기",wait)); break;
+                case "enablenotifyiconclick" when isFlag: prefs = prefs with { DoubleClick = flag }; Preference(I18n.T("트레이 더블클릭 {0}",v)); break;
+                case "showshutdownmessagebefore" when isFlag: prefs = prefs with { EarlyNotice = flag }; Preference(I18n.T("사전 알림 {0}",v)); break;
+                case "kanamodedisable" when isFlag: prefs = prefs with { IgnoreKana = flag }; Preference(I18n.T("한영 키 제외 {0}",v)); break;
                 case "killprocess" when isFlag: Set(flag ? I18n.T("일괄 강제 종료 제외") : I18n.T("강제 종료 안 함"), flag ? Review : Ok); break;
                 case "bootup":
                 case "bootuptime":
@@ -75,7 +76,7 @@ public static class Migration
                 case "monitoroffkeys":
                     if (v == "") { Set(I18n.T("단축키 없음")); break; }
                     var hot = new Schedule { Name = I18n.T("모니터 끄기 단축키"), Trigger = Trigger.Hotkey, Hotkey = v, Start = today };
-                    if (Validation.Rule(hot) is { } e) Set(e, Review); else Set(I18n.T("단축키 · 사용 안 함"), Ok, hot); break;
+                    if (Validation.Rule(hot) is { } e) Set(e, Review); else Set(I18n.T("단축키"), Ok, hot); break;
                 case "hooktimer": case "customlanguage": Set(I18n.T("신규 앱에서 사용하지 않음"), Review); break;
             }
         }

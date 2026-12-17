@@ -137,7 +137,13 @@ public sealed partial class Coordinator : IAsyncDisposable
         if (backup?.IsCompleted == true)
         {
             maintenanceFailed = backup.IsFaulted; nextScan=0;
-            if (backup.IsFaulted) _ = backup.Exception;
+            if (backup.IsFaulted)
+            {
+                Audit.Log("Backup failed " + backup.Exception.GetBaseException().GetType().Name);
+                // A busy database during the upgrade sweep must not delay the next
+                // chance to take a verified snapshot for another full day.
+                if (nextMaintenance > now.AddMinutes(5)) nextMaintenance = now.AddMinutes(5);
+            }
             backup = null;
         }
     }
@@ -165,7 +171,7 @@ public sealed partial class Coordinator : IAsyncDisposable
                 var state = peer.Operator ? visible : visible with { Rules = visible.Rules.Select(r => r with { Name = r.Label, Value = "", Hotkey = "" }).ToArray(), VerifiedDisplays = [] };
                 return new(View: new(state, started, now, demo, peer.Operator, Online,
                     peer.Operator ? Issues() : Issues().Length > 0 ? ["운영자 확인 필요"] : [],
-                    fault||transient?[]:store.History(req.Page, req.Filter), peer.Operator ? hardware ?? "" : "", registration.Count, active?.HotkeyError, highWater != null, Metrics(peer.Operator)));
+                    fault||transient?[]:store.History(req.Page, req.Filter, now), peer.Operator ? hardware ?? "" : "", registration.Count, active?.HotkeyError, highWater != null, Metrics(peer.Operator)));
             }
             if (req.Op is Operation.Pulse or Operation.Report or Operation.Confirm)
             {
@@ -367,9 +373,9 @@ public sealed partial class Coordinator : IAsyncDisposable
             ProcessJobs(now);
             if (now >= cursor) cursor = now;
             if (store.Checkpoint == null || now - store.Checkpoint >= TimeSpan.FromSeconds(30) || due.Count > 0) store.Cursor(now);
-            if (now >= nextMaintenance)
+            if (now >= nextMaintenance && backup == null && highWater == null)
             {
-                if (backup == null) backup = store.BackupAsync(now, true);
+                backup = store.BackupAsync(now, true);
                 nextMaintenance = now.AddHours(24);
             }
             if (now - checkedAt >= TimeSpan.FromMinutes(15)) Reconcile();

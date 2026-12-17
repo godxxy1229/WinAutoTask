@@ -52,7 +52,8 @@ static class AgentLog
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(file)!);
                 var info = new FileInfo(file!);
-                if (info.Exists && info.Length > MaxBytes) File.Move(file!, file + ".1", true);
+                if (info.Exists && info.Length + System.Text.Encoding.UTF8.GetByteCount(line) > MaxBytes)
+                    File.Move(file!, file + ".1", true);
                 File.AppendAllText(file!, line);
             }
             catch (IOException) { }

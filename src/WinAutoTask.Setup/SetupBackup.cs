@@ -57,13 +57,19 @@ public sealed record SetupBackup(string Directory, bool HadService)
     }
 
     /// <summary>Keeps the newest backups and deletes older backup folders created by setup.</summary>
-    public static void Prune(SetupLayout layout, int keep)
+    public static void Prune(SetupLayout layout, int keep, string committedDirectory)
     {
         if (!System.IO.Directory.Exists(layout.BackupRoot)) return;
+        if (keep < 1 || Pending(layout) != null || !File.Exists(Path.Combine(committedDirectory, "state"))) return;
         var old = new DirectoryInfo(layout.BackupRoot).GetDirectories()
-            .Where(d => SetupLayout.IsBackupName(d.Name) && !d.Attributes.HasFlag(FileAttributes.ReparsePoint))
-            .OrderByDescending(d => d.Name, StringComparer.Ordinal).Skip(keep);
-        foreach (var directory in old) directory.Delete(true);
+            .Where(d => SetupLayout.IsBackupName(d.Name) && !d.Attributes.HasFlag(FileAttributes.ReparsePoint)
+                && File.Exists(Path.Combine(d.FullName, "state")) && !SetupLayout.SamePath(d.FullName, committedDirectory))
+            .OrderByDescending(d => d.Name, StringComparer.Ordinal).Skip(keep - 1);
+        foreach (var directory in old)
+        {
+            FolderSecurity.RejectLinksInside(directory.FullName);
+            directory.Delete(true);
+        }
     }
 
     public static void CopyTree(string source, string target, Func<string, bool>? skip = null)

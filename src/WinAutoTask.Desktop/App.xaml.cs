@@ -58,13 +58,17 @@ public partial class App : Application
     void Theme()
     {
         bool dark = Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", 1) is 0;
+        ApplyPalette(dark, SystemParameters.HighContrast);
+    }
+    internal void ApplyPalette(bool dark, bool highContrast)
+    {
         string[] keys = ["Canvas", "Rail", "Card", "Ink", "Muted", "Line", "Tint", "Blue", "Good", "Alert", "Hint"];
         string[] colors = dark ? ["191D25", "151922", "232A36", "F2F6FF", "B6C4D9", "374154", "1F3856", "92C6FF", "74DDAD", "FFA48B", "3F3027"] :
             ["F4F6FA", "EDF1F7", "FFFFFF", "19253A", "52637A", "DDE3ED", "E0EDFC", "1558AD", "127457", "A23C1F", "FEF3DD"];
         Brush[] high = [SystemColors.WindowBrush,SystemColors.WindowBrush,SystemColors.WindowBrush,SystemColors.WindowTextBrush,
             SystemColors.WindowTextBrush,SystemColors.WindowTextBrush,SystemColors.WindowBrush,SystemColors.HotTrackBrush,
             SystemColors.WindowTextBrush,SystemColors.WindowTextBrush,SystemColors.WindowBrush];
-        for (int i = 0; i < keys.Length; i++) Resources[keys[i]] = SystemParameters.HighContrast ? high[i] :
+        for (int i = 0; i < keys.Length; i++) Resources[keys[i]] = highContrast ? high[i] :
             new SolidColorBrush((Color)ColorConverter.ConvertFromString("#" + colors[i]));
     }
     protected override void OnExit(ExitEventArgs e)

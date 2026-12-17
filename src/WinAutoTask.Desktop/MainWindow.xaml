@@ -14,6 +14,46 @@
   <Style TargetType="TextBlock" x:Key="Metric">
    <Setter Property="FontSize" Value="21"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Margin" Value="0,6,0,0"/>
   </Style>
+  <!-- On/off switch for one schedule. IsChecked follows the service state. The click handler decides what to send and
+       resets the switch when nothing changed. The grid Tag carries the shared edit guard (connected, editor rights, idle). -->
+  <Style x:Key="Switch" TargetType="CheckBox">
+   <Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="VerticalAlignment" Value="Center"/>
+   <Setter Property="IsEnabled" Value="{Binding Tag, RelativeSource={RelativeSource AncestorType=DataGrid}, FallbackValue=False}"/>
+   <Setter Property="AutomationProperties.Name" Value="{Binding Toggle}"/>
+   <Setter Property="ToolTip" Value="{Binding SwitchTip}"/>
+   <EventSetter Event="Click" Handler="SwitchClick"/>
+   <EventSetter Event="PreviewMouseLeftButtonDown" Handler="SwitchMouseDown"/>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="CheckBox">
+      <Grid Background="Transparent" MinHeight="32">
+       <Border x:Name="Ring" BorderBrush="{DynamicResource Ink}" BorderThickness="0" CornerRadius="14" Margin="-4,2"/>
+       <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+        <Border x:Name="Track" Width="40" Height="20" CornerRadius="10" BorderThickness="1.5" BorderBrush="{DynamicResource Muted}" Background="Transparent">
+         <Ellipse x:Name="Thumb" Width="12" Height="12" Fill="{DynamicResource Muted}" HorizontalAlignment="Left" Margin="3,0"/>
+        </Border>
+        <TextBlock x:Name="Word" Text="{l:T 꺼짐}" Margin="8,0,0,0" FontSize="12" VerticalAlignment="Center" Foreground="{DynamicResource Muted}"/>
+       </StackPanel>
+      </Grid>
+      <ControlTemplate.Triggers>
+       <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource Ink}"/></Trigger>
+       <Trigger Property="IsChecked" Value="True">
+        <Setter TargetName="Track" Property="Background" Value="{DynamicResource Blue}"/>
+        <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource Blue}"/>
+        <Setter TargetName="Thumb" Property="Fill" Value="{DynamicResource Card}"/>
+        <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right"/>
+        <Setter TargetName="Thumb" Property="Width" Value="14"/><Setter TargetName="Thumb" Property="Height" Value="14"/>
+        <Setter TargetName="Word" Property="Text" Value="{l:T 켜짐}"/>
+        <Setter TargetName="Word" Property="Foreground" Value="{DynamicResource Ink}"/>
+       </Trigger>
+       <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Ring" Property="BorderThickness" Value="2"/></Trigger>
+       <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5"/></Trigger>
+      </ControlTemplate.Triggers>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+  </Style>
   <Style TargetType="DataGrid" BasedOn="{StaticResource {x:Type DataGrid}}">
    <Setter Property="IsReadOnly" Value="True"/><Setter Property="AutoGenerateColumns" Value="False"/>
    <Setter Property="HeadersVisibility" Value="Column"/><Setter Property="GridLinesVisibility" Value="Horizontal"/>
@@ -116,7 +156,7 @@
         <Button x:Name="FirstCreate" Content="{l:T '＋  새 예약 만들기'}" Click="AddClick" Style="{DynamicResource AccentButtonStyle}" MinHeight="38" Padding="22,6" Margin="5" ToolTip="Ctrl+N"/>
         <Button x:Name="FirstImport" Content="{l:T '기존 설정 가져오기'}" Click="ImportClick" MinHeight="38" Margin="5"/>
        </WrapPanel>
-       <TextBlock Text="{l:T '기존 TXT나 JSON에서 가져온 예약은 검토 후 직접 켤 수 있습니다.'}" Style="{StaticResource Sub}" FontSize="12" TextAlignment="Center" TextWrapping="Wrap" Margin="0,16,0,0"/>
+       <TextBlock Text="{l:T '기존 TXT나 JSON은 가져오기 전에 행마다 결과를 미리 보고, 추가할 때 켜짐 여부를 고를 수 있습니다.'}" Style="{StaticResource Sub}" FontSize="12" TextAlignment="Center" TextWrapping="Wrap" Margin="0,16,0,0"/>
       </StackPanel>
      </Border>
      <UniformGrid x:Name="Summary" Columns="3" Margin="-5,0">
@@ -177,14 +217,37 @@
      </Border>
      <Border Style="{StaticResource Panel}" Padding="12">
       <StackPanel>
-       <WrapPanel x:Name="Actions" Margin="0,0,0,10">
-        <Button Content="{l:T 편집}" Click="EditClick" Margin="2"/><Button Content="{l:T 복제}" Click="CopyClick" Margin="2"/>
-        <Button Content="{l:T 켜기}" Click="EnableClick" Margin="2"/><Button Content="{l:T 끄기}" Click="DisableClick" Margin="2"/>
-        <Button Content="{l:T 삭제}" Click="DeleteClick" Margin="2"/><Button Content="{l:T 가져오기}" Click="ImportClick" Margin="2"/>
+       <!-- Selection actions appear only while rows are selected and never on the timeline.
+            Bulk on/off acts on the rows shown by the current search and status filter. -->
+       <WrapPanel x:Name="Actions" Margin="0,0,0,8">
+        <StackPanel x:Name="SelectionGroup" Orientation="Horizontal" Visibility="Collapsed">
+         <TextBlock x:Name="SelectionLabel" VerticalAlignment="Center" Margin="4,0,8,0" FontWeight="SemiBold"/>
+         <Button x:Name="EditButton" Content="{l:T 편집}" Click="EditClick" Margin="2" ToolTip="{l:T '선택한 예약 한 건을 편집합니다.'}"/>
+         <Button x:Name="CopyButton" Content="{l:T 복제}" Click="CopyClick" Margin="2" ToolTip="{l:T '선택한 예약을 꺼진 사본으로 복제합니다.'}"/>
+         <Button x:Name="SelectedOn" Content="{l:T 켜기}" Click="SelectedOnClick" Margin="2" ToolTip="{l:T '선택한 예약 중 꺼진 예약을 켭니다.'}"/>
+         <Button x:Name="SelectedOff" Content="{l:T 끄기}" Click="SelectedOffClick" Margin="2" ToolTip="{l:T '선택한 예약 중 켜진 예약을 끕니다.'}"/>
+         <Button Content="{l:T 삭제}" Click="DeleteClick" Margin="2" ToolTip="{l:T '선택한 예약을 삭제합니다.'}"/>
+         <Border Width="1" Height="24" Background="{DynamicResource Line}" Margin="8,0"/>
+        </StackPanel>
+        <StackPanel x:Name="BulkGroup" Orientation="Horizontal">
+         <Button x:Name="BulkOn" Content="{l:T '전체 켜기'}" Click="EnableClick" Margin="2"/>
+         <Button x:Name="BulkOff" Content="{l:T '전체 끄기'}" Click="DisableClick" Margin="2"/>
+         <Border Width="1" Height="24" Background="{DynamicResource Line}" Margin="8,0"/>
+        </StackPanel>
+        <Button x:Name="ListImport" Content="{l:T 가져오기}" Click="ImportClick" Margin="2"/>
+        <Button x:Name="ListExport" Content="{l:T 'JSON 내보내기'}" Click="ExportClick" Margin="2" ToolTip="{l:T '모든 예약과 설정을 JSON 파일 하나로 저장합니다.'}"/>
        </WrapPanel>
-       <DataGrid x:Name="List" MaxHeight="480" MinHeight="100" MouseDoubleClick="EditClick" SelectionMode="Extended" AutomationProperties.Name="{l:T '예약 목록'}">
+       <Border x:Name="NoteBar" Background="{DynamicResource Tint}" CornerRadius="6" Padding="12,8" Margin="2,0,2,10" Visibility="Collapsed">
+        <TextBlock x:Name="ChangeNote" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+       </Border>
+       <DataGrid x:Name="List" MaxHeight="480" MinHeight="100" MouseDoubleClick="ListDoubleClick" SelectionChanged="ListSelectionChanged" SelectionMode="Extended" AutomationProperties.Name="{l:T '예약 목록'}">
         <DataGrid.Columns>
-         <DataGridTextColumn Header="{l:T 사용}" Binding="{Binding Status}" Width="74"/>
+         <DataGridTemplateColumn x:Name="SwitchColumn" Header="{l:T 사용}" Width="112" SortMemberPath="Rule.Enabled">
+          <DataGridTemplateColumn.CellTemplate><DataTemplate>
+           <CheckBox Style="{StaticResource Switch}" IsChecked="{Binding Rule.Enabled, Mode=OneWay}" Margin="6,0,0,0"/>
+          </DataTemplate></DataGridTemplateColumn.CellTemplate>
+         </DataGridTemplateColumn>
+         <DataGridTextColumn x:Name="StatusColumn" Header="{l:T 상태}" Binding="{Binding Status}" Width="74" Visibility="Collapsed"/>
          <DataGridTextColumn Header="{l:T 이름}" Binding="{Binding Rule.Name}" Width="*" MinWidth="120"/>
          <DataGridTextColumn Header="{l:T 동작}" Binding="{Binding Rule.Label}" Width="130"/>
          <DataGridTextColumn Header="{l:T 반복}" Binding="{Binding Rule.When}" Width="175"/>
@@ -200,12 +263,13 @@
       <WrapPanel DockPanel.Dock="Right">
        <Button Content="{l:T '‹ 이전'}" Click="Previous"/>
        <TextBlock x:Name="PageNumber" Margin="12,0" VerticalAlignment="Center"/>
-       <Button x:Name="NextPage" Content="{l:T '다음 ›'}" Click="More"/>
+       <Button x:Name="NextPage" Content="{l:T '다음 ›'}" Click="More" ToolTip="{l:T '최대 10페이지까지 볼 수 있습니다.'}"/>
       </WrapPanel>
       <ComboBox x:Name="HistoryFilter" HorizontalAlignment="Left" Width="170" SelectedIndex="0" SelectionChanged="HistoryFilterChanged" AutomationProperties.Name="{l:T '실행 결과'}">
        <ComboBoxItem Content="{l:T '전체 결과'}"/><ComboBoxItem Content="{l:T 성공}"/><ComboBoxItem Content="{l:T 실패}"/><ComboBoxItem Content="{l:T 건너뜀}"/><ComboBoxItem Content="{l:T '결과 미확인'}"/>
       </ComboBox>
      </DockPanel>
+     <TextBlock x:Name="Retention" Style="{StaticResource Sub}" Margin="2,0,0,10" Text="{l:T '실행 기록은 최근 7일 동안 최대 500건까지 보관하고, 오래된 기록부터 지웁니다. 한 페이지에 50건씩 표시합니다.'}"/>
      <Border Style="{StaticResource Panel}" Padding="12">
       <StackPanel>
        <DataGrid x:Name="Log" MaxHeight="460" MinHeight="100" SelectionMode="Single" AutomationProperties.Name="{l:T '실행 기록'}">
@@ -217,7 +281,7 @@
          <DataGridTextColumn Header="{l:T '확인 내용'}" Binding="{Binding Reason}" Width="*" MinWidth="160"/>
         </DataGrid.Columns>
        </DataGrid>
-       <TextBlock Margin="4,14,0,0" Style="{StaticResource Sub}" Text="{l:T '상세 내용을 보려면 기록을 선택하세요. 놓친 작업은 다시 실행하지 않습니다.'}"/>
+       <TextBlock Margin="4,14,0,0" Style="{StaticResource Sub}" Text="{l:T '기록을 선택하면 아래에 상세 내용이 표시됩니다. 놓친 작업은 나중에 다시 실행하지 않습니다.'}"/>
        <TextBlock Margin="4,6" Text="{Binding ElementName=Log,Path=SelectedItem.AtLocal}"/>
        <TextBlock Margin="4,0" Text="{Binding ElementName=Log,Path=SelectedItem.Reason}" TextWrapping="Wrap"/>
       </StackPanel>
@@ -230,9 +294,13 @@
        <TextBlock x:Name="ConfigInfo" Style="{StaticResource Sub}" Margin="0,8,0,14"/>
        <StackPanel x:Name="Prefs">
         <WrapPanel><TextBlock Text="{l:T '시작 대기 (초)'}" VerticalAlignment="Center" Margin="0,0,16,0"/><TextBox x:Name="Delay" Width="98" AutomationProperties.Name="{l:T '시작 대기 (초)'}"/></WrapPanel>
-        <CheckBox x:Name="DoubleClick" Content="{l:T '트레이 더블클릭으로 일시 중지 또는 재개 확인'}" Margin="0,8,0,0"/>
+        <TextBlock Style="{StaticResource Sub}" Margin="0,4,0,10" Text="{l:T '서비스가 시작된 뒤 이 시간 안에 예정된 시각 예약은 건너뜁니다.'}"/>
+        <CheckBox x:Name="DoubleClick" Content="{l:T '트레이 더블클릭으로 일시 중지 또는 재개 확인'}"/>
+        <TextBlock Style="{StaticResource Sub}" Margin="28,0,0,8" Text="{l:T '켜면 트레이 아이콘을 두 번 클릭해 일시 중지·재개 확인 창을 엽니다. 끄면 한 번 클릭으로 홈을 엽니다.'}"/>
         <CheckBox x:Name="EarlyNotice" Content="{l:T '종료·재시작 10분 전 알림'}"/>
+        <TextBlock Style="{StaticResource Sub}" Margin="28,0,0,8" Text="{l:T '시스템 종료나 다시 시작 예약 10분 전에 미리 알림을 표시합니다.'}"/>
         <CheckBox x:Name="IgnoreKana" Content="{l:T '단축키에서 한영 전환 키 제외'}"/>
+        <TextBlock Style="{StaticResource Sub}" Margin="28,0,0,4" Text="{l:T '켜면 한영 전환 키가 들어간 단축키 예약을 켤 수 없습니다.'}"/>
         <Button Content="{l:T '설정 저장'}" HorizontalAlignment="Left" Margin="0,10,0,0" Click="SaveSettings"/>
        </StackPanel>
       </StackPanel>
@@ -256,8 +324,9 @@
      <Border Style="{StaticResource Panel}" Margin="0,14,0,0">
       <StackPanel>
        <TextBlock Text="{l:T '데이터 관리'}" Style="{StaticResource H2}"/>
-       <TextBlock Text="{l:T '가져온 예약은 검토할 수 있도록 모두 꺼진 상태로 추가됩니다.'}" Style="{StaticResource Sub}" Margin="0,8,0,12"/>
-       <WrapPanel x:Name="DataActions"><Button Content="{l:T 'TXT · JSON 가져오기'}" Click="ImportClick" Margin="0,0,8,4"/><Button Content="{l:T 'JSON 내보내기'}" Click="ExportClick" Margin="0,0,8,4"/><Button Content="{l:T '백업 만들기'}" Click="BackupClick" Margin="0,0,8,4"/></WrapPanel>
+       <TextBlock Text="{l:T '가져오기 화면에서 행마다 결과를 미리 보고, 원래 상태대로 추가할지, 가능한 예약만 켤지, 모두 끈 채로 추가할지 고릅니다. 내보내기는 모든 예약과 설정을 JSON 파일 하나에 저장합니다.'}" Style="{StaticResource Sub}" Margin="0,8,0,4"/>
+       <TextBlock Text="{l:T '지금 백업은 예약, 설정, 실행 기록을 검증된 스냅샷 하나로 저장하며 이전 백업을 대체합니다. 복원은 진단 화면에서 합니다.'}" Style="{StaticResource Sub}" Margin="0,0,0,12"/>
+       <WrapPanel x:Name="DataActions"><Button Content="{l:T 'TXT · JSON 가져오기'}" Click="ImportClick" Margin="0,0,8,4"/><Button Content="{l:T 'JSON 내보내기'}" Click="ExportClick" Margin="0,0,8,4"/><Button Content="{l:T '지금 백업'}" Click="BackupClick" Margin="0,0,8,4"/></WrapPanel>
       </StackPanel>
      </Border>
     </StackPanel>
@@ -302,11 +371,13 @@
      <Border Style="{StaticResource Panel}" Margin="0,14,0,0">
       <StackPanel>
        <TextBlock Text="{l:T '백업 및 복원'}" Style="{StaticResource H2}"/>
-       <TextBlock x:Name="BackupInfo" Style="{StaticResource Sub}" Margin="0,8,0,12"/>
+       <TextBlock x:Name="BackupInfo" Margin="0,8,0,6" TextWrapping="Wrap" FontWeight="SemiBold"/>
+       <TextBlock Style="{StaticResource Sub}" Margin="0,0,0,4" Text="{l:T '서비스 시작 약 5분 후부터 하루에 한 번 백업합니다. 자동·수동 백업을 합쳐 검증이 끝난 최신 1개를 보관합니다.'}"/>
+       <TextBlock Style="{StaticResource Sub}" Margin="0,0,0,12" Text="{l:T '복원하면 예약, 설정, 실행 기록과 중복 실행 방지 정보가 백업 내용으로 바뀝니다. 장비 승인은 초기화되고 자동화는 일시 중지됩니다. 복원 직전 사본은 1개만 따로 보관합니다.'}"/>
        <WrapPanel>
         <ComboBox x:Name="BackupList" MinWidth="280" Margin="0,0,8,4" SelectionChanged="BackupSelected" AutomationProperties.Name="{l:T '복원할 백업'}"/>
-        <Button x:Name="RestoreButton" Content="{l:T '선택한 백업 복원'}" Click="RestoreClick" Margin="0,0,8,4"/>
-        <Button x:Name="DiagBackup" Content="{l:T '백업 만들기'}" Click="BackupClick" Margin="0,0,8,4"/>
+        <Button x:Name="DiagBackup" Content="{l:T '지금 백업'}" Click="BackupClick" Margin="0,0,8,4"/>
+        <Button x:Name="RestoreButton" Content="{l:T '백업 복원'}" Click="RestoreClick" Margin="0,0,8,4"/>
        </WrapPanel>
       </StackPanel>
      </Border>

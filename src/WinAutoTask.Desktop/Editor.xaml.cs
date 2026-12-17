@@ -22,15 +22,19 @@ public partial class Editor : Window
     static Visibility V(bool yes) => yes ? Visibility.Visible : Visibility.Collapsed;
     ActionKind Action => (ActionKind)Kind.SelectedIndex;
     Trigger Condition => (Trigger)Repeat.SelectedIndex;
-    public Editor(Schedule? r, State state, bool demo)
+    readonly bool enabling;
+    /// <param name="enabling">Opened from a switch or bulk action to turn on a schedule that needs review. The schedule starts turned on and needs explicit confirmation.</param>
+    public Editor(Schedule? r, State state, bool demo, bool enabling = false)
     {
-        this.state = state; this.demo = demo; old = r?.Revision > 0;
+        this.state = state; this.demo = demo; old = r?.Revision > 0; this.enabling = enabling && r != null;
         Language = Ui.Xml;
         InitializeComponent();
         Width = Math.Min(Width, SystemParameters.WorkArea.Width); Height = Math.Min(Height, SystemParameters.WorkArea.Height);
-        Title = Heading.Text = old ? T("예약 편집") : T("새 예약");
+        Title = Heading.Text = this.enabling ? T("예약 켜기 확인") : old ? T("예약 편집") : T("새 예약");
+        EnableNotice.Visibility = V(this.enabling);
         var t = DateTime.Now.AddMinutes(10);
-        source = r ?? new Schedule { Name = Korean.ActionName(ActionKind.MonitorOff), Time = new TimeOnly(t.Hour, t.Minute), Enabled = true };
+        source = r == null ? new Schedule { Name = Korean.ActionName(ActionKind.MonitorOff), Time = new TimeOnly(t.Hour, t.Minute), Enabled = true } :
+            this.enabling ? r with { Enabled = true } : r;
         RuleName.Text = source.Name;
         Kind.ItemsSource = Enum.GetValues<ActionKind>().Select(Korean.ActionName).ToArray();
         Kind.SelectedIndex = (int)source.Action;
@@ -65,7 +69,11 @@ public partial class Editor : Window
             if (Saved == null && Read() != original && MessageBox.Show(this, T("저장하지 않은 편집 내용을 버릴까요?"), T("편집 취소"),
                 MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) e.Cancel = true;
         };
-        Loaded += (_, _) => { RuleName.Focus(); RuleName.SelectAll(); };
+        Loaded += (_, _) =>
+        {
+            if (this.enabling && Consent.Visibility == Visibility.Visible) { Consent.BringIntoView(); Consent.Focus(); return; }
+            RuleName.Focus(); RuleName.SelectAll();
+        };
     }
     void InitExtra() => ExtraValue.Text = Condition switch
     {
@@ -96,7 +104,8 @@ public partial class Editor : Window
             Force = Force.Visibility == Visibility.Visible && Force.IsChecked == true
         };
     }
-    bool Risk(Schedule r) => r.Power || r.Elevated || r.Force || r.Action is ActionKind.Keys or ActionKind.Click or ActionKind.CloseApp or ActionKind.RestartApp;
+    /// <summary>Schedules that need explicit confirmation before they run. Includes everything Core will not quick-enable.</summary>
+    static bool Risk(Schedule r) => !ScheduleChanges.CanQuickEnable(r);
     void Update(bool accept = false)
     {
         if (updating) return;

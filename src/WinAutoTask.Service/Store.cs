@@ -181,12 +181,18 @@ public sealed partial class Store : IDisposable
         Sql("UPDATE runs SET status=$p0,reason=$p1,at=$p2,sent=$p3 WHERE id=$p4 AND slot=$p5 AND status=-1",
             (int)result.Status, Reasons.Encode(result.Reason), now.ToUnixTimeMilliseconds(), result.Sent ? 1 : 0, o.Rule.Id.ToString("N"), o.Key);
     }
-    public Entry[] History(int page, Outcome? filter)
+    internal const int HistoryLimit = 500, HistoryDays = 7;
+    public Entry[] History(int page, Outcome? filter, DateTimeOffset now)
     {
+        // Bound the global window first, including when filtering on an uncommon result.
+        if (page >= HistoryLimit / 50) return [];
         using var cmd = Command("""
-            SELECT due,at,id,kind,status,reason,sent FROM runs
-            WHERE status>=0 AND ($p0=-1 OR status=$p0) ORDER BY at DESC,rowid DESC LIMIT 50 OFFSET $p1
-            """, [filter.HasValue ? (int)filter : -1, Math.Clamp(page, 0, 2000) * 50]);
+            SELECT due,at,id,kind,status,reason,sent FROM (
+                SELECT rowid AS seq,due,at,id,kind,status,reason,sent FROM runs
+                WHERE status>=0 AND at >= $p2 ORDER BY at DESC,rowid DESC LIMIT $p3
+            ) WHERE $p0=-1 OR status=$p0 ORDER BY at DESC,seq DESC LIMIT 50 OFFSET $p1
+            """, [filter.HasValue ? (int)filter : -1, Math.Max(page, 0) * 50,
+                now.AddDays(-HistoryDays).ToUnixTimeMilliseconds(), HistoryLimit]);
         using var r = cmd.ExecuteReader();
         List<Entry> entries = [];
         while (r.Read()) entries.Add(new(DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(0)), DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(1)),
@@ -200,39 +206,74 @@ public sealed partial class Store : IDisposable
         {
             using var source = Open(Path.Combine(root, "state.db"));
             if (maintenance) Maintain(source, now);
-            Backup(source, now);
+            Backup(source, now, maintenance);
         });
     }
     static void Maintain(SqliteConnection source, DateTimeOffset now)
     {
+        // Migrate large legacy histories in short transactions. An interrupted
+        // migration must never leave a slot missing from both tables.
         using var cmd = source.CreateCommand();
-        cmd.Parameters.AddWithValue("$p0", now.AddDays(-90).ToUnixTimeMilliseconds());
-        cmd.Parameters.AddWithValue("$p1", now.AddDays(-400).ToUnixTimeMilliseconds());
-        cmd.CommandText = """
-            INSERT OR IGNORE INTO archive SELECT id,slot,at FROM runs WHERE status>=0 AND
-            (at<$p0 OR rowid IN (SELECT rowid FROM runs ORDER BY at DESC LIMIT -1 OFFSET 100000));
-            DELETE FROM runs WHERE (id,slot) IN (SELECT id,slot FROM archive);
-            DELETE FROM archive WHERE at<$p1;
-            PRAGMA wal_checkpoint(PASSIVE);
-            """;
+        cmd.CommandText = "CREATE TEMP TABLE expired(seq INTEGER PRIMARY KEY)";
+        cmd.ExecuteNonQuery();
+        cmd.Parameters.AddWithValue("$cutoff", now.AddDays(-HistoryDays).ToUnixTimeMilliseconds());
+        cmd.Parameters.AddWithValue("$keep", HistoryLimit);
+        while (true)
+        {
+            using var tx = source.BeginTransaction();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT INTO expired SELECT rowid FROM runs WHERE status>=0 AND
+                (at<$cutoff OR rowid NOT IN (SELECT rowid FROM runs WHERE status>=0
+                   ORDER BY at DESC,rowid DESC LIMIT $keep))
+                ORDER BY at,rowid LIMIT 512
+                """;
+            int count = cmd.ExecuteNonQuery();
+            if (count != 0)
+            {
+                cmd.CommandText = """
+                    INSERT OR IGNORE INTO archive SELECT id,slot,at FROM runs WHERE rowid IN (SELECT seq FROM expired);
+                    DELETE FROM runs WHERE rowid IN (SELECT seq FROM expired);
+                    DELETE FROM expired;
+                    """;
+                cmd.ExecuteNonQuery();
+            }
+            tx.Commit();
+            cmd.Transaction = null;
+            if (count < 512) break;
+        }
+        cmd.Parameters.Clear();
+        cmd.Parameters.AddWithValue("$archive", now.AddDays(-400).ToUnixTimeMilliseconds());
+        cmd.CommandText = "DELETE FROM archive WHERE rowid IN (SELECT rowid FROM archive WHERE at<$archive LIMIT 1024)";
+        while (cmd.ExecuteNonQuery() == 1024) { }
+        cmd.CommandText = "PRAGMA wal_checkpoint(PASSIVE)";
         cmd.ExecuteNonQuery();
     }
-    void Backup(SqliteConnection source, DateTimeOffset now)
+    void Backup(SqliteConnection source, DateTimeOffset now, bool maintenance)
     {
-        string file = Path.Combine(root, "snapshot-" + now.ToString("yyyyMMdd-HHmmss-fff") + ".bak");
+        string file = Path.Combine(root, "snapshot-" + now.ToString("yyyyMMdd-HHmmss-fff",
+            System.Globalization.CultureInfo.InvariantCulture) + ".bak");
+        string stage = file + ".tmp";
         try
         {
-        using (var copy = Open(file + ".tmp"))
-        {
-            source.BackupDatabase(copy);
-            using var verify = copy.CreateCommand();
-            verify.CommandText = "PRAGMA integrity_check";
-            if ((string?)verify.ExecuteScalar() != "ok") throw new InvalidDataException("Backup check failed");
+            using (var copy = Open(stage))
+            {
+                source.BackupDatabase(copy);
+                // A manual backup can be requested before the first daily maintenance.
+                if (!maintenance) Maintain(copy, now);
+                using var checkpoint = copy.CreateCommand();
+                checkpoint.CommandText = "PRAGMA journal_mode=DELETE";
+                checkpoint.ExecuteNonQuery();
+                ValidateSnapshot(copy);
+            }
+            File.Move(stage, file, true);
         }
-        File.Move(file + ".tmp", file, true);
-        }
-        finally { DeleteTemporary(file+".tmp"); }
-        foreach (var old in Directory.GetFiles(root, "snapshot-*.bak").OrderDescending().Skip(7)) File.Delete(old);
+        finally { DeleteTemporary(stage); }
+
+        // Keep the verified replacement even when the system clock moved backwards.
+        foreach (var old in Directory.EnumerateFiles(root, "snapshot-*.bak").Where(IsSnapshot))
+            if (!string.Equals(old, file, StringComparison.OrdinalIgnoreCase)) File.Delete(old);
+        PruneRestoreCopies();
     }
     public void Dispose() => db?.Dispose();
 }

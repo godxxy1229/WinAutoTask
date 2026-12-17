@@ -130,6 +130,7 @@ public partial class MainWindow : Window
         PageTitle.Text = ((RadioButton)sender).ToolTip.ToString();
         HeaderButtons(); Scroll.ScrollToTop();
         if (index != 2) page = 0;
+        if (index != 1) Note("");
         if (model != null) await Refresh();
     }
     void GoRules(object sender, RoutedEventArgs e) => SelectPage(1);
@@ -151,6 +152,9 @@ public partial class MainWindow : Window
     void Controls()
     {
         Pause.IsEnabled = NewRule.IsEnabled = Actions.IsEnabled = Prefs.IsEnabled = DataActions.IsEnabled = EmptyActions.IsEnabled = CanEdit;
+        // Row switches share the toolbar guard: connected, editor rights and no change in flight.
+        List.Tag = CanEdit;
+        BulkButtons();
         // Starting the tray, checking permissions again and opening the list do not need editor rights.
         NextAction.IsEnabled = NextSecondary.IsEnabled = CanAct;
         Verify.IsEnabled = CanEdit && !demo && model?.DisplayId.Length > 0;
@@ -248,7 +252,8 @@ public partial class MainWindow : Window
             NoLog.Visibility = VisibleIf(s.History.Length == 0);
             Bind(Recent, vm.Recent);
             if (force || changed || Log.ItemsSource is not Entry[] old || !old.SequenceEqual(s.History)) Log.ItemsSource = s.History;
-            NextPage.IsEnabled = s.History.Length >= 50; PageNumber.Text = T("{0} 페이지", page + 1);
+            // The service keeps at most 500 entries, 50 per page, so page 10 is the last one.
+            NextPage.IsEnabled = s.History.Length >= 50 && page < 9; PageNumber.Text = T("{0} 페이지", page + 1);
             if (index == 1 || force || changed) ShowList(force);
             ConfigInfo.Text = (demo ? T("모의 모드  ·  실제 서비스는 변경하지 않음") : T("Windows 서비스 자동 시작  ·  트레이 {0}", s.AgentOnline ? T("연결됨") : T("연결 없음"))) +
                 (Version.Length > 0 ? "  ·  v" + Version : "");
@@ -314,8 +319,10 @@ public partial class MainWindow : Window
             "NeedsOperator" => T("운영자 확인이 필요합니다. 기록과 위 안내를 확인한 뒤 조치하세요."),
             _ => T("복구가 필요한 문제가 없습니다.")
         };
-        BackupInfo.Text = (d.LastBackup is { } b ? T("마지막 백업 {0}", Ui.Local(b, "yyyy-MM-dd HH:mm")) : T("아직 백업이 없습니다.")) + "  ·  " +
-            T("보관 중 {0}개", d.Backups.Length) + (d.CanRestore ? "" : "  ·  " + T("지금은 복원할 수 없습니다."));
+        // Read-only users receive no backup list, so the count is shown to operators only.
+        BackupInfo.Text = (d.LastBackup is { } b ? T("마지막 백업 {0}", Ui.Local(b, "yyyy-MM-dd HH:mm")) : T("아직 백업이 없습니다. 서비스가 시작되고 약 5분 뒤에 자동으로 만듭니다.")) +
+            (s.CanEdit ? "  ·  " + T("보관 중 {0}개", d.Backups.Length) : "") +
+            (!s.CanEdit || d.CanRestore || d.Backups.Length == 0 ? "" : "  ·  " + (s.Data.Paused ? T("진행 중인 작업이 끝나면 복원할 수 있습니다.") : T("복원하려면 먼저 자동화를 일시 중지하세요.")));
         if (BackupList.ItemsSource is not string[] old || !old.SequenceEqual(d.Backups))
         {
             var keep = BackupList.SelectedItem as string;
@@ -326,14 +333,51 @@ public partial class MainWindow : Window
     void ShowList(bool force)
     {
         if (vm == null) return;
-        var rows = vm.Filter(Search.Text, RuleFilter.SelectedIndex, Timeline.IsChecked == true);
+        bool timeline = Timeline.IsChecked == true;
+        var rows = vm.Filter(Search.Text, RuleFilter.SelectedIndex, timeline);
         string key = string.Join('|', rows.Select(x => $"{x.Rule.Id}/{x.Rule.Revision}/{x.Status}/{x.Date}"));
-        TimeCard.Visibility = VisibleIf(Timeline.IsChecked == true);
-        if (Timeline.IsChecked == true) DrawTimeline(rows);
+        TimeCard.Visibility = VisibleIf(timeline);
+        // The timeline lists occurrences. It has no switches, no bulk changes and no selection actions.
+        SwitchColumn.Visibility = VisibleIf(!timeline); StatusColumn.Visibility = VisibleIf(timeline);
+        BulkGroup.Visibility = VisibleIf(!timeline);
+        if (timeline) DrawTimeline(rows);
         if (!force && key == rowKey) return;
+        // New rows replace the old ones after every save. Keep the user's selection by schedule ID.
+        var keep = List.SelectedItems.OfType<RuleRow>().Select(r => r.Rule.Id).ToHashSet();
         rowKey = key; List.ItemsSource = rows;
-        ListHelp.Text = T("{0}건", rows.Length) + "  ·  " + (Timeline.IsChecked == true ? T("지금부터 24시간 동안의 시각 예약입니다.") : T("이름 또는 동작으로 검색하세요. Ctrl 키로 여러 행을 선택할 수 있습니다."));
+        foreach (var row in rows.Where(r => keep.Contains(r.Rule.Id))) List.SelectedItems.Add(row);
+        BulkButtons();
+        if (timeline) ListHelp.Text = T("{0}건", rows.Length) + "  ·  " + T("지금부터 24시간 동안의 시각 예약입니다. 이 보기에서는 켜기와 끄기를 바꿀 수 없습니다.");
+        else
+        {
+            int on = rows.Count(r => r.Rule.Enabled);
+            ListHelp.Text = (Filtered ? T("검색 결과 {0}건 · 켜짐 {1}건 · 꺼짐 {2}건", rows.Length, on, rows.Length - on) : T("전체 {0}건 · 켜짐 {1}건 · 꺼짐 {2}건", rows.Length, on, rows.Length - on)) +
+                "\n" + T("스위치로 바로 켜고 끕니다. 확인이 필요한 예약은 편집 화면에서 켭니다. Ctrl 또는 Shift 키로 여러 행을 선택할 수 있습니다.");
+        }
     }
+    bool Filtered => Search.Text.Trim().Length > 0 || RuleFilter.SelectedIndex > 0;
+    /// <summary>Schedules in the current list, after search and status filter. Bulk changes never touch hidden rows.</summary>
+    Schedule[] Displayed => Timeline.IsChecked == true || List.ItemsSource is not RuleRow[] rows ? [] : rows.Select(r => r.Rule).DistinctBy(r => r.Id).ToArray();
+    /// <summary>Selected schedules with their current saved state.</summary>
+    Schedule[] Selected => List.SelectedItems.OfType<RuleRow>().Select(r => r.Rule).DistinctBy(r => r.Id).ToArray();
+    void BulkButtons()
+    {
+        var shown = Displayed;
+        int on = shown.Count(r => r.Enabled);
+        BulkOn.Content = Filtered ? T("검색 결과 켜기") : T("전체 켜기");
+        BulkOff.Content = Filtered ? T("검색 결과 끄기") : T("전체 끄기");
+        BulkOn.IsEnabled = CanEdit && on < shown.Length;
+        BulkOff.IsEnabled = CanEdit && on > 0;
+        AutomationProperties.SetHelpText(BulkOn, T("표시된 예약 중 꺼진 {0}건이 대상입니다.", shown.Length - on));
+        AutomationProperties.SetHelpText(BulkOff, T("표시된 예약 중 켜진 {0}건이 대상입니다.", on));
+        var picked = Selected;
+        SelectionGroup.Visibility = VisibleIf(picked.Length > 0 && Timeline.IsChecked != true);
+        SelectionLabel.Text = T("선택 {0}건", picked.Length);
+        EditButton.IsEnabled = CopyButton.IsEnabled = picked.Length == 1;
+        SelectedOn.IsEnabled = picked.Any(r => !r.Enabled);
+        SelectedOff.IsEnabled = picked.Any(r => r.Enabled);
+    }
+    void ListSelectionChanged(object sender, SelectionChangedEventArgs e) { if (ready) BulkButtons(); }
     void TrackSizeChanged(object sender, SizeChangedEventArgs e)
     {
         if (ready && Timeline.IsChecked == true && List.ItemsSource is RuleRow[] rows) DrawTimeline(rows);

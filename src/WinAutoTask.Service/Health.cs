@@ -259,10 +259,17 @@ internal static class Audit
     public static void Start(string root)
     {
         path = Path.Combine(root, "service.log");
+        try
+        {
+            for (int i = 2; i <= 4; ++i) File.Delete(path + "." + i);
+            if (File.Exists(path + ".1") && new FileInfo(path + ".1").Length > Limit) File.Delete(path + ".1");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         Log("start");
     }
     // Attaches without writing a start entry. Used by helper processes such as the health task.
     public static void Open(string root) => path ??= Path.Combine(root, "service.log");
+    internal const int Limit = 512 * 1024;
     // Only fixed event names and numeric counters may reach this sink.
     public static void Log(string text)
     {
@@ -271,13 +278,14 @@ internal static class Audit
         {
             try
             {
-                if (File.Exists(path) && new FileInfo(path).Length >= 5 * 1024 * 1024)
-                    for (int i = 4; i > 0; i--)
-                    {
-                        string source = i == 1 ? path : path + "." + (i - 1);
-                        if (File.Exists(source)) File.Move(source, path + "." + i, true);
-                    }
-                File.AppendAllText(path, $"{DateTimeOffset.UtcNow:O} {text}\n");
+                string line = $"{DateTimeOffset.UtcNow:O} {text}\n";
+                var current = new FileInfo(path);
+                if (current.Exists && current.Length + System.Text.Encoding.UTF8.GetByteCount(line) > Limit)
+                {
+                    if (current.Length > Limit) current.Delete(); // Oversize file from a previous version.
+                    else File.Move(path, path + ".1", true);
+                }
+                File.AppendAllText(path, line);
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }

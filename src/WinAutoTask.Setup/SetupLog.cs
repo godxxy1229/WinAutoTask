@@ -20,7 +20,15 @@ public sealed class SetupLog(SetupLayout layout)
         try
         {
             if (File.Exists(layout.LogFile) && File.GetAttributes(layout.LogFile).HasFlag(FileAttributes.ReparsePoint)) return;
-            File.AppendAllLines(layout.LogFile, lines);
+            const int limit = 256 * 1024;
+            string line = string.Join(Environment.NewLine, lines) + Environment.NewLine;
+            var current = new FileInfo(layout.LogFile);
+            if (current.Exists && current.Length + System.Text.Encoding.UTF8.GetByteCount(line) > limit)
+            {
+                if (current.Length > limit) current.Delete();
+                else File.Move(layout.LogFile, layout.LogFile + ".1", true);
+            }
+            File.AppendAllText(layout.LogFile, line);
             lines.Clear();
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }

@@ -21,6 +21,6 @@ This guide covers **0.2.0-beta.3**. Check the version under [Releases](https://g
 2. Select **Create schedule** on the [Home screen](docs/images/start-en.png). Choose an action and time, [preview the next three runs](docs/images/editor-en.png) and save.
 3. Automation starts **paused**. Turn on only the schedules you want, then select **Resume automation**.
 
-Already have a TXT or JSON file? Choose **Import existing settings**. Imported schedules start turned off for review.
+Use [Schedules](docs/images/schedules-en.png) to switch schedules on or off and export your configuration as JSON. The [import preview](docs/images/import-en.png) shows what will turn on and what needs individual review.
 
 > This is an unsigned beta. Test it on a spare PC. Never use it for medical equipment, patient monitoring, life support or other safety-critical systems.

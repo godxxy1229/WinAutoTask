@@ -20,6 +20,13 @@
   </StackPanel>
   <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
    <StackPanel Margin="0,0,6,0">
+    <!-- Shown when a switch or bulk action sent a schedule here because it needs review before it is turned on. -->
+    <Border x:Name="EnableNotice" Background="{DynamicResource Hint}" CornerRadius="8" Padding="16,12" Margin="0,0,0,12" Visibility="Collapsed">
+     <StackPanel>
+      <TextBlock Text="{l:T '켜기 전에 확인이 필요한 예약입니다'}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+      <TextBlock Text="{l:T '동작, 대상, 실행 시각을 검토하고 아래 확인란을 선택한 뒤 저장하면 켜집니다. 저장하지 않으면 꺼진 상태로 남습니다.'}" Style="{StaticResource Sub}" Margin="0,4,0,0"/>
+     </StackPanel>
+    </Border>
     <Border Style="{StaticResource Panel}">
      <StackPanel>
       <TextBlock Text="{l:T '예약 이름'}" FontWeight="SemiBold" Margin="0,0,0,6"/>

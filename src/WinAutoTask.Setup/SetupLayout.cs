@@ -16,7 +16,7 @@ public sealed record SetupLayout(string AppDirectory, string DataRoot)
     public const string ScheduleFolderName = "Schedules";
     public const string ManagedAuthor = "WinAutoTask.Managed.v1";
     public const string PauseReason = "install";
-    public const int KeptBackups = 3;
+    public const int KeptBackups = 1;
 
     /// <summary>SCM recovery: reset after one day, restart after 5, 30 and 120 seconds.</summary>
     public static readonly TimeSpan RecoveryReset = TimeSpan.FromDays(1);
