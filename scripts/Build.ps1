@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$Output='artifacts\beta4',
+    [string]$Output='artifacts\beta5',
     [string]$Compiler=(Join-Path $env:LOCALAPPDATA 'WinAutoTaskBuild\Inno6\ISCC.exe')
 )
 $ErrorActionPreference='Stop'
@@ -65,7 +65,7 @@ try {
         Get-ChildItem -LiteralPath $app -Recurse -File | Sort-Object FullName | ForEach-Object {
             (Get-FileHash -LiteralPath $_.FullName).Hash+'  '+$_.FullName.Substring($app.Length+1)
         } | Set-Content -Encoding ascii -LiteralPath (Join-Path (Split-Path $app) 'SHA256SUMS')
-        & $Compiler '/Qp' "/DAppSource=$app" "/DOutputRoot=$release" "/DVariant=$variant" "/DRuntimeUrl=$runtimeUrl" "/DRuntimeHash=$runtimeHash" "/DAppVersion=$version" "$root\installer\WinAutoTask.iss"
+        & $Compiler '/Qp' "/DAppSource=$app" "/DSharedSource=$target\Lite\app" "/DOutputRoot=$release" "/DVariant=$variant" "/DRuntimeUrl=$runtimeUrl" "/DRuntimeHash=$runtimeHash" "/DAppVersion=$version" "$root\installer\WinAutoTask.iss"
         if($LASTEXITCODE){throw "$variant installer build failed"}
     }
     $light=Get-Item -LiteralPath (Join-Path $release 'WinAutoTask-Setup-x64.exe')

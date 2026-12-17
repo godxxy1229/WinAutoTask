@@ -11,12 +11,12 @@ Schedule display power, programs and reminders on Windows. The service keeps tra
 
 ## Choose an installer
 
-This guide covers **0.2.0-beta.4**. Check which version is available under [Releases](https://github.com/godxxy1229/WinAutoTask/releases) and download one installer.
+This guide covers **0.2.0-beta.5**. Check which version is available under [Releases](https://github.com/godxxy1229/WinAutoTask/releases) and download one installer.
 
 | Windows x64 | Installer |
 | --- | --- |
 | **Standard** · Asks before downloading the .NET 10 Desktop Runtime if needed | `WinAutoTask-Setup-x64.exe` |
-| **Offline** · Includes the runtime for PCs without internet access | `WinAutoTask-Offline-x64.exe` |
+| **Offline** · [Automatic storage](docs/guide.md#installation-storage) reuses an existing runtime or bundles one with LZX compression | `WinAutoTask-Offline-x64.exe` |
 
 ## Create your first schedule
 

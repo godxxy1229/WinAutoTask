@@ -19,6 +19,7 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log)
                 Prepare();
                 break;
             case "install": Install(command); break;
+            case "compact" when command.Storage is { } mode: PayloadCompression.Run(layout, log, mode); break;
             case "rollback": Rollback(); break;
             case "uninstall": Uninstall(); break;
             default: throw new ArgumentException("Unknown command", nameof(command));

@@ -11,12 +11,12 @@ Windows PC에서 모니터 전원, 프로그램 실행, 알림 등을 예약합�
 
 ## 설치 파일 선택
 
-이 안내는 **0.2.0-beta.4** 기준입니다. [릴리스](https://github.com/godxxy1229/WinAutoTask/releases)에서 공개된 버전을 확인하고 설치 파일 하나를 선택하세요.
+이 안내는 **0.2.0-beta.5** 기준입니다. [릴리스](https://github.com/godxxy1229/WinAutoTask/releases)에서 공개된 버전을 확인하고 설치 파일 하나를 선택하세요.
 
 | Windows x64 | 설치 파일 |
 | --- | --- |
 | **일반 설치** · .NET 10 Desktop Runtime이 없으면 동의 후 다운로드 | `WinAutoTask-Setup-x64.exe` |
-| **오프라인 설치** · 인터넷 없이 설치할 수 있도록 런타임 포함 | `WinAutoTask-Offline-x64.exe` |
+| **오프라인 설치** · [자동 선택](docs/guide.ko.md#설치-저장-공간)으로 기존 런타임을 사용하거나 런타임 포함 후 LZX 압축 | `WinAutoTask-Offline-x64.exe` |
 
 ## 첫 예약 만들기
 

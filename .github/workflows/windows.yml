@@ -49,12 +49,12 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/Test-Package.ps1
-          ./scripts/Test-Transport.ps1 -AppDirectory artifacts/beta4/Offline/app -TraceGc
-          ./scripts/Test-Transport.ps1 -AppDirectory artifacts/beta4/Offline/app -TraceGc -TestGen0MiB 10
+          ./scripts/Test-Transport.ps1 -AppDirectory artifacts/beta5/Offline/app -TraceGc
+          ./scripts/Test-Transport.ps1 -AppDirectory artifacts/beta5/Offline/app -TraceGc -TestGen0MiB 10
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Windows-x64
-          path: artifacts/beta4/release/*
+          path: artifacts/beta5/release/*
           if-no-files-found: error
           retention-days: 10
   install:
@@ -74,6 +74,9 @@ jobs:
           - { first: Offline, source: beta.2 }
           - { first: Setup, source: beta.3 }
           - { first: Offline, source: beta.3 }
+          - { first: Setup, source: beta.4 }
+          - { first: Offline, source: beta.4 }
+          - { first: Offline, source: storage }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -103,21 +106,28 @@ jobs:
           ref: c48f2e83c13654d8c0268dfd7e50fe5a175af9d9
           path: previous
           persist-credentials: false
-      - name: Verify published beta 3 for a same-edition upgrade
-        if: matrix.source == 'beta.3'
+      - name: Verify the published installer for a same-edition upgrade
+        if: matrix.source == 'beta.3' || matrix.source == 'beta.4'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           FIRST: ${{ matrix.first }}
+          SOURCE: ${{ matrix.source }}
         run: |
           $hashes = @{
             Setup = 'af693f92778c2384b6a6d80db37a6dab3b9583a09c8d5d47c1c57db921e5aa3e'
             Offline = '0604af9409aa42a8b58a2ac3a50a3b4e065303ed65dc26e9129f820918884a2b'
           }
+          if ($env:SOURCE -eq 'beta.4') {
+            $hashes = @{
+              Setup = '86569abd72ee8274cdf5e21fed682c8350c95b4e322b8d91c65b1a75d2a73b2f'
+              Offline = '7ef9cfd739acd542645e7601434ecee033b7d79a7a53f4e43854226133a3ba6e'
+            }
+          }
           $file = "WinAutoTask-$env:FIRST-x64.exe"
-          gh release download v0.2.0-beta.3 --pattern $file --dir previous
+          gh release download "v0.2.0-$env:SOURCE" --pattern $file --dir previous
           if ($LASTEXITCODE) { exit 1 }
-          if ((Get-FileHash "previous/$file").Hash -ne $hashes[$env:FIRST]) { throw 'Beta 3 SHA-256 mismatch' }
+          if ((Get-FileHash "previous/$file").Hash -ne $hashes[$env:FIRST]) { throw 'Previous version SHA-256 mismatch' }
       - name: Rebuild the previous revision
         if: matrix.source == 'beta.2'
         shell: pwsh
@@ -131,16 +141,27 @@ jobs:
           FIRST: ${{ matrix.first }}
         run: |
           $options = @{ Release = 'candidate'; First = $env:FIRST }
-          if ($env:SOURCE -ne 'clean') {
+          if ($env:SOURCE -eq 'storage') {
+              $options.CompareStorage = $true
+          } elseif ($env:SOURCE -ne 'clean') {
               $options.PreviousVersion = "0.2.0-$env:SOURCE"
               $options.Previous = switch ($env:SOURCE) {
                   'beta.1' { 'previous/WinAutoTask-Offline-x64.exe' }
                   'beta.2' { 'previous/artifacts/beta2/release/WinAutoTask-Setup-x64.exe' }
                   'beta.3' { "previous/WinAutoTask-$env:FIRST-x64.exe" }
+                  'beta.4' { "previous/WinAutoTask-$env:FIRST-x64.exe" }
                   default  { throw 'Unknown upgrade source' }
               }
           }
           ./scripts/Check-Installer.ps1 @options
+      - name: Save installed storage measurements
+        if: matrix.source == 'storage'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Storage-measurements
+          path: storage-results.json
+          if-no-files-found: error
+          retention-days: 30
   provenance:
     needs: install
     runs-on: windows-2025

@@ -1,7 +1,7 @@
 ﻿; WinAutoTask machine-wide installer (Inno Setup 6.4 or later).
 ; Compile with:
 ;   ISCC /DAppSource=<absolute app folder> /DOutputRoot=<absolute output folder> /DVariant=Lite|Offline
-;        /DRuntimeUrl=<official .NET 10 Desktop Runtime x64 URL> /DRuntimeHash=<sha256> /DAppVersion=0.2.0-beta.4 WinAutoTask.iss
+;        /DRuntimeUrl=<official .NET 10 Desktop Runtime x64 URL> /DRuntimeHash=<sha256> /DAppVersion=0.2.0-beta.5 WinAutoTask.iss
 ; RuntimeUrl and RuntimeHash are required only for the Lite variant.
 
 #if Ver < EncodeVer(6, 4, 0)
@@ -17,7 +17,7 @@
   #define Variant "Lite"
 #endif
 #ifndef AppVersion
-  #define AppVersion "0.2.0-beta.4"
+  #define AppVersion "0.2.0-beta.5"
 #endif
 #if Variant == "Lite"
   #ifndef RuntimeUrl
@@ -94,6 +94,28 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"
 
 [CustomMessages]
+#if Variant == "Offline"
+english.StorageTitle=Installation storage
+korean.StorageTitle=저장 공간
+english.StorageIntro=Automatic uses the installed .NET 10 Desktop Runtime when available.
+korean.StorageIntro=자동을 선택하면 설치된 .NET 10 데스크톱 런타임을 우선 사용합니다.
+english.StorageHint=Other choices include a private runtime. Compression applies only to program files on supported NTFS drives. Allow space for an uncompressed copy during upgrades.
+korean.StorageHint=직접 선택 시 런타임을 포함합니다. 지원되는 NTFS 드라이브에서 프로그램 파일만 압축합니다. 업데이트 중에는 압축 전 크기만큼의 여유 공간이 추가로 필요합니다.
+english.StorageAutoShared=Automatic (recommended)  ·  Use existing runtime
+korean.StorageAutoShared=자동 (권장)  ·  설치된 런타임 사용
+english.StorageAutoLzx=Automatic (recommended)  ·  Include runtime with LZX
+korean.StorageAutoLzx=자동 (권장)  ·  런타임 포함 및 LZX 압축
+english.StorageLzx=LZX  ·  Smallest installed size
+korean.StorageLzx=LZX  ·  저장 공간 우선
+english.StorageXpress=XPRESS4K  ·  Faster decompression
+korean.StorageXpress=XPRESS4K  ·  압축 해제 속도 우선
+english.StorageNone=Include runtime without compression
+korean.StorageNone=런타임 포함, 압축 안 함
+english.StorageInvalid=Choose /Storage=auto, lzx, xpress4k or none.
+korean.StorageInvalid=/Storage 값으로 auto, lzx, xpress4k, none 중 하나를 지정하세요.
+english.StorageProgress=Compressing and verifying program files…
+korean.StorageProgress=프로그램 파일 압축 및 검증 중…
+#endif
 english.OperatorLabel=Operator account
 korean.OperatorLabel=운영자 계정
 english.OpenApp=Open WinAutoTask
@@ -154,7 +176,13 @@ english.ShortcutComment=Open WinAutoTask
 korean.ShortcutComment=WinAutoTask 열기
 
 [Files]
+#if Variant == "Offline"
+; Separate destination tokens keep ExtractTemporaryFiles('{app}\*') unambiguous.
+Source: "{#AppSource}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: InstallBundle
+Source: "{#SharedSource}\*"; DestDir: "{code:SharedDir}"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: InstallShared
+#else
 Source: "{#AppSource}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+#endif
 
 [Icons]
 Name: "{commonprograms}\WinAutoTask"; Filename: "{app}\WinAutoTask.Desktop.exe"; Parameters: "--live"; WorkingDir: "{app}"; Comment: "{cm:ShortcutComment}"
@@ -176,6 +204,11 @@ var
   FailureExitCode: Integer;
   FailureMessage: String;
   OperatorPage: TInputQueryWizardPage;
+#if Variant == "Offline"
+  StoragePage: TInputOptionWizardPage;
+  Storage: String;
+  Extracting: Boolean;
+#endif
 #if Variant == "Lite"
   RuntimeDownloadPage: TDownloadWizardPage;
   RuntimeProgress: TOutputMarqueeProgressWizardPage;
@@ -232,6 +265,43 @@ begin
   if Result then Result := Kind = 1; { SidTypeUser }
 end;
 
+function DesktopRuntimePresent: Boolean; forward;
+
+#if Variant == "Offline"
+function SharedDir(Param: String): String;
+begin
+  Result := ExpandConstant('{app}');
+end;
+
+function InstallShared: Boolean;
+begin
+  Result := not Extracting and (Storage = 'shared');
+end;
+
+function InstallBundle: Boolean;
+begin
+  Result := not InstallShared;
+end;
+
+function StorageMode: String;
+begin
+  Result := Lowercase(ExpandConstant('{param:Storage|auto}'));
+  if StoragePage <> nil then
+    case StoragePage.SelectedValueIndex of
+      0: Result := 'auto';
+      1: Result := 'lzx';
+      2: Result := 'xpress4k';
+      3: Result := 'none';
+    end;
+  if Result = 'auto' then
+  begin
+    if DesktopRuntimePresent then Result := 'shared' else Result := 'lzx';
+  end
+  else if (Result <> 'lzx') and (Result <> 'xpress4k') and (Result <> 'none') then
+    Result := '';
+end;
+#endif
+
 procedure InitializeWizard;
 var
   UserName, Domain: String;
@@ -244,6 +314,20 @@ begin
     RuntimeDownloadPage.ShowBaseNameInsteadOfUrl := True;
     RuntimeProgress := CreateOutputMarqueeProgressPage(CustomMessage('RuntimeTitle'), CustomMessage('RuntimeNext'));
   end;
+#endif
+#if Variant == "Offline"
+  if not WizardSilent and (ExpandConstant('{param:Storage|}') = '') then
+  begin
+    StoragePage := CreateInputOptionPage(wpLicense, CustomMessage('StorageTitle'),
+      CustomMessage('StorageIntro'), CustomMessage('StorageHint'), True, False);
+    if DesktopRuntimePresent then StoragePage.Add(CustomMessage('StorageAutoShared'))
+    else StoragePage.Add(CustomMessage('StorageAutoLzx'));
+    StoragePage.Add(CustomMessage('StorageLzx'));
+    StoragePage.Add(CustomMessage('StorageXpress'));
+    StoragePage.Add(CustomMessage('StorageNone'));
+    StoragePage.SelectedValueIndex := 0;
+  end;
+  Storage := StorageMode;
 #endif
   if WizardSilent or (Trim(ExpandConstant('{param:Operator|}')) <> '') then
     Exit;
@@ -336,17 +420,18 @@ begin
     Args := ' --operator ' + AddQuotes(Value);
 end;
 
-#if Variant == "Lite"
-function HasFramework(const Root, Name: String): Boolean;
+function HasFramework(const Root, Name, LibraryName: String): Boolean;
 var
   FindRec: TFindRec;
 begin
   Result := False;
-  if FindFirst(AddBackslash(Root) + 'shared\' + Name + '\10.*', FindRec) then
+  if FindFirst(AddBackslash(Root) + Name + '\10.0.*', FindRec) then
   begin
     try
       repeat
-        if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+        if ((FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) and
+          (StrToIntDef(Copy(FindRec.Name, 6, 32), -1) >= 0) and
+          FileExists(AddBackslash(Root) + Name + '\' + FindRec.Name + '\' + LibraryName) then
         begin
           Result := True;
           Break;
@@ -360,7 +445,9 @@ end;
 
 function RuntimeRootPresent(const Root: String): Boolean;
 begin
-  Result := (Root <> '') and HasFramework(Root, 'Microsoft.NETCore.App') and HasFramework(Root, 'Microsoft.WindowsDesktop.App');
+  Result := (Root <> '') and HasFramework(Root, 'host\fxr', 'hostfxr.dll')
+    and HasFramework(Root, 'shared\Microsoft.NETCore.App', 'coreclr.dll')
+    and HasFramework(Root, 'shared\Microsoft.WindowsDesktop.App', 'PresentationFramework.dll');
 end;
 
 function DesktopRuntimePresent: Boolean;
@@ -372,6 +459,7 @@ begin
     Result := RuntimeRootPresent(Location);
 end;
 
+#if Variant == "Lite"
 { Authenticode check with the built-in Windows PowerShell signature cmdlet. The file path is the
   fixed temporary download location and the signer must be Microsoft Corporation. }
 function HasMicrosoftSignature(const FileName: String): Boolean;
@@ -487,12 +575,28 @@ begin
   if Result <> '' then
     Exit;
 #endif
+#if Variant == "Offline"
+  Storage := StorageMode;
+  if Storage = '' then
+  begin
+    Result := CustomMessage('StorageInvalid');
+    Exit;
+  end;
+  Log('WinAutoTask storage: ' + Storage);
+  Extracting := True;
+  try
+#endif
   try
     ExtractTemporaryFiles('{app}\*');
   except
     Result := FmtMessage(CustomMessage('HelperFailed'), ['extract', GetExceptionMessage]);
     Exit;
   end;
+#if Variant == "Offline"
+  finally
+    Extracting := False;
+  end;
+#endif
   TempHelper := FindTempHelper;
   if not RunHelper(TempHelper, 'prepare' + Args, Code) then
   begin
@@ -510,7 +614,15 @@ begin
   if CurStep <> ssPostInstall then
     Exit;
   OperatorArgument(Args);
-  if RunHelper(ExpandConstant('{app}\') + HelperName, 'install' + Args, Code) then
+  Code := 0;
+#if Variant == "Offline"
+  if (Storage = 'lzx') or (Storage = 'xpress4k') then
+  begin
+    WizardForm.StatusLabel.Caption := CustomMessage('StorageProgress');
+    RunHelper(TempHelper, 'compact ' + Storage, Code);
+  end;
+#endif
+  if (Code = 0) and RunHelper(ExpandConstant('{app}\') + HelperName, 'install' + Args, Code) then
   begin
     Installed := True;
     { Ordinary [Run] entries execute before ssPostInstall. Start the session
@@ -545,6 +657,10 @@ begin
     if Account = '' then
       Account := GetUserNameString;
     WizardForm.ReadyMemo.Lines.Add(CustomMessage('OperatorLabel') + '  ' + Account);
+#if Variant == "Offline"
+    Storage := StorageMode;
+    WizardForm.ReadyMemo.Lines.Add(CustomMessage('StorageTitle') + '  ' + Uppercase(Storage));
+#endif
   end;
   if CurPageID <> wpFinished then
     Exit;

@@ -2,7 +2,8 @@
 #Requires -RunAsAdministrator
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Release,[ValidateSet('Setup','Offline')][string]$First='Offline',
-    [string]$Previous,[ValidateSet('0.2.0-beta.1','0.2.0-beta.2','0.2.0-beta.3')][string]$PreviousVersion)
+    [string]$Previous,[ValidateSet('0.2.0-beta.1','0.2.0-beta.2','0.2.0-beta.3','0.2.0-beta.4')][string]$PreviousVersion,
+    [switch]$CompareStorage)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 if($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable GitHub-hosted Windows runner required.'}
@@ -57,15 +58,17 @@ function New-Fixture {
         Rules=@(@{Id=$fixtureId;Name='Upgrade fixture';Action='Notice';Enabled=$false;Value='Synthetic'})}
     Confirm-Fixture
 }
-function Invoke-InstallerCheck([string]$Flavor) {
+function Invoke-InstallerCheck([string]$Flavor,[string]$Storage='lzx',[string]$Expected=$Storage) {
     $legacy=$Flavor -eq 'previous'
     $file=if($legacy){(Resolve-Path -LiteralPath $Previous).Path}
         else{(Resolve-Path -LiteralPath (Join-Path $Release "WinAutoTask-$Flavor-x64.exe")).Path}
-    $version=if($legacy){$PreviousVersion}else{'0.2.0-beta.4'}
+    $version=if($legacy){$PreviousVersion}else{'0.2.0-beta.5'}
     if((Get-Item $file).VersionInfo.ProductVersion.Trim() -ne $version){throw "Wrong installer version, expected $version"}
     $log=Join-Path $env:RUNNER_TEMP "installer-$Flavor.log"
     Write-Host "Starting $Flavor installation"
-    $p=Start-Process -FilePath $file -ArgumentList ('/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /LOG="'+$log+'"') -WindowStyle Hidden -PassThru
+    $options='/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /LOG="'+$log+'"'
+    if(!$legacy -and $Flavor -eq 'Offline' -and $Storage -ne 'auto'){$options+=" /Storage=$Storage"}
+    $p=Start-Process -FilePath $file -ArgumentList $options -WindowStyle Hidden -PassThru
     if(!$p.WaitForExit(150000) -or $p.ExitCode -ne 0) {
         if(Test-Path $log){Get-Content -LiteralPath $log -Tail 45}
         $setupLog=Join-Path $env:ProgramData 'WinAutoTask\setup.log'
@@ -79,6 +82,8 @@ function Invoke-InstallerCheck([string]$Flavor) {
     Get-ScheduledTask -TaskPath '\WinAutoTask\' -TaskName Health | Select-Object TaskName,State
     if((Get-Item (Join-Path $folder 'WinAutoTask.Service.dll')).VersionInfo.ProductVersion.Split('+')[0].Trim() -ne $version){throw "Wrong installed version, expected $version"}
     if($legacy){Write-Host "PASS installed prior version $version";return}
+    if($Flavor -eq 'Setup'){$Expected='shared'}
+    Test-InstalledStorage $folder $Expected
     $status=& (Join-Path $folder 'WinAutoTask.Service.exe') --check
     if ($LASTEXITCODE -or $status -notmatch 'connected=true operator=True paused=True .*mode=Normal') {throw "Installed service IPC check failed: $status"}
     Write-Host "PASS $Flavor installed paused, service confirmed $status"
@@ -90,12 +95,18 @@ function Unregister-TestInstallation {
     Start-Sleep -Seconds 3
     if((Get-Service WinAutoTask -ErrorAction SilentlyContinue) -or (Test-Path (Join-Path $folder 'WinAutoTask.Service.exe')) -or !(Test-Path (Join-Path $data 'state.db'))){throw 'Uninstall did not preserve only data'}
 }
+. "$PSScriptRoot\Check-Storage.ps1"
+if($CompareStorage){
+    Invoke-StorageComparison
+    Unregister-TestInstallation
+    return
+}
 if ($Previous) {
     Invoke-InstallerCheck 'previous'
     New-Fixture
     Invoke-InstallerCheck $First
     Confirm-Fixture
-    Write-Output "PASS cross-version upgrade $PreviousVersion to beta.4 ($First)"
+    Write-Output "PASS cross-version upgrade $PreviousVersion to beta.5 ($First)"
     Unregister-TestInstallation
     return
 }

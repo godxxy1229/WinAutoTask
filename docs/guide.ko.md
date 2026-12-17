@@ -10,6 +10,19 @@ Windows 11 x64를 우선 대상으로 합니다. 최소 설치 빌드는 17763�
 
 안전하게 살펴보려면 설치 폴더에서 `WinAutoTask.Desktop.exe --demo`를 실행하고 창을 열어 두세요. 아래 예시는 별도 설정을 사용한 모의 모드입니다. 모의 모드에서는 장치나 입력, 전원을 실제로 조작하지 않습니다.
 
+## 설치 저장 공간
+
+beta.5부터 오프라인 설치 파일의 **자동**은 .NET 10 Desktop Runtime x64를 감지하면 공유 런타임을 사용합니다. 없으면 자체 런타임을 포함하고 LZX로 압축합니다. 인터넷 연결 없이 설치할 수 있습니다. 일반판의 런타임 다운로드는 기존처럼 동의가 필요합니다.
+
+| 오프라인판 무인 설치 옵션 | 동작 |
+| --- | --- |
+| `/Storage=auto` (기본) | 공유 런타임 우선, 없으면 LZX |
+| `/Storage=lzx` | 런타임 포함, 작은 디스크 사용량 우선 |
+| `/Storage=xpress4k` | 런타임 포함, 압축 해제 속도 우선 |
+| `/Storage=none` | 런타임 포함, 압축 안 함 |
+
+업데이트할 때도 자동 선택을 다시 평가합니다. 공유 런타임이 제거되어도 실행하려면 직접 옵션을 선택하세요. 이 경우 런타임 패치도 새 설치판으로 적용해야 합니다. 지원되는 NTFS에서 앱의 실행 파일과 DLL만 압축합니다. 압축 실패 시 원본과 내용이 같은 파일만 유지합니다. 설치 중에는 압축 전 파일, 임시 파일과 원복 사본을 위한 여유 공간이 필요합니다.
+
 ## 첫 예약
 
 예를 들어 **모니터 끄기**를 선택하고 요일과 시간을 정한 다음 실행 예정일을 확인합니다. 검토한 예약은 **저장 후 사용**을 선택하세요. Windows나 다른 프로그램의 예약과 겹치지 않는지 확인한 뒤 **자동화 재개**를 누릅니다. 가져온 예약은 검토가 끝난 항목만 선택해 켜세요.
@@ -103,9 +116,9 @@ Windows x64, PowerShell 7.4 이상, .NET 10 SDK, Inno Setup 6.7.4를 사용합�
 ./scripts/Get-Compiler.ps1
 ./scripts/Build.ps1
 ./scripts/Test-Package.ps1
-./scripts/Test-Transport.ps1 -AppDirectory artifacts/beta4/Offline/app
+./scripts/Test-Transport.ps1 -AppDirectory artifacts/beta5/Offline/app
 ```
 
-결과는 `artifacts/beta4/release`에 저장합니다. 재실행 시 빌드와 패키지 시험에 동일한 새 폴더를 `-Output artifacts/trial2`처럼 지정하세요. 실설치 시험 스크립트는 일회용 GitHub Windows 실행기에서만 동작합니다. 장기 관찰은 별도 시험 PC에서 `./scripts/Measure.ps1 -Hours 72`로 시작하고 720시간 시험으로 확대합니다.
+결과는 `artifacts/beta5/release`에 저장합니다. 재실행 시 빌드와 패키지 시험에 동일한 새 폴더를 `-Output artifacts/trial2`처럼 지정하세요. 실설치 시험 스크립트는 일회용 GitHub Windows 실행기에서만 동작합니다. 장기 관찰은 별도 시험 PC에서 `./scripts/Measure.ps1 -Hours 72`로 시작하고 720시간 시험으로 확대합니다.
 
 [MIT](../LICENSE) · [외부 라이브러리 고지](../THIRD-PARTY-NOTICES.txt). 공개 이슈에는 운영 설정과 DB, 로그 원문이나 식별 정보를 첨부하지 마세요.

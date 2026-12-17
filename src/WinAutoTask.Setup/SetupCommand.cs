@@ -3,9 +3,11 @@ namespace WinAutoTask.Setup;
 /// <summary>Parsed helper command line. Only fixed verbs and options are accepted.</summary>
 public sealed record SetupCommand(string Verb, bool ForUninstall = false, string? Operator = null, bool CurrentOperator = false)
 {
+    internal PayloadCompression.Mode? Storage { get; init; }
     public const string Usage = """
         WinAutoTask.Setup.exe check [--uninstall]
         WinAutoTask.Setup.exe prepare [--operator <account> | --operator-current | --no-operator]
+        WinAutoTask.Setup.exe compact lzx|xpress4k
         WinAutoTask.Setup.exe install [--operator <account> | --operator-current | --no-operator]
         WinAutoTask.Setup.exe rollback
         WinAutoTask.Setup.exe uninstall
@@ -20,6 +22,8 @@ public sealed record SetupCommand(string Verb, bool ForUninstall = false, string
         {
             "check" when rest.Length == 0 => new(verb),
             "check" when rest is ["--uninstall"] => new(verb, ForUninstall: true),
+            "compact" when rest is ["lzx"] => new(verb) { Storage = PayloadCompression.Mode.Lzx },
+            "compact" when rest is ["xpress4k"] => new(verb) { Storage = PayloadCompression.Mode.Xpress4K },
             "rollback" or "uninstall" when rest.Length == 0 => new(verb),
             "prepare" or "install" => rest switch
             {

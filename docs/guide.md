@@ -10,6 +10,19 @@ Download the installer and `SHA256SUMS` from the same release. Compare the publi
 
 To explore safely, run `WinAutoTask.Desktop.exe --demo` from the installation folder. Keep the window open during simulation. The examples below use isolated schedules with simulated outcomes. Device, input and power commands are never sent in demo mode.
 
+## Installation storage
+
+Starting with beta.5, **Automatic** in the Offline installer reuses the x64 .NET 10 Desktop Runtime if detected. Otherwise it bundles the runtime and uses LZX compression. No internet access is required. The small Standard installer still asks before downloading a missing runtime.
+
+| Unattended Offline option | Behavior |
+| --- | --- |
+| `/Storage=auto` (default) | Prefer the shared runtime, otherwise LZX |
+| `/Storage=lzx` | Bundle the runtime and favor disk savings |
+| `/Storage=xpress4k` | Bundle the runtime and favor decompression speed |
+| `/Storage=none` | Bundle the runtime without compression |
+
+Automatic rechecks on upgrades. Choose a manual option to remain independent of the shared runtime. Bundled runtime patches require a new installer. Only app binaries on supported NTFS volumes are compressed. If compression fails, setup keeps a file only if it matches the source. Leave room for uncompressed files, staging and rollback during setup.
+
 ## First schedule
 
 Try a recurring **Turn displays off** schedule. Choose days and a time, then check the upcoming dates. Use **Turn on after saving** if the rule is ready. Check for overlapping tasks in Windows or other apps before selecting **Resume automation**. Review the proposed states before importing.
@@ -103,9 +116,9 @@ Use Windows x64, PowerShell 7.4+, .NET 10 SDK and Inno Setup 6.7.4. Run the comm
 ./scripts/Get-Compiler.ps1
 ./scripts/Build.ps1
 ./scripts/Test-Package.ps1
-./scripts/Test-Transport.ps1 -AppDirectory artifacts/beta4/Offline/app
+./scripts/Test-Transport.ps1 -AppDirectory artifacts/beta5/Offline/app
 ```
 
-The build uses locked NuGet dependencies, runs tests, and places both installers in `artifacts/beta4/release`. For another run choose a new directory with `-Output artifacts/trial2` for build and package tests. `Check-Installer.ps1` is restricted to a disposable GitHub-hosted Windows runner. Use `Measure.ps1 -Hours 72` and later `-Hours 720` on a dedicated test machine for long-duration observation.
+The build uses locked NuGet dependencies, runs tests, and places both installers in `artifacts/beta5/release`. For another run choose a new directory with `-Output artifacts/trial2` for build and package tests. `Check-Installer.ps1` is restricted to a disposable GitHub-hosted Windows runner. Use `Measure.ps1 -Hours 72` and later `-Hours 720` on a dedicated test machine for long-duration observation.
 
 Source code is provided under [MIT](../LICENSE). See [third-party notices](../THIRD-PARTY-NOTICES.txt). Please remove identifying information from reports and never attach live configurations, database files or full logs.
