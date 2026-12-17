@@ -41,6 +41,12 @@ Windows 11 x64를 우선 대상으로 합니다. 최소 설치 빌드는 17763�
 
 새 설치 파일을 실행해 업그레이드합니다. Windows의 설치된 앱에서 제거할 수 있습니다. 사용자 데이터와 운영자 그룹은 보존합니다. 무인 설치 시 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`와 `/Operator="컴퓨터\계정"` 또는 `/Operator=none`을 사용합니다. 경량판에서 런타임 다운로드를 허용하려면 `/DownloadRuntime=yes`를 추가하세요.
 
+### 첫 실행과 연결 문제
+
+설치 직후의 정상 표시는 **연결됨**과 **일시 중지**입니다. 베타 1에서 서비스가 실행 중인데 **연결 끊김**으로 표시되면 수정 버전을 덮어 설치하고 로그아웃 후 다시 로그인하세요. 베타 1은 일반 사용자 신원을 확인하다가 상태 조회도 거부할 수 있습니다. 수정 버전은 운영자 권한이 없는 사용자에게도 읽기 전용 상태를 보여 줍니다. 읽기 전용으로 표시되면 `WinAutoTask Operators` 그룹에 해당 계정이 있는지 확인하고, 그룹을 변경한 뒤에는 다시 로그인하세요.
+
+베타 2부터 PowerShell에서 `& "$env:ProgramFiles\WinAutoTask\WinAutoTask.Service.exe" --check`로 서비스 응답을 확인할 수 있습니다. 설정을 변경하거나 예약 내용을 출력하지 않습니다.
+
 ### 장애 복구 기준
 
 서비스가 비정상 종료되면 Windows가 5초, 30초, 120초 간격으로 재시작을 시도합니다. 상태 확인 작업은 응답이 없는 서비스를 확인하며 의도적으로 중지한 서비스는 다시 켜지 않습니다. 한 번의 부팅 중 10분 이내에 비정상 재시작이 3회 발생하면 기존에 활성화한 모니터 켜기·끄기 시각 예약만 실행합니다. 디스크 여유 공간이 100MiB 미만이면 새 실행을 차단하고 500MiB 이상으로 회복되면 저장소를 점검합니다. 검사를 통과한 뒤에도 같은 모니터 예약만 자동 재개합니다. 수동 일시 중지는 유지합니다. 다른 예약은 진단 화면에서 원인을 확인한 후 직접 재개하세요. 데이터 손상이나 설정 불일치는 운영자 확인이 필요합니다.
@@ -55,9 +61,9 @@ Windows x64, PowerShell 7.4 이상, .NET 10 SDK, Inno Setup 6.7.4를 사용합�
 ./scripts/Get-Compiler.ps1
 ./scripts/Build.ps1
 ./scripts/Test-Package.ps1
-./scripts/Test-Transport.ps1 -AppDirectory artifacts/beta1/Offline/app
+./scripts/Test-Transport.ps1 -AppDirectory artifacts/beta2/Offline/app
 ```
 
-결과는 `artifacts/beta1/release`에 저장합니다. 재실행 시 빌드와 패키지 시험에 동일한 새 폴더를 `-Output artifacts/trial2`처럼 지정하세요. 실설치 시험 스크립트는 일회용 GitHub Windows 실행기에서만 동작합니다. 장기 관찰은 별도 시험 PC에서 `./scripts/Measure.ps1 -Hours 72`로 시작하고 720시간 시험으로 확대합니다.
+결과는 `artifacts/beta2/release`에 저장합니다. 재실행 시 빌드와 패키지 시험에 동일한 새 폴더를 `-Output artifacts/trial2`처럼 지정하세요. 실설치 시험 스크립트는 일회용 GitHub Windows 실행기에서만 동작합니다. 장기 관찰은 별도 시험 PC에서 `./scripts/Measure.ps1 -Hours 72`로 시작하고 720시간 시험으로 확대합니다.
 
 [MIT](LICENSE) · [외부 라이브러리 고지](THIRD-PARTY-NOTICES.txt). 공개 이슈에는 운영 설정과 DB, 로그 원문이나 식별 정보를 첨부하지 마세요.

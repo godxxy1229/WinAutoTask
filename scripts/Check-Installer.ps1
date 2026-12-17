@@ -24,7 +24,9 @@ function Invoke-InstallerCheck([string]$Flavor) {
     if(!(Test-Path (Join-Path $data 'paused')) -or !(Test-Path (Join-Path $data 'state.db'))){throw 'Missing paused state or database'}
     if((Get-ScheduledTask -TaskPath '\WinAutoTask\' -TaskName Agent).Settings.ExecutionTimeLimit -ne 'PT0S'){throw 'Agent runtime limit'}
     Get-ScheduledTask -TaskPath '\WinAutoTask\' -TaskName Health | Select-Object TaskName,State
-    Write-Host "PASS $Flavor installed paused"
+    $status=& (Join-Path $folder 'WinAutoTask.Service.exe') --check
+    if ($LASTEXITCODE -or $status -notmatch 'connected=true .*paused=True') {throw "Installed service IPC check failed: $status"}
+    Write-Host "PASS $Flavor installed paused, service confirmed $status"
 }
 function Unregister-TestInstallation {
     $uninstall=Get-ChildItem -LiteralPath $folder -Filter 'unins*.exe' | Select-Object -First 1

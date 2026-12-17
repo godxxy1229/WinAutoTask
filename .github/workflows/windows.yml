@@ -51,17 +51,18 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/Test-Package.ps1
-          ./scripts/Test-Transport.ps1 -AppDirectory artifacts/beta1/Offline/app
+          ./scripts/Test-Transport.ps1 -AppDirectory artifacts/beta2/Offline/app -TraceGc
+          ./scripts/Test-Transport.ps1 -AppDirectory artifacts/beta2/Offline/app -TraceGc -TestGen0MiB 10
       - name: Test install, recovery, upgrade, removal and reinstall
         shell: pwsh
-        run: ./scripts/Check-Installer.ps1 -Release artifacts/beta1/release
+        run: ./scripts/Check-Installer.ps1 -Release artifacts/beta2/release
       - name: Attest tested installers
         uses: actions/attest-build-provenance@43d14bc2b83dec42d39ecae14e916627a18bb661 # v3
         with:
-          subject-path: artifacts/beta1/release/*.exe
+          subject-path: artifacts/beta2/release/*.exe
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Windows-x64
-          path: artifacts/beta1/release/*
+          path: artifacts/beta2/release/*
           if-no-files-found: error
           retention-days: 10

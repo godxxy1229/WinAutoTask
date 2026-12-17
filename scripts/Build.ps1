@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$Output='artifacts\beta1',
+    [string]$Output='artifacts\beta2',
     [string]$Compiler=(Join-Path $env:LOCALAPPDATA 'WinAutoTaskBuild\Inno6\ISCC.exe')
 )
 $ErrorActionPreference='Stop'

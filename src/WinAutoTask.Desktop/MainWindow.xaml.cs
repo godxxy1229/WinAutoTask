@@ -173,6 +173,13 @@ public partial class MainWindow : Window
         {
             int resultFilter = index == 2 ? HistoryFilter.SelectedIndex : 0;
             var reply = (await Transport.Call(new(Operation.Read) { Page = page, Filter = resultFilter > 0 ? (Outcome)(resultFilter - 1) : null }, demo)).Localized();
+            if (reply.Error == T("권한 없음"))
+            {
+                SetConnected(false, T("서비스가 요청을 거부했습니다. 서비스와 앱을 같은 버전으로 업데이트하고 로그아웃 후 다시 로그인하세요."));
+                ServiceStatus.Text = RailStatus.Text = ModeText.Text = T("권한 없음");
+                return;
+            }
+            if (reply.Error is { } reason) { SetConnected(false, reason); return; }
             if (reply.View is not { } s) throw new IOException();
             bool changed = model?.Data.Version != s.Data.Version;
             model = s; vm = new(s); last = DateTime.Now;
@@ -266,7 +273,7 @@ public partial class MainWindow : Window
         ModeText.SetResourceReference(TextBlock.ForegroundProperty, normal ? "Good" : "Alert");
         ModeDetail.Text = d.Detail.Length > 0 ? d.Detail : normal ? T("서비스가 정상적으로 예약을 처리하고 있습니다.") : "";
         CpuValue.Text = d.CpuPercent.ToString("0.0", Ui.Culture) + " %";
-        MemoryValue.Text = (d.PrivateBytes / 1048576.0).ToString("0.0", Ui.Culture) + " MB";
+        MemoryValue.Text = (d.PrivateBytes / 1048576.0).ToString("0.0", Ui.Culture) + " MiB";
         HandleValue.Text = d.Handles.ToString("N0", Ui.Culture);
         ThreadValue.Text = d.Threads.ToString("N0", Ui.Culture);
         UptimeInfo.Text = T("서비스 실행 시간   {0}", Ui.Span(d.UptimeSeconds)) + "\n" + T("Windows 실행 시간   {0}", Ui.Span(d.SystemUptimeSeconds)) + "\n" +

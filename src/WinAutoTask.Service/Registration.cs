@@ -75,10 +75,11 @@ public sealed class Registrar : IRegistrar
             // Writes run off-thread. Ending a stuck helper breaks the pipe and releases them.
             var writer = System.Threading.Tasks.Task.Run(() =>
             {
-                try { process.StandardInput.Write(payload); process.StandardInput.Close(); }
+                try { using var input = process.StandardInput; input.Write(payload); }
                 catch (Exception e) when (e is IOException or ObjectDisposedException or InvalidOperationException) { }
             });
-            var reader = process.StandardOutput.ReadToEndAsync();
+            using var output = process.StandardOutput;
+            var reader = output.ReadToEndAsync();
             if (!process.WaitForExit(Limit))
             {
                 End(process);

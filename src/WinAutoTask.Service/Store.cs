@@ -35,7 +35,8 @@ public sealed partial class Store : IDisposable
             Checkpoint=null;
             Unavailable=true;
             DiskFull=e is SqliteException { SqliteErrorCode: 13 } || PipeFaults.Classify(e)==PipeFault.DiskFull;
-            RetryOpen=DiskFull || e is SqliteException { SqliteErrorCode: 5 or 6 };
+            RetryOpen=DiskFull || e is SqliteException { SqliteErrorCode: 5 or 6 } ||
+                e is IOException { HResult: unchecked((int)0x80070020) or unchecked((int)0x80070021) };
             Audit.Log("Store open failed "+e.GetType().Name);
         }
     }

@@ -75,6 +75,7 @@
   <data name="권한" xml:space="preserve"><value>Permissions</value></data>
   <data name="권한 설정 확인" xml:space="preserve"><value>Check permission setting</value></data>
   <data name="권한 없음" xml:space="preserve"><value>Permission denied</value></data>
+  <data name="서비스가 요청을 거부했습니다. 서비스와 앱을 같은 버전으로 업데이트하고 로그아웃 후 다시 로그인하세요." xml:space="preserve"><value>The service rejected the request. Update both the app and the service to the same version, then sign out and back in.</value></data>
   <data name="금" xml:space="preserve"><value>Fri</value></data>
   <data name="기록" xml:space="preserve"><value>History</value></data>
   <data name="기록 보기" xml:space="preserve"><value>View history</value></data>

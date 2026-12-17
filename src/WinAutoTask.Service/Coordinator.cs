@@ -31,6 +31,7 @@ public sealed partial class Coordinator : IAsyncDisposable
     }
     TimeZoneInfo zone;
     readonly Dictionary<Guid, (long Version, string? Error)> replies = [];
+    readonly Queue<Guid> replyOrder = new();
     readonly Dictionary<Guid, Job> pending = [];
     DateTimeOffset zoneCheck;
     readonly HashSet<Guid> afterBoot = [];
@@ -188,7 +189,8 @@ public sealed partial class Coordinator : IAsyncDisposable
             if (req.Op != Operation.Pause && req.Version != State.Version) return new("설정이 변경됐습니다. 새로 고친 뒤 다시 시도하세요.");
             string? error = Change(req, now);
             replies[req.RequestId] = (State.Version, error);
-            if (replies.Count > 128) replies.Remove(replies.Keys.First());
+            replyOrder.Enqueue(req.RequestId);
+            if (replyOrder.Count > 128) replies.Remove(replyOrder.Dequeue());
             return new(error);
         }
     }

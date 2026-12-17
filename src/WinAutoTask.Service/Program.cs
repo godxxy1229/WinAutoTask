@@ -18,8 +18,23 @@ internal static class Program
         if (args is [Registrar.HelperArgument]) return Registrar.RunHelper();
         if (args is ["--signal"])
         {
-            try { await Transport.Call(new(Operation.Health)); return 0; }
+            try { return (await Transport.Call(new(Operation.Health))).Error == null ? 0 : 2; }
             catch { return 2; }
+        }
+        if (args is ["--check"])
+        {
+            try
+            {
+                var response = await Transport.Call(new(Operation.Read));
+                if (response.Error != null || response.View is not { } view)
+                {
+                    Console.Error.WriteLine("WinAutoTask: request rejected");
+                    return 3;
+                }
+                Console.WriteLine($"connected=true operator={view.CanEdit} paused={view.Data.Paused} agent={view.AgentOnline}");
+                return 0;
+            }
+            catch (Exception e) { Console.Error.WriteLine("WinAutoTask: " + e.GetType().Name); return 2; }
         }
         if (args is ["--display", string mode, string key] && mode is "on" or "off")
         {
@@ -70,15 +85,18 @@ internal sealed class Worker(bool demo, IHostApplicationLifetime lifetime) : Bac
             Directory.CreateDirectory(root);
             Audit.Start(root);
             history=demo?null:new RestartHistory(root);
-            int failures;
-            try { failures=history?.Begin(DateTimeOffset.UtcNow,Uptime())??0; }
-            catch(IOException) { failures=3; Audit.Log("Restart history unavailable"); }
+            int failures=history?.BeginSafely(DateTimeOffset.UtcNow,Uptime())??0;
             long Space(){try{return new DriveInfo(Path.GetPathRoot(root)!).AvailableFreeSpace;}catch(IOException){return 0;}}
             using var store = new Store(root,demo,DateTimeOffset.UtcNow,Uptime(),true);
             store.CleanTemporary();
             string? hardware = demo ? null : Screens.Fingerprint();
             await using var engine = new Coordinator(store, demo, demo ? new SandboxRegistrar() : new Registrar(), TimeProvider.System,
                 Uptime, (r, ct) => SystemActions.Run(r, hardware, ct), hardware, Awake, failures, Space()<100*1024*1024);
+            // The disposable test process reports aggregate GC counters only. A real
+            // Windows service never enables this path and never forces a collection.
+            using var samples = demo && Transport.SandboxId != "" &&
+                Environment.GetEnvironmentVariable("WAT_TEST_GC") == "1" && Console.IsOutputRedirected
+                ? SandboxMemory.Start() : null;
             var server = new PipeHost(engine, demo);
             using var cancel = CancellationTokenSource.CreateLinkedTokenSource(stopping);
             var listener = server.Listen(cancel.Token);
@@ -95,7 +113,7 @@ internal sealed class Worker(bool demo, IHostApplicationLifetime lifetime) : Bac
                     if ((now - last) >= 30000)
                     {
                         engine.DiskStatus(Space());
-                        try{history?.Beat(DateTimeOffset.UtcNow);}catch(IOException){Audit.Log("Restart sentinel unavailable");}
+                        try{history?.Beat(DateTimeOffset.UtcNow);}catch(Exception e) when(e is IOException or UnauthorizedAccessException){Audit.Log("Restart sentinel unavailable");}
                         last = now;
                     }
                     engine.SafeTick();
@@ -105,7 +123,9 @@ internal sealed class Worker(bool demo, IHostApplicationLifetime lifetime) : Bac
             finally
             {
                 cancel.Cancel();
-                try { await listener.WaitAsync(TimeSpan.FromSeconds(4)); } catch (OperationCanceledException) { }
+                try { await listener.WaitAsync(TimeSpan.FromSeconds(5)); }
+                catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+                catch (TimeoutException) when (stopping.IsCancellationRequested) { Audit.Log("Pipe drain deadline on stop"); }
             }
         }
         catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
@@ -123,7 +143,7 @@ internal sealed class Worker(bool demo, IHostApplicationLifetime lifetime) : Bac
         }
         finally {
             if(stopping.IsCancellationRequested && Environment.ExitCode==0)
-                try{history?.CleanStop();}catch(IOException){}
+                try{history?.CleanStop();}catch(Exception e) when(e is IOException or UnauthorizedAccessException){}
             Audit.Log("stop " + Environment.ExitCode); lifetime.StopApplication();
         }
     }

@@ -14,7 +14,7 @@ public sealed partial class Coordinator
         public CancellationTokenSource Cancel = new();
         public Task<Result>? Work;
     }
-    readonly HashSet<string> announced = [];
+    readonly RecentSet<string> announced = new(1024);
     readonly Queue<Dispatch> notices = [];
     void Start(Occurrence o)
     {
@@ -50,7 +50,6 @@ public sealed partial class Coordinator
             if (o.Rule.Action is not (ActionKind.Shutdown or ActionKind.Restart) ||
                 (o.Due - now).TotalSeconds is < 598 or > 600) continue;
             if (!announced.Add(o.Rule.Id + "/" + o.Key)) continue;
-            if (announced.Count > 1024) announced.Remove(announced.First());
             while(notices.Count>=256 || notices.TryPeek(out var notice) && notice.Expires<now)notices.Dequeue();
             notices.Enqueue(new(Guid.NewGuid(), o.Rule.Id, State.Generation, now.AddSeconds(3), o.Rule, Early: true));
             NotifyAgent();

@@ -10,10 +10,12 @@ namespace WinAutoTask.Service;
 
 public enum PipeFault { Client, Busy, Storage, DiskFull, Unauthorized, Dead }
 
-// Classifies listener and per-connection failures. Only Dead may end the listener, and only after bounded retries.
+// Connection errors have a bounded retry delay. Fatal listener errors have a separate restart threshold.
 public static class PipeFaults
 {
     public const int MaxConsecutiveFailures = 12;
+    internal static int CountFailures(int count, PipeFault kind) =>
+        kind is PipeFault.Client or PipeFault.Busy ? 0 : count+1;
     public static readonly TimeSpan Drain = TimeSpan.FromSeconds(3);
     const int DiskFull = unchecked((int)0x80070070), HandleDiskFull = unchecked((int)0x80070027);
     public static bool IsBusy(SqliteException e) => (e.SqliteErrorCode & 0xFF) is 5 or 6;
@@ -50,19 +52,40 @@ internal sealed class PipeHost(Coordinator coordinator, bool demo)
             PipeAccessRights.ReadWrite | PipeAccessRights.Synchronize, AccessControlType.Allow));
         return NamedPipeServerStreamAcl.Create(name, PipeDirection.InOut, 16, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 8192, 8192, acl);
     }
-    static bool IsOperator()
+    // The client grants Identification only. Name lookup via LSA and lazy loading
+    // assemblies may fail inside RunAsClient. Capture the token there, then check
+    // its enabled SIDs in the normal server context, never the server's identity.
+    internal static WindowsIdentity CaptureClient(NamedPipeServerStream pipe)
     {
-        using var id = WindowsIdentity.GetCurrent(true);
-        if (id == null) return false;
-        var principal = new WindowsPrincipal(id);
-        return id.IsSystem || principal.IsInRole(WindowsBuiltInRole.Administrator) ||
-            principal.IsInRole(Environment.MachineName + @"\WinAutoTask Operators");
+        WindowsIdentity? client = null;
+        try
+        {
+            pipe.RunAsClient(() => client = WindowsIdentity.GetCurrent(ifImpersonating: true));
+            return client ?? throw new UnauthorizedAccessException();
+        }
+        catch { client?.Dispose(); throw; }
+    }
+    internal static bool IsOperator(WindowsIdentity client)
+    {
+        var principal = new WindowsPrincipal(client);
+        if (client.IsSystem || principal.IsInRole(WindowsBuiltInRole.Administrator)) return true;
+        try
+        {
+            var account = new NTAccount(Environment.MachineName, "WinAutoTask Operators");
+            var operators = (SecurityIdentifier)account.Translate(typeof(SecurityIdentifier));
+            return principal.IsInRole(operators);
+        }
+        catch (Exception ex) when (ex is IdentityNotMappedException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            // A missing or inaccessible operators group never grants write access.
+            return false;
+        }
     }
     Peer Identify(NamedPipeServerStream pipe, Request req)
     {
         if (demo) return new(true);
-        bool edit = false;
-        pipe.RunAsClient(() => edit = IsOperator());
+        using var client = CaptureClient(pipe);
+        bool edit = IsOperator(client);
         if (req.Op is not (Operation.Pulse or Operation.Report or Operation.Confirm or Operation.Watch)) return new(edit);
         if (!Transport.GetNamedPipeClientProcessId(pipe.SafePipeHandle, out int id)) return new(edit);
         try
@@ -75,10 +98,10 @@ internal sealed class PipeHost(Coordinator coordinator, bool demo)
         // The client exited or its image cannot be read. It is not trusted as the agent.
         catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { return new(edit); }
     }
-    public async Task Listen(CancellationToken ct)
+    public async Task Listen(CancellationToken ct, Func<NamedPipeServerStream>? createPipe = null)
     {
         using var drain = new CancellationTokenSource();
-        int failures = 0;
+        int failures = 0, consecutive = 0;
         try
         {
             while (!ct.IsCancellationRequested)
@@ -88,7 +111,7 @@ internal sealed class PipeHost(Coordinator coordinator, bool demo)
                 NamedPipeServerStream? pipe = null;
                 try
                 {
-                    pipe = Create();
+                    pipe = createPipe == null ? Create() : createPipe();
                     await pipe.WaitForConnectionAsync(ct);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { pipe?.Dispose(); slots.Release(); break; }
@@ -97,15 +120,16 @@ internal sealed class PipeHost(Coordinator coordinator, bool demo)
                     pipe?.Dispose();
                     slots.Release();
                     var kind = PipeFaults.Classify(e);
-                    failures++;
-                    if (failures == 1 || failures % 4 == 0) Audit.Log("Pipe accept " + kind + " n=" + failures);
+                    failures = Math.Min(failures + 1, PipeFaults.MaxConsecutiveFailures);
+                    consecutive = PipeFaults.CountFailures(consecutive,kind);
+                    if (failures == 1 || consecutive == PipeFaults.MaxConsecutiveFailures) Audit.Log("Pipe accept " + kind + " n=" + failures);
                     // A listener that cannot create or accept instances is unusable. Let the host exit so health recovery can restart it.
-                    if (failures >= PipeFaults.MaxConsecutiveFailures) throw new IOException("Pipe listener unavailable (" + kind + ").", e);
+                    if (consecutive >= PipeFaults.MaxConsecutiveFailures) throw new IOException("Pipe listener unavailable (" + kind + ").", e);
                     try { await Task.Delay(PipeFaults.Backoff(failures), ct); }
                     catch (OperationCanceledException) { break; }
                     continue;
                 }
-                failures = 0;
+                failures = consecutive = 0;
                 var connected = pipe;
                 var work = Task.Run(() => Serve(connected, drain.Token));
                 lock (track) inflight.Add(work);
@@ -128,16 +152,17 @@ internal sealed class PipeHost(Coordinator coordinator, bool demo)
     async Task Serve(NamedPipeServerStream pipe, CancellationToken drain)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(drain);
-        deadline.CancelAfter(10000);
+        deadline.CancelAfter(2000);
         try
         {
             var req = await Transport.ReadAsync<Request>(pipe, deadline.Token);
+            deadline.CancelAfter(10000);
             Peer peer;
             try { peer = Identify(pipe, req); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
             {
                 // Identity could not be established. Deny without touching state.
-                Audit.Log("Pipe peer rejected");
+                Audit.Log("Pipe peer rejected " + e.GetType().Name);
                 await Reply(pipe, "권한 없음", deadline.Token);
                 return;
             }

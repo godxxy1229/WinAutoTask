@@ -12,6 +12,15 @@ internal sealed class RestartHistory(string root)
     string Watchdog => Path.Combine(root,"watchdog-restart");
     string History => Path.Combine(root,"failures");
     static long Read(string path)=> File.Exists(path) && long.TryParse(File.ReadAllText(path),out var t)?t:0;
+    internal int BeginSafely(DateTimeOffset now,long bootMs)
+    {
+        try { return Begin(now,bootMs); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Audit.Log("Restart history unavailable");
+            return 3;
+        }
+    }
     internal int Begin(DateTimeOffset now,long bootMs)
     {
         long time=now.ToUnixTimeSeconds(),from=Math.Max(time-600,time-bootMs/1000-2);
@@ -218,7 +227,7 @@ public sealed partial class Coordinator
             restricted=fault=transient=maintenanceFailed=pauseRequested=false;
             highWater=null;
             cursor=Now;lastAwake=awake();
-            replies.Clear();afterBoot.Clear();idleEpoch.Clear();notices.Clear();
+            replies.Clear();replyOrder.Clear();afterBoot.Clear();idleEpoch.Clear();notices.Clear();announced.Clear();
             Rebuild();Reconcile();
             Audit.Log("Backup restored paused");
             return new();

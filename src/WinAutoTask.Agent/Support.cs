@@ -8,22 +8,6 @@ using WinAutoTask.Windows;
 
 namespace WinAutoTask.Agent;
 
-// Remembers the most recent items and evicts the oldest first.
-sealed class RecentSet<T>(int capacity) where T : notnull
-{
-    readonly HashSet<T> items = [];
-    readonly Queue<T> order = new();
-    public int Count => items.Count;
-    public bool Contains(T item) => items.Contains(item);
-    public bool Add(T item)
-    {
-        if (!items.Add(item)) return false;
-        order.Enqueue(item);
-        while (order.Count > Math.Max(1, capacity)) items.Remove(order.Dequeue());
-        return true;
-    }
-}
-
 // Throttled local diagnostics. Only short codes built from constants, enum names and exception type names are written.
 static class AgentLog
 {

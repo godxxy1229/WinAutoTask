@@ -181,6 +181,15 @@ sealed class Tray : ApplicationContext
             var info = SessionActions.Read(hotkeys.Error);
             var req = new Request(Operation.Pulse) { Session = info, Keys = hotkeys.Fired.ToArray(), Version = generation };
             var reply = await Transport.Call(req, false, 2000);
+            if (reply.Error == "권한 없음")
+            {
+                Invalidate();
+                connected = toggle.Enabled = false;
+                Show("권한 없음", TrayState.Warning);
+                timer.Interval = 3000;
+                AgentLog.Note("pulse-denied");
+                return;
+            }
             if (reply.Error != null) throw new IOException();
             hotkeys.Fired.ExceptWith(req.Keys!);
             connected = true;
