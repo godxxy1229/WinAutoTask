@@ -124,7 +124,13 @@ public partial class MainWindow
         }
         if (copy && rule != null) rule = rule with { Id = Guid.NewGuid(), Name = T("{0} 복사본", rule.Name[..Math.Min(58, rule.Name.Length)]), Enabled = false, Revision = 0 };
         var dialog = new Editor(rule, original, demo, enabling) { Owner = this };
-        bool? shown = Testing && ShowEditor is { } hook ? hook(dialog) : dialog.ShowDialog();
+        bool? shown;
+        try
+        {
+            if (Application.Current is not App { Contrast: true }) EditorShade.Visibility = Visibility.Visible;
+            shown = Testing && ShowEditor is { } hook ? hook(dialog) : dialog.ShowDialog();
+        }
+        finally { EditorShade.Visibility = Visibility.Collapsed; }
         if (shown != true || dialog.Saved is not { } edited) return;
         Schedule[] next = fresh ? [.. original.Rules, edited] :
             original.Rules.Select(r => r.Id == edited.Id ? edited : r).ToArray();

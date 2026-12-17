@@ -23,6 +23,8 @@ public sealed partial class RuleRow(Schedule rule, DateTimeOffset? date, string 
     }
 
     public string Next => Date is { } d ? Ui.Local(d, "MM.dd (ddd) HH:mm:ss") : Rule.Calendar ? "—" : T("조건 충족 시");
+    public string OccurrenceDay => Date is { } due ? Ui.Local(due, "MM.dd (ddd)") : "";
+    public string OccurrenceDetail => Rule.Name.Trim() == Rule.Label ? Frequency : Rule.Label + "  ·  " + Frequency;
     /// <summary>Accessible name of the row switch.</summary>
     public string Toggle => T("‘{0}’ 사용", Rule.Name);
     public string SwitchTip => Rule.Enabled ? T("끄려면 누르세요.") :

@@ -62,6 +62,31 @@ public sealed partial class EngineTests : IAsyncLifetime
         engine.Tick();
     }
     [Fact]
+    public void NearbyDisplaySchedulesRunSeparatelyAndSimultaneousNoticesKeepDistinctIds()
+    {
+        clock.Now = new(2027, 1, 1, 20, 59, 59, TimeSpan.Zero);
+        var display = r with { Action = ActionKind.MonitorOff, Time = new(21, 0) };
+        var later = display with { Id = Guid.NewGuid(), Time = new(21, 25) };
+        var notice = display with { Id = Guid.NewGuid(), Action = ActionKind.Notice, Value = "A" };
+        var second = notice with { Id = Guid.NewGuid(), Value = "B" };
+        Assert.NotNull(Send(Operation.Save, [display, later with { Time = display.Time }]).Error);
+        Assert.Null(Send(Operation.Save, [display, later, notice, second]).Error);
+        Assert.Null(Send(Operation.Resume).Error);
+        Step(1000);
+        Assert.Equal(3, Read().History.Length);
+        for (int i = 0; i < 25 * 60; i++) Step(1000);
+        var history = Read().History;
+        Assert.Equal(4, history.Length);
+        foreach (var expected in new[] { display, later, notice, second })
+        {
+            var item = Assert.Single(history, entry => entry.Id == expected.Id);
+            Assert.Equal(expected.Time, TimeOnly.FromDateTime(item.Due.UtcDateTime));
+            Assert.Equal(Outcome.Success, item.Status);
+            Assert.True(item.Demo);
+        }
+        Assert.Equal(0, calls);
+    }
+    [Fact]
     public void DemoDoesNotActuallyDispatch()
     {
         Ready(); Step(1000); Step(20); Open(); Step(2000);

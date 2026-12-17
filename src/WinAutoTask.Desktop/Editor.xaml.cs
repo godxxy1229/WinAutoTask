@@ -1,7 +1,9 @@
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Threading;
 using Microsoft.Win32;
 using Validation = WinAutoTask.Core.Validation;
 using WinAutoTask.Core;
@@ -29,8 +31,10 @@ public partial class Editor : Window
         this.state = state; this.demo = demo; old = r?.Revision > 0; this.enabling = enabling && r != null;
         Language = Ui.Xml;
         InitializeComponent();
-        Width = Math.Min(Width, SystemParameters.WorkArea.Width); Height = Math.Min(Height, SystemParameters.WorkArea.Height);
+        Width = Math.Min(Width, SystemParameters.WorkArea.Width);
+        MaxHeight = SystemParameters.WorkArea.Height - 12;
         Title = this.enabling ? T("예약 켜기 확인") : old ? T("예약 편집") : T("새 예약");
+        DemoBadge.Visibility = V(demo);
         EnableNotice.Visibility = V(this.enabling);
         var t = DateTime.Now.AddMinutes(10);
         source = r == null ? new Schedule { Name = Korean.ActionName(ActionKind.MonitorOff), Time = new TimeOnly(t.Hour, t.Minute), Enabled = true } :
@@ -44,37 +48,109 @@ public partial class Editor : Window
         Warn.IsChecked = source.Warn; EnabledBox.IsChecked = source.Enabled;
         for (int i = 0; i < 7; i++)
         {
-            checks[i] = new CheckBox { Content = Ui.Day(i), IsChecked = (source.Days & (1 << i)) != 0, MinWidth = 55, Width = 62, Margin = new Thickness(0, 0, 4, 0) };
+            checks[i] = new CheckBox { Content = Ui.Day(i), IsChecked = (source.Days & (1 << i)) != 0, Style = (Style)FindResource("DayButton") };
+            AutomationProperties.SetName(checks[i], Ui.Culture.DateTimeFormat.GetDayName((DayOfWeek)((i + 1) % 7)));
             Days.Children.Add(checks[i]);
         }
         Day.SelectedDate = source.Start.ToDateTime(TimeOnly.MinValue);
-        foreach (var b in new[] { Hour, Minute, Second }) b.ItemsSource = Enumerable.Range(0, b == Hour ? 24 : 60).Select(i => i.ToString("00", Ui.Culture)).ToArray();
-        Hour.SelectedIndex = source.Time.Hour; Minute.SelectedIndex = source.Time.Minute; Second.SelectedIndex = source.Time.Second;
+        Hour.Configure(T("시"), 24, source.Time.Hour, Minute);
+        Minute.Configure(T("분"), 60, source.Time.Minute, Second);
+        Second.Configure(T("초"), 60, source.Time.Second, null);
+        foreach (var field in new[] { Hour, Minute, Second })
+        {
+            field.Changed = () => Update();
+            field.PasteTime = SetClock;
+        }
         InitExtra();
         Kind.SelectionChanged += (_, _) =>
         {
+            updating = true;
             if (Enum.GetValues<ActionKind>().Any(k => RuleName.Text == Korean.ActionName(k))) RuleName.Text = Korean.ActionName(Action);
             Value.Text = Action == ActionKind.Volume ? "50" : Action == ActionKind.RandomShutdown ? "30" : "";
             Warn.IsChecked = true; Admin.IsChecked = false; Force.IsChecked = false;
+            updating = false;
+            Update();
         };
-        Repeat.SelectionChanged += (_, _) => InitExtra();
-        AddHandler(Selector.SelectionChangedEvent, new SelectionChangedEventHandler((_, _) => Update()));
-        AddHandler(TextBoxBase.TextChangedEvent, new TextChangedEventHandler((_, _) => Update()));
-        AddHandler(ButtonBase.ClickEvent, new RoutedEventHandler((_, e) => { if (e.OriginalSource is CheckBox) Update(e.OriginalSource == Consent); }));
+        Repeat.SelectionChanged += (_, _) => { InitExtra(); Update(); };
+        foreach (var box in new[] { RuleName, Value, ExtraValue }) box.TextChanged += (_, _) => Update();
+        foreach (var box in checks.Concat([Admin, Warn, Force, EnabledBox, Consent]))
+        {
+            box.Checked += OptionChanged;
+            box.Unchecked += OptionChanged;
+        }
         Day.SelectedDateChanged += (_, _) => Update();
+        Day.AddHandler(TextBoxBase.TextChangedEvent, new TextChangedEventHandler((_, _) => Update()), true);
+        Day.DateValidationError += (_, _) => Day.SelectedDate = null;
         updating = false; Update();
         var original = Read();
         Closing += (_, e) =>
         {
-            if (Saved == null && Read() != original &&
+            var draft = Read();
+            if (Saved == null && (draft != original || (draft.Calendar && (!ValidClock || DraftDate == null))) &&
                 !Dialogs.Ask(this, T("편집 취소"), T("저장하지 않은 편집 내용을 버릴까요?"), T("버리기"), DialogTone.Warning, T("계속 편집"))) e.Cancel = true;
         };
+        var refresh = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
+        refresh.Tick += (_, _) => Update(true);
+        Closed += (_, _) => refresh.Stop();
         Loaded += (_, _) =>
         {
+            refresh.Start();
+            DialogPlacement.Fit(this);
+            SizeChanged += (_, _) => DialogPlacement.Fit(this);
+            DpiChanged += (_, _) => Dispatcher.InvokeAsync(() => DialogPlacement.Fit(this));
             Motion.Dialog(this);
-            if (this.enabling && Consent.Visibility == Visibility.Visible) { Consent.BringIntoView(); Consent.Focus(); return; }
-            RuleName.Focus(); RuleName.SelectAll();
+            if (this.enabling && Consent.Visibility == Visibility.Visible) Consent.Focus();
+            else if (source.Calendar) Hour.Digits.Focus();
+            else { ExtraValue.Focus(); ExtraValue.SelectAll(); }
         };
+    }
+    void DragHeader(object sender, MouseButtonEventArgs e)
+    {
+        if (!EnabledBox.IsMouseOver && e.LeftButton == MouseButtonState.Pressed)
+        {
+            DragMove();
+            DialogPlacement.Fit(this);
+        }
+    }
+    protected override void OnPropertyChanged(DependencyPropertyChangedEventArgs e)
+    {
+        base.OnPropertyChanged(e);
+        if (e.Property == MaxHeightProperty && ReviewSummary != null) ShowReviewSummary();
+    }
+    void ShowReviewSummary() => ReviewSummary.Visibility = V(MaxHeight < 680 || Consent.Visibility == Visibility.Visible);
+    void OptionChanged(object sender, RoutedEventArgs e) => Update(sender == Consent);
+    // DatePicker.SelectedDate lags behind typed input until focus leaves its text box.
+    DateOnly? DraftDate
+    {
+        get
+        {
+            if (Day.Template?.FindName("PART_TextBox", Day) is DatePickerTextBox input)
+                return DateOnly.TryParse(input.Text, Ui.Culture, out var date) ? date : null;
+            return Day.SelectedDate is DateTime selected ? DateOnly.FromDateTime(selected) : null;
+        }
+    }
+    bool ValidClock => Hour.Number.HasValue && Minute.Number.HasValue && Second.Number.HasValue;
+    void SetClock(TimeOnly time)
+    {
+        updating = true;
+        Hour.Set(time.Hour); Minute.Set(time.Minute); Second.Set(time.Second);
+        updating = false;
+        Update();
+    }
+    void SelectDays(object sender, RoutedEventArgs e)
+    {
+        int mask = sender == Daily ? 127 : sender == Weekdays ? 31 : 96;
+        if (Read().Days == mask) return;
+        updating = true;
+        for (int i = 0; i < checks.Length; i++)
+        {
+            bool on = (mask & (1 << i)) != 0;
+            if (checks[i].IsChecked == on) continue;
+            checks[i].IsChecked = on;
+            Motion.Check(checks[i]);
+        }
+        updating = false;
+        Update();
     }
     void InitExtra() => ExtraValue.Text = Condition switch
     {
@@ -93,8 +169,8 @@ public partial class Editor : Window
             Action = Action,
             Trigger = Condition,
             Enabled = EnabledBox.IsChecked == true,
-            Start = DateOnly.FromDateTime(Day.SelectedDate ?? DateTime.Today),
-            Time = new TimeOnly(Hour.SelectedIndex, Minute.SelectedIndex, Second.SelectedIndex),
+            Start = DraftDate ?? source.Start,
+            Time = ValidClock ? new TimeOnly(Hour.Number!.Value, Minute.Number!.Value, Second.Number!.Value) : source.Time,
             Days = Condition == Trigger.Weekly ? days : 127,
             Interval = Condition == Trigger.EveryNDays ? n : 1,
             Minutes = Condition is Trigger.AfterBoot or Trigger.Idle ? n : 90,
@@ -126,29 +202,63 @@ public partial class Editor : Window
             Parameter.Visibility = V(ParamLabel.Text != ""); Browse.Visibility = V(FileKind);
             Admin.Visibility = V(Action is ActionKind.Launch or ActionKind.RestartApp);
             Force.Visibility = V(Action is ActionKind.CloseApp or ActionKind.RestartApp);
-            Days.Visibility = V(Condition == Trigger.Weekly);
+            Weekly.Visibility = V(Condition == Trigger.Weekly);
             TimeFields.Visibility = CalendarDate.Visibility = V(Condition is Trigger.Weekly or Trigger.Once or Trigger.EveryNDays);
             ExtraLabel.Text = Condition switch { Trigger.Hotkey => T("단축키   예) Ctrl+Alt+M"), Trigger.EveryNDays => T("반복 간격 (일)"), _ => T("경과 시간 (분)") };
             Extra.Visibility = V(Condition is not (Trigger.Weekly or Trigger.Once));
             var r = Read();
+            Daily.Tag = r.Days == 127 ? "Selected" : null;
+            Weekdays.Tag = r.Days == 31 ? "Selected" : null;
+            Weekend.Tag = r.Days == 96 ? "Selected" : null;
             Warn.Visibility = V(r.Power);
             Consent.Visibility = V(r.Enabled && Risk(r));
             if (!accept) Consent.IsChecked = false;
-            Help.Text = r.Monitor ? T("모든 모니터 대상 · 미검증 장비의 로그인 전 및 잠금 제어는 건너뜁니다.") :
+            Help.Text = r.Monitor ? T("모든 모니터에 적용 · 잠금·로그인 전에는 검증된 장비만 제어합니다.") :
                 r.Power ? (r.Warn ? T("예약 시각에 경고를 시작합니다. 60초 후 실행하며 1회 연기할 수 있습니다.") : T("취소 창 없이 실행합니다. 저장하지 않은 작업이 손실될 수 있습니다.")) :
                 r.Action == ActionKind.Wake ? T("PC 깨우기와 화면 켜기는 별도입니다.") : r.Action is ActionKind.Click or ActionKind.Keys ? T("현재 활성 화면에 전달됩니다. 잠금 상태에서는 건너뜁니다.") : "";
-            Summary.Text = r.When + "  ·  " + r.Label + (demo ? "  ·  " + T("모의") : "");
+            Help.Visibility = V(Help.Text.Length > 0);
             var error = Validation.All([.. state.Rules.Where(x => x.Id != r.Id), r], state.Settings);
-            if (r.Calendar && Day.SelectedDate == null) error = T("시작 날짜를 입력하세요.");
-            var next = error == null ? Planner.Next(r, DateTimeOffset.Now, TimeZoneInfo.Local, 3).ToArray() : [];
-            Preview.Text = r.Calendar ? (next.Length == 0 ? T("다음 실행 없음") : T("다음 실행  {0}", string.Join("   /   ", next.Select(o => Ui.Local(o.Due, "MM.dd(ddd) HH:mm:ss"))))) :
-                T("조건을 충족할 때 실행됩니다.");
+            if (r.Trigger == Trigger.Weekly && r.Days == 0) error = T("요일을 하나 이상 선택하세요.");
+            if (r.Calendar && DraftDate == null) error = T("시작 날짜를 입력하세요.");
+            if (r.Calendar && !ValidClock) error = T("시는 00~23, 분과 초는 00~59로 입력하세요.");
+            ReviewSummary.Text = error == null ? r.Label + "   ·   " + r.When : r.Label;
+            ShowReviewSummary();
+            var now = DateTimeOffset.Now;
+            var next = r.Calendar && error == null ? Planner.Next(r, now, TimeZoneInfo.Local, 3).ToArray() : [];
+            ShowPreview(r, now, next);
             if (error == null && r.Calendar && next.Length == 0 && r.Enabled) error = T("미래의 시각을 선택하세요.");
-            if (error == null && Consent.Visibility == Visibility.Visible && Consent.IsChecked != true) error = T("동작을 확인한 후 체크해 주세요.");
             Error.Text = error ?? "";
-            Save.IsEnabled = error == null;
+            Error.Visibility = V(error != null);
+            Save.IsEnabled = error == null && (Consent.Visibility != Visibility.Visible || Consent.IsChecked == true);
         }
         finally { updating = false; }
+    }
+    void ShowPreview(Schedule rule, DateTimeOffset now, Occurrence[] next)
+    {
+        string status = !rule.Enabled ? T("예약이 꺼져 있어 실행되지 않습니다.") : state.Paused ? T("자동화가 일시 중지되어 있습니다.") : "";
+        PreviewPanel.Visibility = V(rule.Calendar || status != "");
+        PausedHint.Text = status;
+        PausedHint.Visibility = V(status != "");
+        PreviewLine.Visibility = V(rule.Calendar);
+        Following.Visibility = V(next.Length > 1);
+        if (next.Length == 0)
+        {
+            Preview.Text = T("다음 실행 없음");
+            return;
+        }
+        string Format(Occurrence item)
+        {
+            var date = item.Due.ToLocalTime().Year == now.Year ? Ui.Local(item.Due, "MM.dd (ddd)") :
+                Ui.Local(item.Due, "yyyy-MM-dd (ddd)");
+            return date + " " + Ui.Local(item.Due, rule.Time.Second == 0 ? "HH:mm" : "HH:mm:ss");
+        }
+        var remaining = next[0].Due - now;
+        string lead = status != "" ? T("예상 시각") : T("다음 시각");
+        string eta = status != "" || remaining.TotalDays >= 1 ? "" :
+            "  ·  " + (remaining.TotalMinutes < 1 ? T("1분 이내") :
+            remaining.Hours > 0 ? T("{0}시간 {1}분 후", remaining.Hours, remaining.Minutes) : T("{0}분 후", remaining.Minutes));
+        Preview.Text = lead + "  " + Format(next[0]) + eta;
+        Following.Text = string.Join("    ·    ", next.Skip(1).Select(Format));
     }
     void FindFile(object sender, RoutedEventArgs e)
     {
@@ -159,14 +269,24 @@ public partial class Editor : Window
     {
         if (e.Key == Key.S && Keyboard.Modifiers == ModifierKeys.Control) { e.Handled = true; Commit(sender, e); }
     }
-    void Commit(object sender, RoutedEventArgs e)
+    internal void Commit(object sender, RoutedEventArgs e)
     {
         Update(true); if (!Save.IsEnabled) return;
         var r = Read();
+        // Flush date and single-digit fields even for Ctrl+S. Never save a different value.
+        Save.Focus();
+        Update(true);
+        if (!Save.IsEnabled || Read() != r) return;
         // Real schedules with a risky action use the danger style. Demo schedules only warn.
-        if (r.Enabled && Risk(r) && !Dialogs.Ask(this, T("예약 확인"),
-            r.When + " · " + r.Label + "\n" + (demo ? T("모의 모드입니다.") : T("실제로 실행되는 예약입니다.")),
-            T("저장"), demo ? DialogTone.Warning : DialogTone.Danger)) return;
+        if (r.Enabled && Risk(r))
+        {
+            if (!Dialogs.Ask(this, T("예약 확인"),
+                r.When + " · " + r.Label + "\n" + (demo ? T("모의 모드입니다.") : T("실제로 실행되는 예약입니다.")),
+                T("저장"), demo ? DialogTone.Warning : DialogTone.Danger)) return;
+            // A one-time occurrence can expire while the confirmation dialog is open.
+            Update(true);
+            if (!Save.IsEnabled || Read() != r) return;
+        }
         Saved = r; DialogResult = true;
     }
 }

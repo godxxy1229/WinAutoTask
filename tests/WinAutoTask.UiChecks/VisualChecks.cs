@@ -13,7 +13,7 @@ internal static class VisualChecks
     internal static void Timeline(System.Windows.Controls.Canvas track)
     {
         track.UpdateLayout();
-        var ring = track.Children.OfType<System.Windows.Controls.Border>()
+        var ring = track.Children.OfType<System.Windows.Controls.Button>().Select(b => b.Content).OfType<System.Windows.Controls.Border>()
             .FirstOrDefault(b => b.Child is System.Windows.Shapes.Ellipse)
             ?? throw new Exception("Missing single-schedule timeline marker");
         var background = ((SolidColorBrush)ring.Background).Color;
@@ -47,7 +47,7 @@ internal static class VisualChecks
         if (Application.Current is not App { OffscreenCheck: true } app)
             throw new InvalidOperationException("Offscreen UI check only");
         var root = (FrameworkElement)window.Content;
-        double width = window.Width, height = window.Height;
+        double width = window.Width, height = window.Height, maxHeight = window.MaxHeight;
 #pragma warning disable WPF0001 // Test-only dynamic Windows Fluent theme selection.
         var saved = window.ThemeMode;
         try
@@ -59,15 +59,29 @@ internal static class VisualChecks
                 window.ThemeMode = dark ? ThemeMode.Dark : ThemeMode.Light;
                 app.ApplyPalette(dark, contrast);
                 if (contrast && Motion.Enabled) throw new InvalidOperationException("Animations enabled in high contrast");
-                bool dialog = window is FluentDialog;
-                window.Width = scale == 2 ? dialog ? 380 : 960 : width;
-                window.Height = scale == 2 ? dialog ? 285 : 540 : height;
+                bool dialog = window is FluentDialog or Editor;
+                window.Width = scale == 2 ? window is Editor ? 430 : dialog ? 380 : 960 : width;
+                if (window is Editor) window.MaxHeight = scale == 2 ? 492 : maxHeight;
+                else window.Height = scale == 2 ? dialog ? 285 : 540 : height;
                 window.UpdateLayout();
                 if (root.FindResource("Ink") is not SolidColorBrush ink ||
                     root.FindResource("Canvas") is not SolidColorBrush canvas || ink.Color == canvas.Color ||
                     dark && ink.Color.R < canvas.Color.R ||
                     contrast && (ink.Color != SystemColors.WindowTextColor || canvas.Color != SystemColors.WindowColor))
                     throw new InvalidOperationException("Invalid foreground/background for " + mode);
+                if (window is Editor editor)
+                {
+                    foreach (FrameworkElement item in editor.Days.Children.Cast<FrameworkElement>()
+                        .Concat([editor.Save, editor.Cancel, editor.EnabledBox, editor.Day, editor.Repeat, editor.Consent]))
+                    {
+                        if (item.Visibility != Visibility.Visible) continue;
+                        var pos = item.TranslatePoint(new Point(), root);
+                        if (!item.IsVisible || item.ActualWidth < 32 || pos.X < 0 || pos.X + item.ActualWidth > root.ActualWidth + 1 ||
+                            (item == editor.Save || item == editor.Cancel || item == editor.Consent) &&
+                            (pos.Y < 0 || pos.Y + item.ActualHeight > root.ActualHeight + 1))
+                            throw new Exception($"Clipped editor control {item.Name} in {mode} at {pos} with size {item.RenderSize} inside {root.RenderSize}");
+                    }
+                }
                 if (window is FluentDialog prompt)
                 {
                     foreach (var button in new[] { prompt.PrimaryButton, prompt.CancelButton! })
@@ -78,7 +92,7 @@ internal static class VisualChecks
                             throw new InvalidOperationException($"Clipped dialog action in {mode}");
                     }
                 }
-                var panels = dialog ? Array.Empty<string>() : page == "import" ? new[] { "Modes", "Chips" } : new[] { "NavBar" };
+                var panels = dialog || page == "timeline" ? Array.Empty<string>() : page == "import" ? new[] { "Modes", "Chips" } : new[] { "NavBar" };
                 foreach (var panel in panels)
                 {
                     var group = (System.Windows.Controls.Panel)window.FindName(panel);
@@ -87,6 +101,7 @@ internal static class VisualChecks
                             throw new InvalidOperationException($"{page} {mode}: unreadable {panel} option");
                 }
                 foreach (var name in dialog ? Array.Empty<string>() : page == "import" ? new[] { "Apply", "Body" } :
+                    page == "timeline" ? new[] { "Track", "List", "TrackHint" } :
                     page == "cards" ? new[] { "ScheduleTools", "NewRule", "CardsMode", "TableMode", "Timeline" } : new[] { "BulkOn", "BulkOff", "List" })
                 {
                     if (window.FindName(name) is not FrameworkElement e || !e.IsVisible || e.ActualHeight < 1 || e.ActualWidth < 1)
@@ -111,7 +126,8 @@ internal static class VisualChecks
             window.ThemeMode = saved;
             app.ApplyPalette(false, false);
             window.Width = width;
-            window.Height = height;
+            window.MaxHeight = maxHeight;
+            if (window is not Editor) window.Height = height;
             window.UpdateLayout();
         }
 #pragma warning restore WPF0001

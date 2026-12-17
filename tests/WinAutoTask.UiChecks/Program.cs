@@ -262,7 +262,12 @@ partial class Program
         var answers = new List<string>();
         Editor? opened = null;
         Dialogs.Answer = text => { answers.Add(text); return true; };
-        w.ShowEditor = e => { opened = e; return false; };
+        w.ShowEditor = e =>
+        {
+            if (w.EditorShade.Visibility != Visibility.Visible) throw new Exception("Editor backdrop missing");
+            opened = e;
+            return false;
+        };
         var list = (DataGrid)w.FindName("List");
         var search = (TextBox)w.FindName("Search");
         var filter = (ComboBox)w.FindName("RuleFilter");
@@ -342,6 +347,7 @@ partial class Program
             // A program launch needs review. The switch opens the editor with explicit confirmation and changes nothing itself.
             Press(SwitchFor(w, launch.Id));
             if (opened == null) throw new Exception("risky switch did not open the editor");
+            if (w.EditorShade.Visibility != Visibility.Collapsed) throw new Exception("Backdrop remained after cancellation");
             if (((FrameworkElement)opened.FindName("Consent")).Visibility != Visibility.Visible || ((Button)opened.FindName("Save")).IsEnabled)
                 throw new Exception("editor opened from a switch does not require explicit confirmation");
             await Task.Delay(300);
@@ -553,6 +559,7 @@ partial class Program
         CheckLanguage(w, "home (empty)");
         CheckFirstRun(w);
         await CheckResume(w, true);
+        await CheckEditor();
         async Task<Response> Send(Request req)
         {
             var res = (await Transport.Call(req, true)).Localized();
@@ -585,7 +592,6 @@ partial class Program
         await Task.Delay(1100);
         var editor = new Editor(rule, view.Data, true) { WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000, ShowActivated = false, ShowInTaskbar = false };
         editor.Show(); await Task.Delay(450);
-        Capture(editor, "editor");
         CheckLanguage(editor, "editor");
         if (!((Button)editor.FindName("Save")).IsEnabled) throw new Exception("valid form disabled");
         ((ComboBox)editor.FindName("Kind")).SelectedIndex = (int)ActionKind.Shutdown;
@@ -675,6 +681,7 @@ partial class Program
             }
         }
         await CheckImport((await Send(new(Operation.Read))).View!.Data);
+        await CheckTimeline(w, Send);
         w.Width = 680; w.NavigateTo(0);
         await Task.Delay(400); Capture(w, "compact");
         await Send(new(Operation.Pause) { Version = (await Send(new(Operation.Read))).View!.Data.Version });

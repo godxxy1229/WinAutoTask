@@ -357,7 +357,13 @@ public partial class MainWindow : Window
         var rows = vm.Filter(Search.Text, RuleFilter.SelectedIndex, timeline);
         TimeCard.Visibility = VisibleIf(timeline);
         // The timeline lists occurrences. It has no switches, no bulk changes and no selection actions.
-        SwitchColumn.Visibility = VisibleIf(!timeline); StatusColumn.Visibility = VisibleIf(timeline);
+        if (OccurrenceColumn.Visibility != VisibleIf(timeline))
+        {
+            foreach (var column in List.Columns) column.Visibility = VisibleIf((column == OccurrenceColumn) == timeline);
+            List.HeadersVisibility = timeline ? DataGridHeadersVisibility.None : DataGridHeadersVisibility.Column;
+            List.RowHeight = timeline ? 64 : 46;
+            List.MaxHeight = timeline ? double.PositiveInfinity : 480;
+        }
         BulkGroup.Visibility = VisibleIf(!timeline);
         List.CanUserSortColumns = !timeline;
         updatingRows = true;
@@ -366,11 +372,11 @@ public partial class MainWindow : Window
             if (timeline)
             {
                 beforeTimeline ??= Selected.Select(r => r.Id).ToHashSet();
-                DrawTimeline(rows);
                 if (List.ItemsSource is not RuleRow[] old || old.Length != rows.Length ||
                     !old.Zip(rows).All(pair => pair.First.Rule == pair.Second.Rule &&
                         pair.First.Date == pair.Second.Date && pair.First.Status == pair.Second.Status))
                     List.ItemsSource = rows;
+                DrawTimeline((RuleRow[])List.ItemsSource);
             }
             else
             {
@@ -389,7 +395,8 @@ public partial class MainWindow : Window
         finally { updatingRows = false; }
         UpdateViews(rows.Length);
         BulkButtons();
-        if (timeline) ListHelp.Text = T("{0}건", rows.Length) + "  ·  " + T("지금부터 24시간 동안의 시각 예약입니다. 이 보기에서는 켜기와 끄기를 바꿀 수 없습니다.");
+        ListHelp.Visibility = VisibleIf(!timeline || rows.Length == 0);
+        if (timeline) ListHelp.Text = Filtered ? T("검색 결과가 없습니다.") : T("실행 예정 없음");
         else
         {
             int on = rows.Count(r => r.Rule.Enabled);
@@ -448,12 +455,19 @@ public partial class MainWindow : Window
     {
         if (ready && Timeline.IsChecked == true && List.ItemsSource is RuleRow[] rows) DrawTimeline(rows);
     }
+    RuleRow[]? drawnTimeline;
+    double drawnWidth;
+    long drawnMinute;
     void DrawTimeline(RuleRow[] rows)
     {
         if (vm == null || Track.ActualWidth < 100) return;
-        Track.Children.Clear();
         double width = Track.ActualWidth - 52;
         var from = vm.Now;
+        // Keep keyboard focus and open tooltips across the three-second snapshot refresh.
+        long minute = from.UtcTicks / TimeSpan.TicksPerMinute;
+        if (rows == drawnTimeline && width == drawnWidth && minute == drawnMinute) return;
+        (drawnTimeline, drawnWidth, drawnMinute) = (rows, width, minute);
+        Track.Children.Clear();
         TrackTitle.Text = T("다음 24시간   ·   {0}건", rows.Length);
         void Place(FrameworkElement el, double x, double y)
         {
@@ -480,19 +494,22 @@ public partial class MainWindow : Window
             text.SetResourceReference(ForegroundProperty, "Muted");
             Place(text, x - 26, 45);
         }
-        // Sub-pixel neighbours share a marker. The ordered grid retains every individual item.
-        var groups = rows.Where(row => row.Date.HasValue)
-            .GroupBy(row => (int)((row.Date!.Value - from).TotalHours * width / 24 / 24));
+        var groups = TimelineLayout.Group(rows, from, width);
+        double hitWidth = TimelineLayout.HitWidth(width);
+        TrackHint.Visibility = VisibleIf(groups.Count < rows.Length);
         foreach (var group in groups)
         {
-            var entry = group.First();
-            bool power = group.Any(x => x.Rule.Power);
-            int count = group.Count();
-            string label = string.Join("\n", group.Select(r => r.Next + "  " + r.Rule.Name + " · " + r.Rule.Label));
-            var mark = new Border { CornerRadius = new(power ? 4 : 11), Width = 22, Height = 22, ToolTip = label,
-                BorderThickness = new(2), UseLayoutRounding = false };
+            var entries = rows[group.Start..group.End];
+            bool power = entries.Any(x => x.Rule.Power);
+            int count = entries.Length;
+            string label = string.Join("\n", entries.Take(5).Select(r => r.Next + "  " + r.Rule.Name +
+                (r.Rule.Name == r.Rule.Label ? "" : " · " + r.Rule.Label)));
+            if (count > 5) label += "\n" + T("외 {0}건", count - 5);
+            double size = count > 1 ? Math.Min(26, hitWidth - 2) : 22;
+            var mark = new Border { CornerRadius = new(power ? 5 : size / 2), Width = size, Height = size,
+                BorderThickness = new(count > 1 && !power ? 0 : 2), UseLayoutRounding = false };
             mark.SetResourceReference(BorderBrushProperty, power ? "Alert" : "Blue");
-            mark.SetResourceReference(BackgroundProperty, power ? "Hint" : "Tint");
+            mark.SetResourceReference(BackgroundProperty, power ? "Hint" : count > 1 ? "Blue" : "Tint");
             if (!power && count == 1)
             {
                 // A font's bullet sits on its baseline. Center a geometric dot in the ring instead.
@@ -506,17 +523,34 @@ public partial class MainWindow : Window
                 var content = new TextBlock
                 {
                     Text = count > 1 ? count.ToString(Ui.Culture) : "!",
-                    FontSize = count > 99 ? 9 : 12,
+                    FontSize = count > 99 ? 10 : 13,
                     FontWeight = FontWeights.SemiBold,
                     VerticalAlignment = VerticalAlignment.Center,
                     HorizontalAlignment = HorizontalAlignment.Center
                 };
-                content.SetResourceReference(ForegroundProperty, power ? "Alert" : "Blue");
+                content.SetResourceReference(ForegroundProperty, power ? "Alert" : "Card");
                 mark.Child = content;
             }
-            AutomationProperties.SetName(mark, label);
-            Place(mark, (entry.Date!.Value - from).TotalHours * width / 24 - mark.Width / 2, axis - mark.Height / 2);
+            var button = new Button { Style = (Style)FindResource("TimelineButton"), Content = mark, Width = hitWidth,
+                ToolTip = new TextBlock { Text = label, MaxWidth = 360, TextWrapping = TextWrapping.Wrap } };
+            AutomationProperties.SetName(button, T("{0}건", count) + "  " + label);
+            button.Click += (_, _) => HighlightOccurrences(entries);
+            Place(button, group.Center - button.Width / 2, axis - button.Height / 2);
         }
+    }
+    void HighlightOccurrences(RuleRow[] entries)
+    {
+        if (Timeline.IsChecked != true || !List.Items.Contains(entries[0])) return;
+        updatingRows = true;
+        try
+        {
+            List.SelectedItems.Clear();
+            foreach (var row in entries) List.SelectedItems.Add(row);
+        }
+        finally { updatingRows = false; }
+        List.ScrollIntoView(entries[0]);
+        if (List.ItemContainerGenerator.ContainerFromItem(entries[0]) is DataGridRow first)
+            first.BringIntoView();
     }
     void Filter(object sender, RoutedEventArgs e) { if (ready) ShowList(); }
     async void HistoryFilterChanged(object sender, SelectionChangedEventArgs e) { if (ready) { page = 0; await Refresh(true); } }

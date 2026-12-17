@@ -1,5 +1,5 @@
 <Application x:Class="WinAutoTask.Desktop.App" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
- xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" ThemeMode="System">
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:l="clr-namespace:WinAutoTask.Desktop" ThemeMode="System">
  <Application.Resources>
   <SolidColorBrush x:Key="Canvas" Color="#F9F9F9"/>
   <SolidColorBrush x:Key="Rail" Color="#F3F3F3"/>
@@ -16,6 +16,51 @@
   <SolidColorBrush x:Key="SelectedNav" Color="#E5E5E5"/>
   <SolidColorBrush x:Key="SelectedInk" Color="#1A1A1A"/>
   <SolidColorBrush x:Key="SelectedAccent" Color="#0067C0"/>
+  <ControlTemplate x:Key="SwitchTrack" TargetType="CheckBox">
+   <StackPanel Background="Transparent" MinHeight="32" Orientation="Horizontal">
+    <Grid Width="40" Height="20" VerticalAlignment="Center">
+     <Border x:Name="Track" CornerRadius="10" BorderThickness="1.5" BorderBrush="{DynamicResource Muted}"/>
+     <Border x:Name="ActiveFill" CornerRadius="10" Background="{DynamicResource Blue}" Opacity="0"/>
+     <Grid x:Name="Thumb" Width="12" Height="12" HorizontalAlignment="Left" Margin="4,0">
+      <Ellipse x:Name="Dot" RenderTransformOrigin="0.5,0.5" Fill="{DynamicResource Muted}"/>
+     </Grid>
+    </Grid>
+    <TextBlock x:Name="Word" Text="{l:T 꺼짐}" Margin="9,0,0,0" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource Muted}"/>
+   </StackPanel>
+   <ControlTemplate.Triggers>
+    <Trigger Property="IsMouseOver" Value="True">
+     <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource Ink}"/>
+     <Setter TargetName="Track" Property="Background" Value="{DynamicResource Tint}"/>
+    </Trigger>
+    <Trigger Property="IsChecked" Value="True">
+     <Setter TargetName="ActiveFill" Property="Opacity" Value="1"/>
+     <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right"/>
+     <Setter TargetName="Dot" Property="Fill" Value="{DynamicResource Card}"/>
+     <Setter TargetName="Word" Property="Text" Value="{l:T 켜짐}"/>
+     <Setter TargetName="Word" Property="Foreground" Value="{DynamicResource Ink}"/>
+    </Trigger>
+    <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
+     <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource SelectedInk}"/>
+     <Setter TargetName="Track" Property="Background" Value="Transparent"/>
+     <Setter TargetName="Word" Property="Foreground" Value="{DynamicResource SelectedInk}"/>
+     <Setter TargetName="ActiveFill" Property="Background" Value="{DynamicResource SelectedAccent}"/>
+    </DataTrigger>
+    <MultiDataTrigger>
+     <MultiDataTrigger.Conditions>
+      <Condition Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True"/>
+      <Condition Binding="{Binding IsChecked, RelativeSource={RelativeSource Self}}" Value="False"/>
+     </MultiDataTrigger.Conditions>
+     <Setter TargetName="Dot" Property="Fill" Value="{DynamicResource SelectedInk}"/>
+    </MultiDataTrigger>
+    <MultiDataTrigger>
+     <MultiDataTrigger.Conditions>
+      <Condition Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True"/>
+      <Condition Binding="{Binding IsChecked, RelativeSource={RelativeSource Self}}" Value="True"/>
+     </MultiDataTrigger.Conditions>
+     <Setter TargetName="Dot" Property="Fill" Value="{DynamicResource SelectedRow}"/>
+    </MultiDataTrigger>
+   </ControlTemplate.Triggers>
+  </ControlTemplate>
   <ControlTemplate x:Key="DialogButton" TargetType="Button">
    <Grid>
     <Border CornerRadius="6" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"/>

@@ -21,55 +21,7 @@
    <Setter Property="AutomationProperties.Name" Value="{Binding Toggle}"/>
    <Setter Property="ToolTip" Value="{Binding SwitchTip}"/>
    <EventSetter Event="Click" Handler="SwitchClick"/>
-   <Setter Property="Template">
-    <Setter.Value>
-     <ControlTemplate TargetType="l:ScheduleSwitch">
-      <StackPanel Background="Transparent" MinHeight="32" Orientation="Horizontal">
-       <Grid Width="40" Height="20" VerticalAlignment="Center">
-        <Border x:Name="Track" CornerRadius="10" BorderThickness="1.5" BorderBrush="{DynamicResource Muted}"/>
-        <Border x:Name="ActiveFill" CornerRadius="10" Background="{DynamicResource Blue}" Opacity="0"/>
-        <Grid x:Name="Thumb" Width="12" Height="12" HorizontalAlignment="Left" Margin="4,0">
-         <Ellipse x:Name="Dot" RenderTransformOrigin="0.5,0.5" Fill="{DynamicResource Muted}"/>
-        </Grid>
-       </Grid>
-       <TextBlock x:Name="Word" Text="{l:T 꺼짐}" Margin="9,0,0,0" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource Muted}"/>
-      </StackPanel>
-      <ControlTemplate.Triggers>
-       <Trigger Property="IsMouseOver" Value="True">
-        <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource Ink}"/>
-        <Setter TargetName="Track" Property="Background" Value="{DynamicResource Tint}"/>
-       </Trigger>
-       <Trigger Property="IsChecked" Value="True">
-        <Setter TargetName="ActiveFill" Property="Opacity" Value="1"/>
-        <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right"/>
-        <Setter TargetName="Dot" Property="Fill" Value="{DynamicResource Card}"/>
-        <Setter TargetName="Word" Property="Text" Value="{l:T 켜짐}"/>
-        <Setter TargetName="Word" Property="Foreground" Value="{DynamicResource Ink}"/>
-       </Trigger>
-       <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
-        <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource SelectedInk}"/>
-        <Setter TargetName="Track" Property="Background" Value="Transparent"/>
-        <Setter TargetName="Word" Property="Foreground" Value="{DynamicResource SelectedInk}"/>
-        <Setter TargetName="ActiveFill" Property="Background" Value="{DynamicResource SelectedAccent}"/>
-       </DataTrigger>
-       <MultiDataTrigger>
-        <MultiDataTrigger.Conditions>
-         <Condition Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True"/>
-         <Condition Binding="{Binding IsChecked, RelativeSource={RelativeSource Self}}" Value="False"/>
-        </MultiDataTrigger.Conditions>
-        <Setter TargetName="Dot" Property="Fill" Value="{DynamicResource SelectedInk}"/>
-       </MultiDataTrigger>
-       <MultiDataTrigger>
-        <MultiDataTrigger.Conditions>
-         <Condition Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True"/>
-         <Condition Binding="{Binding IsChecked, RelativeSource={RelativeSource Self}}" Value="True"/>
-        </MultiDataTrigger.Conditions>
-        <Setter TargetName="Dot" Property="Fill" Value="{DynamicResource SelectedRow}"/>
-       </MultiDataTrigger>
-      </ControlTemplate.Triggers>
-     </ControlTemplate>
-    </Setter.Value>
-   </Setter>
+   <Setter Property="Template" Value="{StaticResource SwitchTrack}"/>
   </Style>
   <Style x:Key="ScheduleCell" TargetType="DataGridCell">
    <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
@@ -116,6 +68,43 @@
     </Style></Setter.Value>
    </Setter>
   </Style>
+  <Style x:Key="TimelineButton" TargetType="Button">
+   <Setter Property="Height" Value="32"/>
+   <Setter Property="MinHeight" Value="0"/>
+   <Setter Property="MinWidth" Value="0"/>
+   <Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardRing}"/>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="Button">
+      <Grid x:Name="Surface" Background="Transparent">
+       <Ellipse x:Name="Halo" Fill="{DynamicResource Tint}" Visibility="Collapsed"/>
+       <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+      </Grid>
+      <ControlTemplate.Triggers>
+       <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Halo" Property="Visibility" Value="Visible"/></Trigger>
+       <Trigger Property="IsPressed" Value="True"><Setter TargetName="Surface" Property="Opacity" Value=".7"/></Trigger>
+      </ControlTemplate.Triggers>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+  </Style>
+  <DataTemplate x:Key="TimelineRow" DataType="{x:Type l:RuleRow}">
+   <Grid Margin="10,0" Background="Transparent" ToolTip="{Binding CardName}" AutomationProperties.Name="{Binding CardName}">
+    <Grid.ColumnDefinitions><ColumnDefinition Width="112"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+    <StackPanel VerticalAlignment="Center">
+     <TextBlock Text="{Binding CardTime}" FontSize="19" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular"/>
+     <TextBlock Text="{Binding OccurrenceDay}" FontSize="12" Opacity=".8"/>
+    </StackPanel>
+    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,10,0">
+     <TextBlock Text="{Binding Rule.Name}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
+     <TextBlock Text="{Binding OccurrenceDetail}" Margin="0,3,0,0" TextTrimming="CharacterEllipsis" FontSize="13" Opacity=".8"/>
+    </StackPanel>
+    <Border Grid.Column="2" VerticalAlignment="Center" Padding="10,4" CornerRadius="12" Background="{DynamicResource Rail}">
+     <TextBlock Text="{Binding Status}" Foreground="{DynamicResource Ink}" FontSize="12"/>
+    </Border>
+   </Grid>
+  </DataTemplate>
   <DataTemplate x:Key="EventRow">
    <Grid Margin="0,10">
     <Grid.ColumnDefinitions><ColumnDefinition Width="80"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -384,6 +373,7 @@
       <StackPanel>
        <TextBlock x:Name="TrackTitle" Style="{StaticResource H2}"/>
        <Canvas x:Name="Track" Height="74" ClipToBounds="True" SizeChanged="TrackSizeChanged" AutomationProperties.Name="{l:T '24시간 예약 분포'}"/>
+       <TextBlock x:Name="TrackHint" Style="{StaticResource Sub}" Visibility="Collapsed" Text="{l:T '숫자를 눌러 묶인 예약을 확인하세요.'}"/>
       </StackPanel>
      </Border>
      <!-- Selection actions appear only while rows are selected and never on the timeline.
@@ -424,7 +414,8 @@
            <l:ScheduleSwitch Style="{StaticResource Switch}" Tag="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=DataGridRow}}" IsEnabled="{Binding Tag, RelativeSource={RelativeSource AncestorType=DataGrid}, FallbackValue=False}" IsChecked="{Binding Rule.Enabled, Mode=OneWay}" Margin="10,0,8,0"/>
           </DataTemplate></DataGridTemplateColumn.CellTemplate>
          </DataGridTemplateColumn>
-         <DataGridTextColumn x:Name="StatusColumn" Header="{l:T 상태}" Binding="{Binding Status}" Width="74" Visibility="Collapsed"/>
+         <DataGridTemplateColumn x:Name="OccurrenceColumn" Header="{l:T '앞으로 24시간'}" Width="*" Visibility="Collapsed"
+          CellTemplate="{StaticResource TimelineRow}" CanUserResize="False" CanUserSort="False"/>
          <DataGridTextColumn Header="{l:T 이름}" Binding="{Binding Rule.Name}" Width="*" MinWidth="120"/>
          <DataGridTextColumn Header="{l:T 동작}" Binding="{Binding Rule.Label}" Width="130"/>
          <DataGridTextColumn Header="{l:T 반복}" Binding="{Binding Rule.When}" Width="175"/>
@@ -555,5 +546,6 @@
     </StackPanel>
    </StackPanel>
   </ScrollViewer>
+  <Border x:Name="EditorShade" Grid.ColumnSpan="2" Panel.ZIndex="100" Background="#40000000" Visibility="Collapsed"/>
  </Grid>
 </Window>

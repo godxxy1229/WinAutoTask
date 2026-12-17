@@ -25,7 +25,10 @@ Automatic rechecks on upgrades. Choose a manual option to remain independent of 
 
 ## First schedule
 
-Try a recurring **Turn displays off** schedule. Choose days and a time, then check the upcoming dates. Use **Turn on after saving** if the rule is ready. Check for overlapping tasks in Windows or other apps before selecting **Resume automation**. Review the proposed states before importing.
+1. In **New schedule**, type the hour, minute and second or use the arrows. You can also paste a 24-hour time such as `18:30` or `18:30:15` into any time field.
+2. Choose **Weekly** and select **Daily**, **Weekdays** or **Weekends**. Use the round day buttons to add or remove individual days.
+3. Choose an action such as **Turn displays off** and check the upcoming dates. Leave the top-right switch on to enable the schedule when you select **Save** or press **Ctrl+S**.
+4. Saving leaves paused automation paused. Check for overlapping tasks in Windows or other apps before selecting **Resume automation**.
 
 ![Schedule editor with weekdays, time and upcoming dates in demo mode](images/editor-en.png)
 
@@ -35,7 +38,8 @@ Try a recurring **Turn displays off** schedule. Choose days and a time, then che
 
 - Select a **card** to edit it. Use **⋯** on the card to duplicate or delete it. Click its **switch** or focus it and press **Space** to change one schedule while keeping time order.
 - Use **⋯** at the top to turn all schedules on or off, import or export. Select the **magnifying glass** or press **Ctrl+F** to search and filter. Select the magnifying glass again to clear filters. Bulk changes only affect matching schedules. A row can disappear when it no longer matches the status filter.
-- In **[list view](images/selection-en.png)**, select a column header to sort or use **Ctrl** or **Shift** to select multiple rows. Newly imported schedules are selected here. Choose the **clock** icon for a read-only timeline of the next 24 hours.
+- In **[list view](images/selection-en.png)**, select a column header to sort or use **Ctrl** or **Shift** to select multiple rows. Newly imported schedules are selected here.
+- Select the **[clock icon](images/timeline-en.png)** to see the next 24 hours. A number groups nearby times on the timeline. For example, select **2** to highlight both the 21:00 and 21:25 rows. Each schedule keeps its own time.
 - Press **Esc** to cancel a confirmation. Switches, checkboxes and tabs change instantly when Windows animations are off or high contrast is on.
 - **Export** saves all schedules and shared preferences as JSON, even with filters applied. History and display approvals are excluded. Files may contain paths, key combinations and notifications. Keep secrets and personal information out of schedules.
 - **Import** adds TXT or JSON schedules to your current list. Duplicates are excluded. Expired or conflicting schedules stay off. Check for separate Windows tasks left by an earlier program.

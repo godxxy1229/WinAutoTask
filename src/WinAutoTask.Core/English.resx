@@ -170,7 +170,6 @@
   <data name="모두 꺼진 상태로 추가" xml:space="preserve"><value>Add all turned off</value></data>
   <data name="모두 일시 중지" xml:space="preserve"><value>Pause all</value></data>
   <data name="모드를 바꾸면 아래 결과가 바로 다시 계산됩니다. 어떤 모드도 자동화를 재개하지 않습니다." xml:space="preserve"><value>Changing the mode recalculates the results below right away. No mode resumes automation.</value></data>
-  <data name="모든 모니터 대상 · 미검증 장비의 로그인 전 및 잠금 제어는 건너뜁니다." xml:space="preserve"><value>Applies to all monitors · control while signed out or locked is skipped on unverified hardware.</value></data>
   <data name="모든 예약과 설정을 JSON 파일 하나로 저장합니다." xml:space="preserve"><value>Save every schedule and setting to one JSON file.</value></data>
   <data name="모든 예약을 꺼진 상태로 추가합니다. 검토한 뒤 예약 목록의 스위치로 켜세요." xml:space="preserve"><value>Adds every schedule turned off. Review them, then use the switches in the schedule list to turn them on.</value></data>
   <data name="모의" xml:space="preserve"><value>Demo</value></data>
@@ -655,4 +654,18 @@
   <data name="언어를 변경하면 설정 창이 다시 열립니다." xml:space="preserve"><value>The window reopens when you change languages.</value></data>
   <data name="하루 1회 자동 백업 · 수동 백업 포함 최신 1개 보관" xml:space="preserve"><value>Daily backup · Only the latest automatic or manual backup is kept.</value></data>
   <data name="복원하면 예약, 설정, 기록을 교체하고 자동화를 중지합니다." xml:space="preserve"><value>Restoring replaces schedules, settings and history, and pauses automation.</value></data>
+  <data name="{0} 늘리기" xml:space="preserve"><value>Increase {0}</value></data>
+  <data name="{0} 줄이기" xml:space="preserve"><value>Decrease {0}</value></data>
+  <data name="{0} 입력 (00~{1}) · ↑ ↓ 조절" xml:space="preserve"><value>{0} (00–{1}) · Adjust with ↑ ↓</value></data>
+  <data name="반복 요일" xml:space="preserve"><value>Repeat on</value></data>
+  <data name="요일을 하나 이상 선택하세요." xml:space="preserve"><value>Select at least one day.</value></data>
+  <data name="시는 00~23, 분과 초는 00~59로 입력하세요." xml:space="preserve"><value>Enter an hour from 00 to 23 and minutes and seconds from 00 to 59.</value></data>
+  <data name="예약이 꺼져 있어 실행되지 않습니다." xml:space="preserve"><value>This schedule is off and will not run.</value></data>
+  <data name="자동화가 일시 중지되어 있습니다." xml:space="preserve"><value>Automation is paused.</value></data>
+  <data name="예상 시각" xml:space="preserve"><value>Preview</value></data>
+  <data name="1분 이내" xml:space="preserve"><value>within a minute</value></data>
+  <data name="{0}시간 {1}분 후" xml:space="preserve"><value>in {0} h {1} min</value></data>
+  <data name="{0}분 후" xml:space="preserve"><value>in {0} min</value></data>
+  <data name="모든 모니터에 적용 · 잠금·로그인 전에는 검증된 장비만 제어합니다." xml:space="preserve"><value>All displays · Only verified devices work while locked or signed out.</value></data>
+  <data name="숫자를 눌러 묶인 예약을 확인하세요." xml:space="preserve"><value>Select a number to highlight grouped schedules.</value></data>
 </root>
