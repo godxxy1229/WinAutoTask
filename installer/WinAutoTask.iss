@@ -1,7 +1,7 @@
 ﻿; WinAutoTask machine-wide installer (Inno Setup 6.4 or later).
 ; Compile with:
 ;   ISCC /DAppSource=<absolute app folder> /DOutputRoot=<absolute output folder> /DVariant=Lite|Offline
-;        /DRuntimeUrl=<official .NET 10 Desktop Runtime x64 URL> /DRuntimeHash=<sha256> /DAppVersion=0.2.0-beta.3 WinAutoTask.iss
+;        /DRuntimeUrl=<official .NET 10 Desktop Runtime x64 URL> /DRuntimeHash=<sha256> /DAppVersion=0.2.0-beta.4 WinAutoTask.iss
 ; RuntimeUrl and RuntimeHash are required only for the Lite variant.
 
 #if Ver < EncodeVer(6, 4, 0)
@@ -17,7 +17,7 @@
   #define Variant "Lite"
 #endif
 #ifndef AppVersion
-  #define AppVersion "0.2.0-beta.3"
+  #define AppVersion "0.2.0-beta.4"
 #endif
 #if Variant == "Lite"
   #ifndef RuntimeUrl
@@ -116,6 +116,24 @@ english.HelperFailed=A WinAutoTask setup step failed (code %1). Details: %2
 korean.HelperFailed=WinAutoTask 설치 단계가 실패했습니다(코드 %1). 자세한 내용: %2
 english.RuntimeMissing=WinAutoTask needs the .NET 10 Desktop Runtime (x64).%n%nDownload the official runtime from Microsoft, verify it and install it now?
 korean.RuntimeMissing=WinAutoTask를 실행하려면 .NET 10 데스크톱 런타임(x64)이 필요합니다.%n%nMicrosoft 공식 런타임을 지금 내려받아 확인한 뒤 설치할까요?
+#if Variant == "Lite"
+english.RuntimeTitle=Preparing .NET 10 Desktop Runtime (x64)
+korean.RuntimeTitle=.NET 10 데스크톱 런타임(x64) 준비
+english.RuntimeDownload=Downloading the runtime from Microsoft and checking the file.
+korean.RuntimeDownload=Microsoft에서 런타임을 내려받고 파일을 확인합니다.
+english.RuntimeCanceled=Download canceled. Select Install to try again.
+korean.RuntimeCanceled=다운로드를 취소했습니다. 다시 시도하려면 설치를 누르세요.
+english.RuntimeNext=WinAutoTask setup will continue automatically.
+korean.RuntimeNext=이 단계가 끝나면 WinAutoTask 설치가 자동으로 이어집니다.
+english.RuntimeChecking=Verifying the Microsoft signature…
+korean.RuntimeChecking=Microsoft 디지털 서명을 확인하는 중입니다…
+english.RuntimeInstalling=Installing .NET 10 Desktop Runtime (x64)…
+korean.RuntimeInstalling=.NET 10 데스크톱 런타임(x64)을 설치하는 중입니다…
+english.RuntimeWait=This may take a few minutes. Please keep this window open.
+korean.RuntimeWait=몇 분 정도 걸릴 수 있습니다. 이 창을 닫지 말고 기다려 주세요.
+english.RuntimeConfirming=Checking that the runtime is ready…
+korean.RuntimeConfirming=런타임 설치 결과를 확인하는 중입니다…
+#endif
 english.RuntimeDeclined=The .NET 10 Desktop Runtime (x64) is required. Install it or use WinAutoTask-Offline-x64.exe, then run setup again. For an unattended download, add /DownloadRuntime=yes.
 korean.RuntimeDeclined=.NET 10 데스크톱 런타임(x64)이 필요합니다. 런타임을 설치하거나 WinAutoTask-Offline-x64.exe를 사용한 뒤 설치를 다시 실행하세요. 무인 설치에서 내려받으려면 /DownloadRuntime=yes를 추가하세요.
 english.RuntimeDownloadFailed=The .NET runtime could not be downloaded or its SHA-256 check failed: %1
@@ -148,6 +166,9 @@ Filename: "{app}\WinAutoTask.Desktop.exe"; Parameters: "--live"; Description: "{
 const
   HelperName = 'WinAutoTask.Setup.exe';
   ExitInstallFailed = 20;
+#if Variant == "Lite"
+  RuntimeName = 'windowsdesktop-runtime-win-x64.exe';
+#endif
 
 var
   TempHelper: String;
@@ -155,6 +176,10 @@ var
   FailureExitCode: Integer;
   FailureMessage: String;
   OperatorPage: TInputQueryWizardPage;
+#if Variant == "Lite"
+  RuntimeDownloadPage: TDownloadWizardPage;
+  RuntimeProgress: TOutputMarqueeProgressWizardPage;
+#endif
 
 { The setup process may run under a different account after UAC. Suggest the
   user of this Windows session, then pass only the account the admin reviewed. }
@@ -211,6 +236,15 @@ procedure InitializeWizard;
 var
   UserName, Domain: String;
 begin
+#if Variant == "Lite"
+  { An interactive installation can also specify /Operator. }
+  if not WizardSilent then
+  begin
+    RuntimeDownloadPage := CreateDownloadPage(CustomMessage('RuntimeTitle'), CustomMessage('RuntimeDownload'), nil);
+    RuntimeDownloadPage.ShowBaseNameInsteadOfUrl := True;
+    RuntimeProgress := CreateOutputMarqueeProgressPage(CustomMessage('RuntimeTitle'), CustomMessage('RuntimeNext'));
+  end;
+#endif
   if WizardSilent or (Trim(ExpandConstant('{param:Operator|}')) <> '') then
     Exit;
   OperatorPage := CreateInputQueryPage(wpLicense, CustomMessage('OperatorTitle'),
@@ -373,20 +407,59 @@ begin
     Exit;
   end;
   try
-    DownloadTemporaryFile('{#RuntimeUrl}', 'windowsdesktop-runtime-win-x64.exe', '{#LowerCase(RuntimeHash)}', nil);
+    if WizardSilent then
+      DownloadTemporaryFile('{#RuntimeUrl}', RuntimeName, '{#LowerCase(RuntimeHash)}', nil)
+    else
+    begin
+      RuntimeDownloadPage.Clear;
+      RuntimeDownloadPage.Add('{#RuntimeUrl}', RuntimeName, '{#LowerCase(RuntimeHash)}');
+      RuntimeDownloadPage.Show;
+      try
+        RuntimeDownloadPage.Download;
+      finally
+        RuntimeDownloadPage.Hide;
+      end;
+    end;
   except
     Result := FmtMessage(CustomMessage('RuntimeDownloadFailed'), [GetExceptionMessage]);
+    if not WizardSilent then
+      if RuntimeDownloadPage.AbortedByUser then Result := CustomMessage('RuntimeCanceled');
     Exit;
   end;
-  Installer := ExpandConstant('{tmp}\windowsdesktop-runtime-win-x64.exe');
-  if not HasMicrosoftSignature(Installer) then
+  Installer := ExpandConstant('{tmp}\') + RuntimeName;
+  { The runtime's quiet installer does not report a reliable completion percentage. }
+  if not WizardSilent then
   begin
-    Result := CustomMessage('RuntimeUntrusted');
-    Exit;
+    RuntimeProgress.SetText(CustomMessage('RuntimeChecking'), '');
+    RuntimeProgress.Show;
   end;
-  if not Exec(Installer, '/install /quiet /norestart', '', SW_SHOW, ewWaitUntilTerminated, Code) or
-     ((Code <> 0) and (Code <> 3010) and (Code <> 1641)) or not DesktopRuntimePresent then
-    Result := FmtMessage(CustomMessage('RuntimeInstallFailed'), [IntToStr(Code)]);
+  try
+    if not HasMicrosoftSignature(Installer) then
+    begin
+      Result := CustomMessage('RuntimeUntrusted');
+      Exit;
+    end;
+    if not WizardSilent then
+    begin
+      RuntimeProgress.SetText(CustomMessage('RuntimeInstalling'), CustomMessage('RuntimeWait'));
+      RuntimeProgress.Animate;
+    end;
+    if not Exec(Installer, '/install /quiet /norestart', '', SW_SHOW, ewWaitUntilTerminated, Code) or
+       ((Code <> 0) and (Code <> 3010) and (Code <> 1641)) then
+    begin
+      Result := FmtMessage(CustomMessage('RuntimeInstallFailed'), [IntToStr(Code)]);
+      Exit;
+    end;
+    if not WizardSilent then
+    begin
+      RuntimeProgress.SetText(CustomMessage('RuntimeConfirming'), '');
+      RuntimeProgress.Animate;
+    end;
+    if not DesktopRuntimePresent then
+      Result := FmtMessage(CustomMessage('RuntimeInstallFailed'), [IntToStr(Code)]);
+  finally
+    if not WizardSilent then RuntimeProgress.Hide;
+  end;
 end;
 #endif
 

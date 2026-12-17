@@ -30,7 +30,7 @@ public partial class Editor : Window
         Language = Ui.Xml;
         InitializeComponent();
         Width = Math.Min(Width, SystemParameters.WorkArea.Width); Height = Math.Min(Height, SystemParameters.WorkArea.Height);
-        Title = Heading.Text = this.enabling ? T("예약 켜기 확인") : old ? T("예약 편집") : T("새 예약");
+        Title = this.enabling ? T("예약 켜기 확인") : old ? T("예약 편집") : T("새 예약");
         EnableNotice.Visibility = V(this.enabling);
         var t = DateTime.Now.AddMinutes(10);
         source = r == null ? new Schedule { Name = Korean.ActionName(ActionKind.MonitorOff), Time = new TimeOnly(t.Hour, t.Minute), Enabled = true } :
@@ -66,11 +66,12 @@ public partial class Editor : Window
         var original = Read();
         Closing += (_, e) =>
         {
-            if (Saved == null && Read() != original && MessageBox.Show(this, T("저장하지 않은 편집 내용을 버릴까요?"), T("편집 취소"),
-                MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) e.Cancel = true;
+            if (Saved == null && Read() != original &&
+                !Dialogs.Ask(this, T("편집 취소"), T("저장하지 않은 편집 내용을 버릴까요?"), T("버리기"), DialogTone.Warning, T("계속 편집"))) e.Cancel = true;
         };
         Loaded += (_, _) =>
         {
+            Motion.Dialog(this);
             if (this.enabling && Consent.Visibility == Visibility.Visible) { Consent.BringIntoView(); Consent.Focus(); return; }
             RuleName.Focus(); RuleName.SelectAll();
         };
@@ -162,8 +163,10 @@ public partial class Editor : Window
     {
         Update(true); if (!Save.IsEnabled) return;
         var r = Read();
-        if (r.Enabled && Risk(r) && MessageBox.Show(this, T("{0} · {1}\n{2}\n저장하시겠습니까?", r.When, r.Label, demo ? T("모의 모드입니다.") : T("실제로 실행되는 예약입니다.")),
-            T("예약 확인"), MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        // Real schedules with a risky action use the danger style. Demo schedules only warn.
+        if (r.Enabled && Risk(r) && !Dialogs.Ask(this, T("예약 확인"),
+            r.When + " · " + r.Label + "\n" + (demo ? T("모의 모드입니다.") : T("실제로 실행되는 예약입니다.")),
+            T("저장"), demo ? DialogTone.Warning : DialogTone.Danger)) return;
         Saved = r; DialogResult = true;
     }
 }

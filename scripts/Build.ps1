@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$Output='artifacts\beta3',
+    [string]$Output='artifacts\beta4',
     [string]$Compiler=(Join-Path $env:LOCALAPPDATA 'WinAutoTaskBuild\Inno6\ISCC.exe')
 )
 $ErrorActionPreference='Stop'
@@ -50,9 +50,11 @@ try {
         $images=Join-Path $guides 'images'
         New-Item -ItemType Directory -Path $images -Force | Out-Null
         Copy-Item -LiteralPath 'docs\guide.md','docs\guide.ko.md' -Destination $guides
-        foreach($image in 'home-en','home-ko','editor-en','editor-ko','start-en','start-ko',
-            'schedules-en','schedules-ko','import-en','import-ko'){
-            Copy-Item -LiteralPath "docs\images\$image.png" -Destination $images
+        foreach($image in 'home','editor','start','schedules','import','selection','resume','history',
+            'settings','diagnostics','timeline','cards-dark','cards-narrow','cards-contrast'){
+            foreach($lang in 'en','ko'){
+                Copy-Item -LiteralPath "docs\images\$image-$lang.png" -Destination $images
+            }
         }
         if($variant -eq 'Offline'){
             $packages=if($env:NUGET_PACKAGES){$env:NUGET_PACKAGES}else{Join-Path $env:USERPROFILE '.nuget\packages'}

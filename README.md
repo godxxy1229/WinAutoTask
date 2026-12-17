@@ -1,14 +1,17 @@
 # WinAutoTask
 
-[한국어](README.ko.md) · [Download](https://github.com/godxxy1229/WinAutoTask/releases) · [User guide and troubleshooting](docs/guide.md) · [MIT](LICENSE)
+[한국어](README.ko.md) · [Screenshots](#screenshots) · [Download](https://github.com/godxxy1229/WinAutoTask/releases) · [User guide and troubleshooting](docs/guide.md) · [MIT](LICENSE)
 
 Schedule display power, programs and reminders on Windows. The service keeps track of schedules after you close the settings window.
 
-![WinAutoTask Home in demo mode showing service status, the next schedule and today's activity](docs/images/home-en.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/cards-dark-en.png">
+  <img src="docs/images/schedules-en.png" alt="Schedule cards showing times, weekdays and on/off switches">
+</picture>
 
 ## Choose an installer
 
-This guide covers **0.2.0-beta.3**. Check the version under [Releases](https://github.com/godxxy1229/WinAutoTask/releases) and download one installer.
+This guide covers **0.2.0-beta.4**. Check which version is available under [Releases](https://github.com/godxxy1229/WinAutoTask/releases) and download one installer.
 
 | Windows x64 | Installer |
 | --- | --- |
@@ -19,8 +22,53 @@ This guide covers **0.2.0-beta.3**. Check the version under [Releases](https://g
 
 1. Double-click the installer and approve the administrator prompt. Choose the Windows user who will manage schedules as the **operator account**. That user can edit without signing out or restarting.
 2. Select **Create schedule** on the [Home screen](docs/images/start-en.png). Choose an action and time, [preview the next three runs](docs/images/editor-en.png) and save.
-3. Automation starts **paused**. Turn on only the schedules you want, then select **Resume automation**.
+3. Automation starts **paused**. Turn on only the schedules you want, select **Resume automation** and check the count in the [confirmation dialog](docs/images/resume-en.png).
 
-Use [Schedules](docs/images/schedules-en.png) to switch schedules on or off and export your configuration as JSON. The [import preview](docs/images/import-en.png) shows what will turn on and what needs individual review.
+Select a [schedule card](docs/images/schedules-en.png) to edit it. Use [list view](docs/images/selection-en.png) for multiple selections or **⋯** at the top to [preview an import](docs/images/import-en.png) or export JSON.
 
 > This is an unsigned beta. Test it on a spare PC. Never use it for medical equipment, patient monitoring, life support or other safety-critical systems.
+
+## Screenshots
+
+These screenshots use demo schedules. Select an image to view it at full size.
+
+| Home · Service status and next run | Timeline · Next 24 hours |
+| --- | --- |
+| [![Home · Service status and next run](docs/images/home-en.png)](docs/images/home-en.png) | [![Timeline · Next 24 hours](docs/images/timeline-en.png)](docs/images/timeline-en.png) |
+
+<details>
+<summary>First run, editor, multiple selection and import</summary>
+
+| First schedule | Editor and upcoming runs |
+| --- | --- |
+| [![First schedule](docs/images/start-en.png)](docs/images/start-en.png) | [![Editor and upcoming runs](docs/images/editor-en.png)](docs/images/editor-en.png) |
+
+| List and bulk changes | TXT and JSON import preview |
+| --- | --- |
+| [![List and bulk changes](docs/images/selection-en.png)](docs/images/selection-en.png) | [![TXT and JSON import preview](docs/images/import-en.png)](docs/images/import-en.png) |
+
+</details>
+
+<details>
+<summary>History, settings, diagnostics and resuming automation</summary>
+
+| History · Results | Settings · Options and language |
+| --- | --- |
+| [![History · Results](docs/images/history-en.png)](docs/images/history-en.png) | [![Settings · Options and language](docs/images/settings-en.png)](docs/images/settings-en.png) |
+
+| Diagnostics · Resources and backup | Resume confirmation |
+| --- | --- |
+| [![Diagnostics · Resources and backup](docs/images/diagnostics-en.png)](docs/images/diagnostics-en.png) | [![Resume confirmation](docs/images/resume-en.png)](docs/images/resume-en.png) |
+
+</details>
+
+<details>
+<summary>Dark mode, high contrast and narrow windows</summary>
+
+| Dark mode | Simulated high contrast |
+| --- | --- |
+| [![Dark mode](docs/images/cards-dark-en.png)](docs/images/cards-dark-en.png) | [![Simulated high contrast](docs/images/cards-contrast-en.png)](docs/images/cards-contrast-en.png) |
+
+[See the single-column layout in a narrow window](docs/images/cards-narrow-en.png)
+
+</details>

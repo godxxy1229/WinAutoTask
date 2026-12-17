@@ -10,6 +10,38 @@ namespace WinAutoTask.UiChecks;
 // The compact 192-dpi render simulates the logical area of a 1920x1080 display at 200%.
 internal static class VisualChecks
 {
+    internal static void Timeline(System.Windows.Controls.Canvas track)
+    {
+        track.UpdateLayout();
+        var ring = track.Children.OfType<System.Windows.Controls.Border>()
+            .FirstOrDefault(b => b.Child is System.Windows.Shapes.Ellipse)
+            ?? throw new Exception("Missing single-schedule timeline marker");
+        var background = ((SolidColorBrush)ring.Background).Color;
+        foreach (int dpi in new[] { 96, 120, 144, 168, 192 })
+        {
+            // Measure the centre of the rendered dot independently of the font and antialiasing.
+            double scale = dpi / 96d, center = ring.ActualWidth * scale / 2;
+            int n = (int)Math.Ceiling(center * 2);
+            var bitmap = new RenderTargetBitmap(n, n, dpi, dpi, PixelFormats.Pbgra32);
+            bitmap.Render(ring);
+            byte[] pixels = new byte[n * n * 4];
+            bitmap.CopyPixels(pixels, n * 4, 0);
+            double weight = 0, dx = 0, dy = 0;
+            for (int y = 0; y < n; y++)
+            for (int x = 0; x < n; x++)
+            {
+                double u = x + .5 - center, v = y + .5 - center;
+                if (u * u + v * v > 36 * scale * scale) continue; // exclude the outer ring
+                int i = (y * n + x) * 4;
+                int w = Math.Abs(pixels[i] - background.B) + Math.Abs(pixels[i+1] - background.G) + Math.Abs(pixels[i+2] - background.R);
+                weight += w; dx += u * w; dy += v * w;
+            }
+            if (weight == 0 || Math.Abs(dx / weight) > .5 || Math.Abs(dy / weight) > .5)
+                throw new Exception($"Timeline dot displaced at {dpi} dpi: ({dx / weight:F2}, {dy / weight:F2})");
+        }
+        Console.WriteLine("PASS geometric timeline dot centered within half a pixel at 100/125/150/175/200%");
+    }
+
     internal static void Run(Window window, string page, string output, string suffix)
     {
         if (Application.Current is not App { OffscreenCheck: true } app)
@@ -26,15 +58,27 @@ internal static class VisualChecks
                 int scale = mode == "200pct" ? 2 : 1;
                 window.ThemeMode = dark ? ThemeMode.Dark : ThemeMode.Light;
                 app.ApplyPalette(dark, contrast);
-                window.Width = scale == 2 ? 960 : width;
-                window.Height = scale == 2 ? 540 : height;
+                if (contrast && Motion.Enabled) throw new InvalidOperationException("Animations enabled in high contrast");
+                bool dialog = window is FluentDialog;
+                window.Width = scale == 2 ? dialog ? 380 : 960 : width;
+                window.Height = scale == 2 ? dialog ? 285 : 540 : height;
                 window.UpdateLayout();
                 if (root.FindResource("Ink") is not SolidColorBrush ink ||
                     root.FindResource("Canvas") is not SolidColorBrush canvas || ink.Color == canvas.Color ||
                     dark && ink.Color.R < canvas.Color.R ||
                     contrast && (ink.Color != SystemColors.WindowTextColor || canvas.Color != SystemColors.WindowColor))
                     throw new InvalidOperationException("Invalid foreground/background for " + mode);
-                var panels = page == "import" ? new[] { "Modes", "Chips" } : new[] { "NavBar" };
+                if (window is FluentDialog prompt)
+                {
+                    foreach (var button in new[] { prompt.PrimaryButton, prompt.CancelButton! })
+                    {
+                        var pos = button.TranslatePoint(new Point(), root);
+                        if (!button.IsVisible || button.ActualWidth < 1 || pos.X < 0 || pos.Y < 0 ||
+                            pos.X + button.ActualWidth > root.ActualWidth + 1 || pos.Y + button.ActualHeight > root.ActualHeight + 1)
+                            throw new InvalidOperationException($"Clipped dialog action in {mode}");
+                    }
+                }
+                var panels = dialog ? Array.Empty<string>() : page == "import" ? new[] { "Modes", "Chips" } : new[] { "NavBar" };
                 foreach (var panel in panels)
                 {
                     var group = (System.Windows.Controls.Panel)window.FindName(panel);
@@ -42,7 +86,8 @@ internal static class VisualChecks
                         if (option.IsVisible && option.IsChecked != true && option.Foreground is SolidColorBrush fg && fg.Color != ink.Color)
                             throw new InvalidOperationException($"{page} {mode}: unreadable {panel} option");
                 }
-                foreach (var name in page == "import" ? new[] { "Apply", "Body" } : new[] { "BulkOn", "BulkOff", "List" })
+                foreach (var name in dialog ? Array.Empty<string>() : page == "import" ? new[] { "Apply", "Body" } :
+                    page == "cards" ? new[] { "ScheduleTools", "NewRule", "CardsMode", "TableMode", "Timeline" } : new[] { "BulkOn", "BulkOff", "List" })
                 {
                     if (window.FindName(name) is not FrameworkElement e || !e.IsVisible || e.ActualHeight < 1 || e.ActualWidth < 1)
                         throw new InvalidOperationException($"{page} {mode}: missing {name}");

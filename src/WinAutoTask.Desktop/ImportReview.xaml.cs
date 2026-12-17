@@ -130,7 +130,7 @@ public partial class ImportReview : Window
         }
         ModeKeep.IsChecked = true;
         SizeChanged += (_, _) => Fit();
-        Loaded += (_, _) => { Fit(); ModeKeep.Focus(); };
+        Loaded += (_, _) => { Fit(); ModeKeep.Focus(); Motion.Dialog(this); };
         ready = true;
         Recalculate(this, new RoutedEventArgs());
     }

@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$Output='artifacts\beta3')
+param([string]$Output='artifacts\beta4')
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 $prev=$env:WAT_TEST_LANGUAGE
@@ -27,6 +27,18 @@ try {
     }
     $app=Join-Path $out 'app'
     Copy-Item -LiteralPath (Join-Path $target 'Offline\app') -Destination $app -Recurse
+    $report=Join-Path $out 'countdown.txt'
+    $check=Start-Process -FilePath (Join-Path $app 'WinAutoTask.Agent.exe') -ArgumentList '--check-countdown' -WindowStyle Hidden -PassThru -RedirectStandardOutput $report
+    try {
+        if (!$check.WaitForExit(60000)) {
+            $check.Kill()
+            throw 'Offline countdown check timed out'
+        }
+        $check.WaitForExit()
+        $lines=Get-Content -LiteralPath $report
+        $lines
+        if ($check.ExitCode -ne 0 -or !($lines -match '^PASS countdown check')) {throw 'Offline countdown check failed'}
+    } finally { $check.Dispose() }
     # Test the published libraries without modifying the installer payload.
     foreach($ext in 'exe','dll','deps.json','runtimeconfig.json'){
         Copy-Item -LiteralPath (Join-Path $harness "WinAutoTask.UiChecks.$ext") -Destination $app

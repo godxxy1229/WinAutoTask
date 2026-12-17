@@ -9,18 +9,25 @@ namespace WinAutoTask.Agent;
 static class Program
 {
     [STAThread]
-    static void Main()
+    static int Main(string[] args)
     {
+        // Offline countdown check. No mutex, tray, service connection or device action.
+        if (args is ["--check-countdown", ..])
+        {
+            ApplicationConfiguration.Initialize();
+            return CountdownCheck.Run();
+        }
         // Never dispatch interactive jobs with an elevated installer's privileges.
         using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent())
             if (new System.Security.Principal.WindowsPrincipal(identity).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator))
-                return;
+                return 0;
         using var mutex = new Mutex(false, @"Local\WinAutoTask.Agent", out bool created);
-        if (!created) return;
+        if (!created) return 0;
         I18n.Refresh();
         ApplicationConfiguration.Initialize();
         using var tray = new Tray();
         Application.Run(tray);
+        return 0;
     }
 }
 sealed class Hotkeys : NativeWindow, IDisposable
@@ -313,46 +320,5 @@ sealed class Tray : ApplicationContext
             icons.Clear();
         }
         base.Dispose(disposing);
-    }
-}
-static class Countdown
-{
-    public static async Task<DialogResult> ShowAsync(Dispatch job, CancellationToken ct)
-    {
-        using var font = new Font(I18n.IsKorean ? "Malgun Gothic" : "Segoe UI", 12);
-        using var form = new Form
-        {
-            Text = T("WinAutoTask · 전원 예약"),
-            StartPosition = FormStartPosition.CenterScreen,
-            TopMost = true,
-            FormBorderStyle = FormBorderStyle.FixedDialog,
-            MaximizeBox = false,
-            MinimizeBox = false,
-            ClientSize = new Size(440, 185),
-            Padding = new Padding(18),
-            AutoScaleMode = AutoScaleMode.Dpi
-        };
-        var label = new Label { Dock = DockStyle.Fill, Font = font, TextAlign = ContentAlignment.MiddleCenter };
-        var row = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 48, FlowDirection = FlowDirection.RightToLeft };
-        var cancel = new Button { Text = T("이번 예약 취소"), AutoSize = true, MinimumSize = new Size(150, 40) };
-        var defer = new Button { Text = T("10분 연기"), AutoSize = true, MinimumSize = new Size(120, 40), Enabled = !job.Deferred };
-        row.Controls.AddRange([cancel, defer]); form.Controls.Add(label); form.Controls.Add(row);
-        form.CancelButton = cancel;
-        var done = new TaskCompletionSource<DialogResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        cancel.Click += (_, _) => done.TrySetResult(DialogResult.Cancel);
-        defer.Click += (_, _) => done.TrySetResult(DialogResult.Retry);
-        form.FormClosed += (_, _) => done.TrySetResult(DialogResult.Cancel);
-        string action = T(job.Rule.Label);
-        form.Show(); cancel.Focus();
-        while (!done.Task.IsCompleted)
-        {
-            if (ct.IsCancellationRequested || !SessionActions.Available) return DialogResult.Abort;
-            var seconds = (int)Math.Ceiling((job.Expires - DateTimeOffset.UtcNow).TotalSeconds);
-            if (seconds <= 0) return DialogResult.OK;
-            string message = T("{0}초 후 {1} 예정입니다.\n현재 작업을 저장하세요.", seconds, action);
-            if (label.Text != message) label.Text = message;
-            await Task.Delay(150);
-        }
-        return await done.Task;
     }
 }

@@ -14,7 +14,7 @@ namespace WinAutoTask.UiChecks;
 
 // Runs a dedicated sandbox, renders only our own WPF visual tree and never calls a device API.
 // WAT_TEST_LANGUAGE=ko|en selects the language for this process only. The saved preference is never written.
-class Program
+partial class Program
 {
     static string output = "", suffix = "";
     static bool korean = true;
@@ -163,6 +163,7 @@ class Program
             if (SignOut(all)) throw new Exception("next step asks to sign out or restart: " + what);
             if (!korean && Hangul(all)) throw new Exception("untranslated next step: " + all);
         }
+        CheckOrder(Make(fresh));
         Expect(Make(fresh), null, "clean install");
         Expect(Make(fresh, diag: Mode("Normal", "")), null, "clean install with diagnostics");
         Expect(Make(fresh, agent: false), "tray", "tray offline");
@@ -191,11 +192,11 @@ class Program
         static string L(string ko, string en) => korean ? ko : en;
         return
         [
-            new() { Name = L("회의실 디스플레이 켜기", "Meeting room display on"), Action = ActionKind.MonitorOn, Time = At(25), Enabled = true },
+            new() { Name = L("회의실 디스플레이 켜기", "Meeting room display on"), Action = ActionKind.MonitorOn, Time = At(25), Days = 31, Enabled = true },
             new() { Name = L("휴식 알림", "Break reminder"), Action = ActionKind.Notice, Value = L("잠시 쉬어 가세요. 자리를 비울 때는 화면을 잠가 주세요.", "Time for a short break. Please lock your screen if you leave."), Time = At(70), Enabled = true },
-            new() { Name = L("회의실 볼륨 30%", "Meeting room volume 30%"), Action = ActionKind.Volume, Value = "30", Time = At(130), Enabled = true },
-            new() { Name = L("로비 디스플레이 끄기", "Lobby display off"), Action = ActionKind.MonitorOff, Time = At(215), Enabled = true },
-            new() { Name = L("주간 점검 알림", "Weekly check reminder"), Action = ActionKind.Notice, Value = L("주간 점검 시간입니다.", "Time for the weekly check."), Time = At(300), Enabled = false }
+            new() { Name = L("회의실 볼륨 30%", "Meeting room volume 30%"), Action = ActionKind.Volume, Value = "30", Time = At(130), Days = 21, Enabled = true },
+            new() { Name = L("로비 디스플레이 끄기", "Lobby display off"), Action = ActionKind.MonitorOff, Time = At(215), Days = 10, Enabled = true },
+            new() { Name = L("주간 점검 알림", "Weekly check reminder"), Action = ActionKind.Notice, Value = L("주간 점검 시간입니다.", "Time for the weekly check."), Time = At(300), Days = 16, Enabled = false }
         ];
     }
     static async Task Until(Func<bool> condition, int milliseconds, string failure)
@@ -292,11 +293,51 @@ class Program
             var weekly = s.Rules.First(r => r.Action == ActionKind.Notice && !r.Enabled);
             var reminder = s.Rules.First(r => r.Action == ActionKind.Notice && r.Enabled);
 
-            // A quick-enable schedule switches at once without a dialog.
-            Press(SwitchFor(w, weekly.Id));
+            ((RadioButton)w.FindName("CardsMode")).IsChecked = true;
+            search.Clear();
+            var cards = (ItemsControl)w.FindName("RuleCards");
+            if (!Visible(w, "PausedLabel")) throw new Exception("Cards do not indicate that the service is paused");
+            var originalCards = cards.Items.Cast<RuleRow>().ToArray();
+            var quick = Child<ScheduleSwitch>(CardFor(cards, reminder.Id))!;
+            quick.BringIntoView();
+            w.UpdateLayout();
+            Pointer(w, quick);
+            await Settle(x => !On(x, reminder.Id), "card switch did not disable");
+            if (opened != null || answers.Count > 0 || !originalCards.SequenceEqual(cards.Items.Cast<RuleRow>()))
+                throw new Exception("Card switch opened an editor or moved a card");
+            AccessibleToggle(quick);
+            await Settle(x => On(x, reminder.Id), "accessible card switch did not enable");
+            var risky = Child<ScheduleSwitch>(CardFor(cards, launch.Id))!;
+            AccessibleToggle(risky);
+            if (opened == null || risky.IsChecked == true || On(await Read(), launch.Id))
+                throw new Exception("Risky card skipped review");
+            opened = null;
+            ((RadioButton)w.FindName("TableMode")).IsChecked = true;
+            if (!SwitchFor(w, reminder.Id).IsChecked.GetValueOrDefault() || !(await Read()).Paused)
+                throw new Exception("Switch state or pause changed between views");
+            Console.WriteLine("PASS card pointer, accessible toggle, risk review and shared table state");
+
+            // The original bug involved DataGrid's pointer handling, not just the Click handler.
+            var rows = list.Items.OfType<RuleRow>().ToArray();
+            var selected = rows.Where(row => row.Rule.Id != weekly.Id).Take(2).ToArray();
+            foreach (var row in selected) list.SelectedItems.Add(row);
+            await Task.Delay(240);
+            var target = SwitchFor(w, weekly.Id);
+            Pointer(w, target, dragAway: true);
+            if (target.IsChecked != false || !selected.SequenceEqual(list.SelectedItems.OfType<RuleRow>()))
+                throw new Exception("Dragging away changed the switch or selection");
+            await Task.Delay(150);
+            list.UpdateLayout();
+            Pointer(w, target);
             await Settle(x => On(x, weekly.Id), "switch did not turn the schedule on");
             if (SwitchFor(w, weekly.Id).IsChecked != true) throw new Exception("switch does not show the saved state");
-            if (answers.Count != 0 || opened != null) throw new Exception("quick-enable switch asked for confirmation");
+            if (answers.Count != 0 || opened != null)
+                throw new Exception($"Unexpected prompt on quick-enable (editor={opened != null}): " + string.Join(" | ", answers));
+
+            if (!rows.SequenceEqual(list.Items.OfType<RuleRow>()) || !selected.SequenceEqual(list.SelectedItems.OfType<RuleRow>()))
+                throw new Exception("A switch moved rows, rebuilt the grid or changed the selection");
+            list.SelectedItems.Clear();
+            Console.WriteLine("PASS switch: drag cancel, click, multi-selection and row identity across saves");
 
             // A program launch needs review. The switch opens the editor with explicit confirmation and changes nothing itself.
             Press(SwitchFor(w, launch.Id));
@@ -320,7 +361,7 @@ class Program
             answers.Clear();
 
             // Turning off is always instant, including after the failure.
-            Press(SwitchFor(w, weekly.Id));
+            AccessibleToggle(SwitchFor(w, weekly.Id));
             await Settle(x => !On(x, weekly.Id), "switch did not turn the schedule off");
 
             // Search narrows bulk changes to the rows shown.
@@ -349,6 +390,7 @@ class Program
             Press(w, "BulkOn");
             await Settle(x => On(x, weekly.Id), "eligible schedule not turned on by the filtered bulk action");
             var bulk = await Read();
+            if (list.Items.OfType<RuleRow>().Any(r => r.Rule.Enabled)) throw new Exception("Saved row still in the off filter");
             if (On(bulk, launch.Id)) throw new Exception("bulk action turned on a schedule that needs review");
             if (!bulk.Paused) throw new Exception("bulk action resumed automation");
             foreach (var r in beforeFilter.Rules.Where(r => !offIds.Contains(r.Id)))
@@ -360,6 +402,9 @@ class Program
             // Selection actions appear only with a selection and keep the selection across saves.
             list.SelectedItems.Clear(); w.UpdateLayout();
             if (Visible(w, "SelectionGroup")) throw new Exception("selection actions shown without a selection");
+            // Exercise the same live view used by an explicit column header sort.
+            list.Items.SortDescriptions.Add(new("Rule.Name", System.ComponentModel.ListSortDirection.Descending));
+            var sorted = list.Items.OfType<RuleRow>().ToArray();
             list.SelectedItem = list.Items.OfType<RuleRow>().First(r => r.Rule.Id == reminder.Id); w.UpdateLayout();
             if (!Visible(w, "SelectionGroup") || !((Button)w.FindName("EditButton")).IsEnabled) throw new Exception("selection actions missing for one selected row");
             Press(w, "SelectedOff");
@@ -368,9 +413,13 @@ class Program
             if (!list.SelectedItems.OfType<RuleRow>().Any(r => r.Rule.Id == reminder.Id)) throw new Exception("selection lost after a save");
             Press(w, "SelectedOn");
             await Settle(x => On(x, reminder.Id), "selected turn-on did not apply");
+            if (list.Items.SortDescriptions.Count != 1 || !sorted.SequenceEqual(list.Items.OfType<RuleRow>()))
+                throw new Exception("Explicit header sort lost on save");
+            list.Items.SortDescriptions.Clear();
             list.SelectedItems.Add(list.Items.OfType<RuleRow>().First(r => r.Rule.Id == weekly.Id)); w.UpdateLayout();
             if (((Button)w.FindName("EditButton")).IsEnabled || ((Button)w.FindName("CopyButton")).IsEnabled) throw new Exception("edit or copy enabled for several rows");
             if (!korean && Shown(w).FirstOrDefault(Hangul) is { } bad && bad != "한국어") throw new Exception("untranslated schedules text: " + bad);
+            Console.WriteLine("PASS accessible toggle persisted, header sort preserved and filtered changes removed");
 
             // Use the actual Schedules buttons and modal Apply, bypassing only the native file pickers.
             search.Text = launch.Name;
@@ -414,6 +463,7 @@ class Program
                     !imported.Rules.Single(r => r.Name == extra.Name).Enabled || On(imported, launch.Id))
                     throw new Exception("incorrect import state: " + string.Join(" ", answers));
                 await send(new(Operation.Save) { Version = imported.Version, Rules = original.Rules, Settings = original.Settings });
+                await Until(() => list.Items.Count == original.Rules.Length, 8000, "import fixture still displayed after cleanup");
                 Console.WriteLine("PASS filtered full export, modal import, duplicate exclusion, settings and paused state");
             }
             finally
@@ -502,6 +552,7 @@ class Program
         Capture(w, "empty");
         CheckLanguage(w, "home (empty)");
         CheckFirstRun(w);
+        await CheckResume(w, true);
         async Task<Response> Send(Request req)
         {
             var res = (await Transport.Call(req, true)).Localized();
@@ -525,6 +576,7 @@ class Program
         CheckBanner(w, "home (paused)");
         CheckLanguage(w, "home (paused)");
         Capture(w, "home-paused");
+        await CheckResume(w, false);
         view = (await Send(new(Operation.Read))).View!;
         var time = DateTime.Now.AddSeconds(5);
         var rule = new Schedule { Name = korean ? "대기 화면 끄기" : "Idle display off", Start = DateOnly.FromDateTime(time), Time = new(time.Hour, time.Minute, time.Second), Enabled = true };
@@ -561,34 +613,50 @@ class Program
                     if (!Visible(w, name)) throw new Exception(name + " hidden on a populated home");
                 foreach (var name in new[] { "Onboarding", "NextStepCard" })
                     if (Visible(w, name)) throw new Exception(name + " shown while automation runs normally");
-                if (((ItemsControl)w.FindName("Upcoming")).Items.Count < 1) throw new Exception("today card is not populated");
+                var today = ((ItemsControl)w.FindName("Upcoming")).Items.Cast<ShortRow>().ToArray();
+                if (Visible(w, "HomeEmpty") != (today.Length == 0) || today.Intersect(new Dashboard(final).Recent).Any())
+                    throw new Exception("Today repeats a completed run or has an inconsistent empty state");
                 CheckBanner(w, "home (populated)");
             }
             if (idx == 1)
             {
-                // The normal populated Schedules tab: switches, bulk buttons and no selection.
+                if (!Visible(w, "RuleCards") || Visible(w, "TablePanel") || Visible(w, "Actions") || Visible(w, "Filters"))
+                    throw new Exception("Default card view shows extra tools");
+                VisualChecks.Run(w, "cards", output, suffix);
+                CheckCardLayout(w);
+                ((RadioButton)w.FindName("TableMode")).IsChecked = true;
+                ((ToggleButton)w.FindName("SearchOptions")).IsChecked = true;
+                await Task.Delay(200);
+                // The table keeps selection actions, switches, import/export and bulk changes.
                 foreach (var name in new[] { "BulkOn", "BulkOff" })
                     if (!Visible(w, name)) throw new Exception(name + " hidden on the schedules tab");
                 if (Visible(w, "SelectionGroup") || Visible(w, "NoteBar")) throw new Exception("selection actions or a stale note shown without a selection");
+                var grid = (DataGrid)w.FindName("List");
+                grid.SelectedIndex = 2;
+                await Task.Delay(240);
+                Capture(w, "selection");
                 VisualChecks.Run(w, "schedules", output, suffix);
+                grid.SelectedItems.Clear();
                 await CheckSchedules(w, Send);
                 // Keep a selection to prove the timeline hides selection actions.
                 var list = (DataGrid)w.FindName("List");
                 await Until(() => list.Items.Count > 0, 6000, "schedule list empty");
                 list.SelectedItem = list.Items[0];
-                var timeline = (CheckBox)w.FindName("Timeline");
+                var picked = ((RuleRow)list.SelectedItem).Rule.Id;
+                var timeline = (RadioButton)w.FindName("Timeline");
                 timeline.IsChecked = true;
-                timeline.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
                 await Task.Delay(250);
                 Capture(w, "timeline");
+                VisualChecks.Timeline((Canvas)w.FindName("Track"));
                 if (((Canvas)w.FindName("Track")).Children.Count < 12) throw new Exception("timeline empty");
                 if (((DataGridColumn)list.Columns[0]).Visibility == Visibility.Visible && list.Columns[0] is DataGridTemplateColumn)
                     throw new Exception("timeline shows switches");
                 foreach (var name in new[] { "BulkGroup", "SelectionGroup" })
                     if (Visible(w, name)) throw new Exception(name + " shown on the timeline");
-                timeline.IsChecked = false;
-                timeline.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+                ((RadioButton)w.FindName("TableMode")).IsChecked = true;
+                if (!list.SelectedItems.OfType<RuleRow>().Any(r => r.Rule.Id == picked)) throw new Exception("Timeline dropped table selection");
                 list.SelectedItems.Clear();
+                ((RadioButton)w.FindName("CardsMode")).IsChecked = true;
             }
             if (idx == 2 && !Visible(w, "Retention")) throw new Exception("history retention explanation hidden");
             if (idx == 4 && final.Diagnostics is { } diag && !((TextBlock)w.FindName("BackupInfo")).Text.Contains(I18n.T("보관 중 {0}개", diag.Backups.Length)))

@@ -11,6 +11,8 @@ public partial class App : Application
 {
     // WPF also queues startup for a test dispatcher that never calls Application.Run.
     internal bool OffscreenCheck { get; init; }
+    public App() => Motion.Register();
+    internal bool Contrast { get; private set; }
     Mutex? mutex;
     readonly List<(EventWaitHandle, RegisteredWaitHandle)> handles = [];
     [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int processId);
@@ -62,14 +64,19 @@ public partial class App : Application
     }
     internal void ApplyPalette(bool dark, bool highContrast)
     {
+        Contrast = highContrast;
         string[] keys = ["Canvas", "Rail", "Card", "Ink", "Muted", "Line", "Tint", "Blue", "Good", "Alert", "Hint"];
-        string[] colors = dark ? ["191D25", "151922", "232A36", "F2F6FF", "B6C4D9", "374154", "1F3856", "92C6FF", "74DDAD", "FFA48B", "3F3027"] :
-            ["F4F6FA", "EDF1F7", "FFFFFF", "19253A", "52637A", "DDE3ED", "E0EDFC", "1558AD", "127457", "A23C1F", "FEF3DD"];
+        string[] colors = dark ? ["202020", "1C1C1C", "2B2B2B", "FAFAFA", "C6C6C6", "404040", "243F52", "60CDFF", "74DDAD", "FFA48B", "3F3027"] :
+            ["F9F9F9", "F3F3F3", "FFFFFF", "1A1A1A", "606060", "E5E5E5", "E5F1FB", "0067C0", "127457", "A23C1F", "FEF3DD"];
         Brush[] high = [SystemColors.WindowBrush,SystemColors.WindowBrush,SystemColors.WindowBrush,SystemColors.WindowTextBrush,
             SystemColors.WindowTextBrush,SystemColors.WindowTextBrush,SystemColors.WindowBrush,SystemColors.HotTrackBrush,
             SystemColors.WindowTextBrush,SystemColors.WindowTextBrush,SystemColors.WindowBrush];
         for (int i = 0; i < keys.Length; i++) Resources[keys[i]] = highContrast ? high[i] :
             new SolidColorBrush((Color)ColorConverter.ConvertFromString("#" + colors[i]));
+        Resources["SelectedRow"] = highContrast ? SystemColors.HighlightBrush : Resources["Tint"];
+        Resources["SelectedNav"] = highContrast ? SystemColors.HighlightBrush : Resources["Line"];
+        Resources["SelectedInk"] = highContrast ? SystemColors.HighlightTextBrush : Resources["Ink"];
+        Resources["SelectedAccent"] = highContrast ? SystemColors.HighlightTextBrush : Resources["Blue"];
     }
     protected override void OnExit(ExitEventArgs e)
     {

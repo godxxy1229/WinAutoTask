@@ -49,12 +49,12 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/Test-Package.ps1
-          ./scripts/Test-Transport.ps1 -AppDirectory artifacts/beta3/Offline/app -TraceGc
-          ./scripts/Test-Transport.ps1 -AppDirectory artifacts/beta3/Offline/app -TraceGc -TestGen0MiB 10
+          ./scripts/Test-Transport.ps1 -AppDirectory artifacts/beta4/Offline/app -TraceGc
+          ./scripts/Test-Transport.ps1 -AppDirectory artifacts/beta4/Offline/app -TraceGc -TestGen0MiB 10
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Windows-x64
-          path: artifacts/beta3/release/*
+          path: artifacts/beta4/release/*
           if-no-files-found: error
           retention-days: 10
   install:
@@ -72,6 +72,8 @@ jobs:
           - { first: Offline, source: clean }
           - { first: Setup, source: beta.1 }
           - { first: Offline, source: beta.2 }
+          - { first: Setup, source: beta.3 }
+          - { first: Offline, source: beta.3 }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -101,6 +103,21 @@ jobs:
           ref: c48f2e83c13654d8c0268dfd7e50fe5a175af9d9
           path: previous
           persist-credentials: false
+      - name: Verify published beta 3 for a same-edition upgrade
+        if: matrix.source == 'beta.3'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FIRST: ${{ matrix.first }}
+        run: |
+          $hashes = @{
+            Setup = 'af693f92778c2384b6a6d80db37a6dab3b9583a09c8d5d47c1c57db921e5aa3e'
+            Offline = '0604af9409aa42a8b58a2ac3a50a3b4e065303ed65dc26e9129f820918884a2b'
+          }
+          $file = "WinAutoTask-$env:FIRST-x64.exe"
+          gh release download v0.2.0-beta.3 --pattern $file --dir previous
+          if ($LASTEXITCODE) { exit 1 }
+          if ((Get-FileHash "previous/$file").Hash -ne $hashes[$env:FIRST]) { throw 'Beta 3 SHA-256 mismatch' }
       - name: Rebuild the previous revision
         if: matrix.source == 'beta.2'
         shell: pwsh
@@ -116,7 +133,12 @@ jobs:
           $options = @{ Release = 'candidate'; First = $env:FIRST }
           if ($env:SOURCE -ne 'clean') {
               $options.PreviousVersion = "0.2.0-$env:SOURCE"
-              $options.Previous = if ($env:SOURCE -eq 'beta.1') { 'previous/WinAutoTask-Offline-x64.exe' } else { 'previous/artifacts/beta2/release/WinAutoTask-Setup-x64.exe' }
+              $options.Previous = switch ($env:SOURCE) {
+                  'beta.1' { 'previous/WinAutoTask-Offline-x64.exe' }
+                  'beta.2' { 'previous/artifacts/beta2/release/WinAutoTask-Setup-x64.exe' }
+                  'beta.3' { "previous/WinAutoTask-$env:FIRST-x64.exe" }
+                  default  { throw 'Unknown upgrade source' }
+              }
           }
           ./scripts/Check-Installer.ps1 @options
   provenance:

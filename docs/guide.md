@@ -18,9 +18,12 @@ Try a recurring **Turn displays off** schedule. Choose days and a time, then che
 
 ## Schedules and imports
 
-![Schedules and switches in demo mode](images/schedules-en.png)
+![Demo schedule cards showing times and weekdays](images/schedules-en.png)
 
-- Switch individual schedules on or off. Bulk actions apply to the current search results and status filter. Return from the 24-hour timeline to the list to use these controls.
+- Select a **card** to edit it. Use **⋯** on the card to duplicate or delete it. Click its **switch** or focus it and press **Space** to change one schedule while keeping time order.
+- Use **⋯** at the top to turn all schedules on or off, import or export. Select the **magnifying glass** or press **Ctrl+F** to search and filter. Select the magnifying glass again to clear filters. Bulk changes only affect matching schedules. A row can disappear when it no longer matches the status filter.
+- In **[list view](images/selection-en.png)**, select a column header to sort or use **Ctrl** or **Shift** to select multiple rows. Newly imported schedules are selected here. Choose the **clock** icon for a read-only timeline of the next 24 hours.
+- Press **Esc** to cancel a confirmation. Switches, checkboxes and tabs change instantly when Windows animations are off or high contrast is on.
 - **Export** saves all schedules and shared preferences as JSON, even with filters applied. History and display approvals are excluded. Files may contain paths, key combinations and notifications. Keep secrets and personal information out of schedules.
 - **Import** adds TXT or JSON schedules to your current list. Duplicates are excluded. Expired or conflicting schedules stay off. Check for separate Windows tasks left by an earlier program.
 
@@ -73,10 +76,14 @@ Run setup again to upgrade. Use Windows **Installed apps** to uninstall. Data is
 | What you see | What to do |
 | --- | --- |
 | **Connected**, no schedules | Create a schedule or import settings. Setup pauses automation, including on upgrades. Review enabled schedules before resuming. |
+| The [resume dialog](images/resume-en.png) says no schedules are on | **Resume** clears the pause without enabling any schedules. To prepare schedules first, choose **Cancel**, turn them on in **Schedules**, then resume. |
+| The standard edition asks for .NET at launch | Repair .NET 10 Desktop Runtime (x64) or install the offline edition. The standard edition needs the desktop runtime for the settings window and tray, and the base .NET 10 runtime for the service and setup helper. |
 | **Read-only** | Ask an administrator to add your account directly to the local `WinAutoTask Operators` group. Select **Check again**. Beta 3 checks direct assignments on each request. |
 | Tray unavailable | Start the tray from Home as the user signed into the local console. Do not elevate the tray. |
 | **Disconnected** | Check the WinAutoTask service in Windows Services. If using an older beta, close the app and upgrade the service and desktop together. |
 | Pause record mismatch or clock warning | Keep automation paused. Review Diagnostics, the system clock and enabled schedules before resuming. |
+
+Closing the settings window leaves the service and tray running. To stop scheduled actions, choose **Pause all → Until resumed manually**. **Add schedule → Close program** requests that programs matching the selected EXE path close. Allowing forced termination can discard unsaved work.
 
 Double-click the installer and approve the prompt. Setup suggests the user signed into this Windows session when available. Verify that this person should manage automation on this PC. If the field is empty or another user needs access, enter their `PC\name` or `DOMAIN\name`. Existing operators keep access. Direct assignments work in the current session. Changes inside a nested group may still depend on a refreshed Windows token.
 
@@ -96,9 +103,9 @@ Use Windows x64, PowerShell 7.4+, .NET 10 SDK and Inno Setup 6.7.4. Run the comm
 ./scripts/Get-Compiler.ps1
 ./scripts/Build.ps1
 ./scripts/Test-Package.ps1
-./scripts/Test-Transport.ps1 -AppDirectory artifacts/beta3/Offline/app
+./scripts/Test-Transport.ps1 -AppDirectory artifacts/beta4/Offline/app
 ```
 
-The build uses locked NuGet dependencies, runs tests, and places both installers in `artifacts/beta3/release`. For another run choose a new directory with `-Output artifacts/trial2` for build and package tests. `Check-Installer.ps1` is restricted to a disposable GitHub-hosted Windows runner. Use `Measure.ps1 -Hours 72` and later `-Hours 720` on a dedicated test machine for long-duration observation.
+The build uses locked NuGet dependencies, runs tests, and places both installers in `artifacts/beta4/release`. For another run choose a new directory with `-Output artifacts/trial2` for build and package tests. `Check-Installer.ps1` is restricted to a disposable GitHub-hosted Windows runner. Use `Measure.ps1 -Hours 72` and later `-Hours 720` on a dedicated test machine for long-duration observation.
 
 Source code is provided under [MIT](../LICENSE). See [third-party notices](../THIRD-PARTY-NOTICES.txt). Please remove identifying information from reports and never attach live configurations, database files or full logs.

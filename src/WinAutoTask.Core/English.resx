@@ -622,4 +622,37 @@
   <data name="저장한 예약은 ‘자동화 재개’를 눌러야 실행됩니다." xml:space="preserve"><value>Saved schedules will wait until you select Resume automation.</value></data>
   <data name="원본에서 켜짐" xml:space="preserve"><value>On in original file</value></data>
   <data name="원본에서 꺼짐" xml:space="preserve"><value>Off in original file</value></data>
+  <data name="확인" xml:space="preserve"><value>OK</value></data>
+  <data name="정보" xml:space="preserve"><value>Information</value></data>
+  <data name="질문" xml:space="preserve"><value>Question</value></data>
+  <data name="주의" xml:space="preserve"><value>Warning</value></data>
+  <data name="위험" xml:space="preserve"><value>Danger</value></data>
+  <data name="현재 데이터가 변경됩니다. 내용을 확인한 뒤 진행하세요." xml:space="preserve"><value>This will change your current data. Check the details before you continue.</value></data>
+  <data name="재개" xml:space="preserve"><value>Resume</value></data>
+  <data name="켜진 예약 {0}건의 실행을 다시 허용합니다.&#xA;지나간 예약은 실행하지 않습니다." xml:space="preserve"><value>{0} schedules that are on will be allowed to run again.&#xA;Missed schedules won't run.</value></data>
+  <data name="켜진 예약이 없으므로 재개해도 지금 실행되는 작업은 없습니다.&#xA;나중에 켠 예약은 켠 시점부터 적용됩니다." xml:space="preserve"><value>No schedules are on, so nothing will run after you resume.&#xA;Schedules you turn on later take effect when you turn them on.</value></data>
+  <data name="예약 겹침" xml:space="preserve"><value>Schedule overlap</value></data>
+  <data name="편집 열기" xml:space="preserve"><value>Open editor</value></data>
+  <data name="예약 삭제" xml:space="preserve"><value>Delete schedules</value></data>
+  <data name="선택한 예약 {0}건을 삭제합니다.&#xA;&#xA;{1}" xml:space="preserve"><value>{0} selected schedules will be deleted.&#xA;&#xA;{1}</value></data>
+  <data name="기존 백업 대체" xml:space="preserve"><value>Replace existing backup</value></data>
+  <data name="가져올 파일 확인" xml:space="preserve"><value>Confirm file to import</value></data>
+  <data name="선택한 파일만 읽기" xml:space="preserve"><value>Read selected file only</value></data>
+  <data name="문자 인코딩" xml:space="preserve"><value>Text encoding</value></data>
+  <data name="CP949로 읽기" xml:space="preserve"><value>Read as CP949</value></data>
+  <data name="버리기" xml:space="preserve"><value>Discard</value></data>
+  <data name="계속 편집" xml:space="preserve"><value>Keep editing</value></data>
+  <data name="카드 보기" xml:space="preserve"><value>Card view</value></data>
+  <data name="목록 보기 및 다중 선택" xml:space="preserve"><value>List view and multiple selection</value></data>
+  <data name="전체 변경 및 가져오기·내보내기" xml:space="preserve"><value>Bulk actions, import and export</value></data>
+  <data name="검색 및 필터" xml:space="preserve"><value>Search and filter</value></data>
+  <data name="예약 옵션" xml:space="preserve"><value>Schedule options</value></data>
+  <data name="검색 결과가 없습니다." xml:space="preserve"><value>No matching schedules.</value></data>
+  <data name="등록된 예약이 없습니다." xml:space="preserve"><value>No schedules yet.</value></data>
+  <data name="{0}분" xml:space="preserve"><value>{0} min</value></data>
+  <data name="{0}일마다" xml:space="preserve"><value>Every {0} days</value></data>
+  <data name="최근 7일 · 최대 500건" xml:space="preserve"><value>Last 7 days · up to 500 entries</value></data>
+  <data name="언어를 변경하면 설정 창이 다시 열립니다." xml:space="preserve"><value>The window reopens when you change languages.</value></data>
+  <data name="하루 1회 자동 백업 · 수동 백업 포함 최신 1개 보관" xml:space="preserve"><value>Daily backup · Only the latest automatic or manual backup is kept.</value></data>
+  <data name="복원하면 예약, 설정, 기록을 교체하고 자동화를 중지합니다." xml:space="preserve"><value>Restoring replaces schedules, settings and history, and pauses automation.</value></data>
 </root>

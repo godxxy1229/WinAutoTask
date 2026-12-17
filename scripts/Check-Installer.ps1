@@ -2,7 +2,7 @@
 #Requires -RunAsAdministrator
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Release,[ValidateSet('Setup','Offline')][string]$First='Offline',
-    [string]$Previous,[ValidateSet('0.2.0-beta.1','0.2.0-beta.2')][string]$PreviousVersion)
+    [string]$Previous,[ValidateSet('0.2.0-beta.1','0.2.0-beta.2','0.2.0-beta.3')][string]$PreviousVersion)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 if($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable GitHub-hosted Windows runner required.'}
@@ -61,7 +61,7 @@ function Invoke-InstallerCheck([string]$Flavor) {
     $legacy=$Flavor -eq 'previous'
     $file=if($legacy){(Resolve-Path -LiteralPath $Previous).Path}
         else{(Resolve-Path -LiteralPath (Join-Path $Release "WinAutoTask-$Flavor-x64.exe")).Path}
-    $version=if($legacy){$PreviousVersion}else{'0.2.0-beta.3'}
+    $version=if($legacy){$PreviousVersion}else{'0.2.0-beta.4'}
     if((Get-Item $file).VersionInfo.ProductVersion.Trim() -ne $version){throw "Wrong installer version, expected $version"}
     $log=Join-Path $env:RUNNER_TEMP "installer-$Flavor.log"
     Write-Host "Starting $Flavor installation"
@@ -95,7 +95,7 @@ if ($Previous) {
     New-Fixture
     Invoke-InstallerCheck $First
     Confirm-Fixture
-    Write-Output "PASS cross-version upgrade $PreviousVersion to beta.3 ($First)"
+    Write-Output "PASS cross-version upgrade $PreviousVersion to beta.4 ($First)"
     Unregister-TestInstallation
     return
 }

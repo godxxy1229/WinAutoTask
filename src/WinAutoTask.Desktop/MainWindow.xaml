@@ -14,45 +14,94 @@
   <Style TargetType="TextBlock" x:Key="Metric">
    <Setter Property="FontSize" Value="21"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Margin" Value="0,6,0,0"/>
   </Style>
-  <!-- On/off switch for one schedule. IsChecked follows the service state. The click handler decides what to send and
-       resets the switch when nothing changed. The grid Tag carries the shared edit guard (connected, editor rights, idle). -->
-  <Style x:Key="Switch" TargetType="CheckBox">
+  <Style x:Key="Switch" TargetType="l:ScheduleSwitch">
    <Setter Property="Cursor" Value="Hand"/>
    <Setter Property="VerticalAlignment" Value="Center"/>
-   <Setter Property="IsEnabled" Value="{Binding Tag, RelativeSource={RelativeSource AncestorType=DataGrid}, FallbackValue=False}"/>
+   <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardRing}"/>
    <Setter Property="AutomationProperties.Name" Value="{Binding Toggle}"/>
    <Setter Property="ToolTip" Value="{Binding SwitchTip}"/>
    <EventSetter Event="Click" Handler="SwitchClick"/>
-   <EventSetter Event="PreviewMouseLeftButtonDown" Handler="SwitchMouseDown"/>
    <Setter Property="Template">
     <Setter.Value>
-     <ControlTemplate TargetType="CheckBox">
-      <Grid Background="Transparent" MinHeight="32">
-       <Border x:Name="Ring" BorderBrush="{DynamicResource Ink}" BorderThickness="0" CornerRadius="14" Margin="-4,2"/>
-       <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-        <Border x:Name="Track" Width="40" Height="20" CornerRadius="10" BorderThickness="1.5" BorderBrush="{DynamicResource Muted}" Background="Transparent">
-         <Ellipse x:Name="Thumb" Width="12" Height="12" Fill="{DynamicResource Muted}" HorizontalAlignment="Left" Margin="3,0"/>
-        </Border>
-        <TextBlock x:Name="Word" Text="{l:T 꺼짐}" Margin="8,0,0,0" FontSize="12" VerticalAlignment="Center" Foreground="{DynamicResource Muted}"/>
-       </StackPanel>
-      </Grid>
+     <ControlTemplate TargetType="l:ScheduleSwitch">
+      <StackPanel Background="Transparent" MinHeight="32" Orientation="Horizontal">
+       <Grid Width="40" Height="20" VerticalAlignment="Center">
+        <Border x:Name="Track" CornerRadius="10" BorderThickness="1.5" BorderBrush="{DynamicResource Muted}"/>
+        <Border x:Name="ActiveFill" CornerRadius="10" Background="{DynamicResource Blue}" Opacity="0"/>
+        <Grid x:Name="Thumb" Width="12" Height="12" HorizontalAlignment="Left" Margin="4,0">
+         <Ellipse x:Name="Dot" RenderTransformOrigin="0.5,0.5" Fill="{DynamicResource Muted}"/>
+        </Grid>
+       </Grid>
+       <TextBlock x:Name="Word" Text="{l:T 꺼짐}" Margin="9,0,0,0" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource Muted}"/>
+      </StackPanel>
       <ControlTemplate.Triggers>
-       <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource Ink}"/></Trigger>
+       <Trigger Property="IsMouseOver" Value="True">
+        <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource Ink}"/>
+        <Setter TargetName="Track" Property="Background" Value="{DynamicResource Tint}"/>
+       </Trigger>
        <Trigger Property="IsChecked" Value="True">
-        <Setter TargetName="Track" Property="Background" Value="{DynamicResource Blue}"/>
-        <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource Blue}"/>
-        <Setter TargetName="Thumb" Property="Fill" Value="{DynamicResource Card}"/>
+        <Setter TargetName="ActiveFill" Property="Opacity" Value="1"/>
         <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right"/>
-        <Setter TargetName="Thumb" Property="Width" Value="14"/><Setter TargetName="Thumb" Property="Height" Value="14"/>
+        <Setter TargetName="Dot" Property="Fill" Value="{DynamicResource Card}"/>
         <Setter TargetName="Word" Property="Text" Value="{l:T 켜짐}"/>
         <Setter TargetName="Word" Property="Foreground" Value="{DynamicResource Ink}"/>
        </Trigger>
-       <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Ring" Property="BorderThickness" Value="2"/></Trigger>
-       <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5"/></Trigger>
+       <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
+        <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource SelectedInk}"/>
+        <Setter TargetName="Track" Property="Background" Value="Transparent"/>
+        <Setter TargetName="Word" Property="Foreground" Value="{DynamicResource SelectedInk}"/>
+        <Setter TargetName="ActiveFill" Property="Background" Value="{DynamicResource SelectedAccent}"/>
+       </DataTrigger>
+       <MultiDataTrigger>
+        <MultiDataTrigger.Conditions>
+         <Condition Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True"/>
+         <Condition Binding="{Binding IsChecked, RelativeSource={RelativeSource Self}}" Value="False"/>
+        </MultiDataTrigger.Conditions>
+        <Setter TargetName="Dot" Property="Fill" Value="{DynamicResource SelectedInk}"/>
+       </MultiDataTrigger>
+       <MultiDataTrigger>
+        <MultiDataTrigger.Conditions>
+         <Condition Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True"/>
+         <Condition Binding="{Binding IsChecked, RelativeSource={RelativeSource Self}}" Value="True"/>
+        </MultiDataTrigger.Conditions>
+        <Setter TargetName="Dot" Property="Fill" Value="{DynamicResource SelectedRow}"/>
+       </MultiDataTrigger>
       </ControlTemplate.Triggers>
      </ControlTemplate>
     </Setter.Value>
    </Setter>
+  </Style>
+  <Style x:Key="ScheduleCell" TargetType="DataGridCell">
+   <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+   <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardRing}"/>
+   <EventSetter Event="Selected" Handler="RowFeedback"/>
+   <EventSetter Event="Unselected" Handler="RowFeedback"/>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="DataGridCell">
+      <Grid Background="Transparent">
+       <Border x:Name="Selection" Background="{DynamicResource SelectedRow}" Opacity="0">
+        <Border x:Name="Indicator" Width="3" Height="24" CornerRadius="2" HorizontalAlignment="Left" Background="{DynamicResource SelectedAccent}" Visibility="Collapsed"/>
+       </Border>
+       <ContentPresenter VerticalAlignment="Center"/>
+      </Grid>
+      <ControlTemplate.Triggers>
+       <Trigger Property="IsSelected" Value="True">
+        <Setter TargetName="Selection" Property="Opacity" Value="1"/>
+        <Setter Property="Foreground" Value="{DynamicResource SelectedInk}"/>
+       </Trigger>
+       <Trigger Property="Tag" Value="SwitchColumn">
+        <Setter TargetName="Indicator" Property="Visibility" Value="Visible"/>
+       </Trigger>
+      </ControlTemplate.Triggers>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+  </Style>
+  <Style x:Key="SwitchCell" TargetType="DataGridCell" BasedOn="{StaticResource ScheduleCell}">
+   <Setter Property="Tag" Value="SwitchColumn"/>
+   <EventSetter Event="GotKeyboardFocus" Handler="SwitchCellFocused"/>
+   <Setter Property="IsTabStop" Value="False"/>
   </Style>
   <Style TargetType="DataGrid" BasedOn="{StaticResource {x:Type DataGrid}}">
    <Setter Property="IsReadOnly" Value="True"/><Setter Property="AutoGenerateColumns" Value="False"/>
@@ -73,25 +122,151 @@
     <TextBlock Text="{Binding Clock}" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/>
     <StackPanel Grid.Column="1">
      <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
-     <TextBlock Text="{Binding Detail}" Style="{StaticResource Sub}"/>
+     <TextBlock Text="{Binding Detail}">
+      <TextBlock.Style>
+       <Style TargetType="TextBlock" BasedOn="{StaticResource Sub}">
+        <Style.Triggers><DataTrigger Binding="{Binding Detail}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers>
+       </Style>
+      </TextBlock.Style>
+     </TextBlock>
     </StackPanel>
     <Border Grid.Column="2" CornerRadius="5" Background="{DynamicResource Canvas}" VerticalAlignment="Center" Padding="10,5" Margin="8,0,0,0">
      <TextBlock Text="{Binding Status}" FontSize="12" Foreground="{DynamicResource Muted}"/>
     </Border>
    </Grid>
   </DataTemplate>
+  <Style x:Key="Tool" TargetType="ToggleButton">
+   <Setter Property="Width" Value="36"/><Setter Property="Height" Value="34"/>
+   <Setter Property="Margin" Value="1,0"/><Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+   <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardRing}"/>
+   <Setter Property="AutomationProperties.Name" Value="{Binding ToolTip, RelativeSource={RelativeSource Self}}"/>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="ToggleButton">
+      <Border x:Name="ToolFace" CornerRadius="5" Background="Transparent">
+       <TextBlock Text="{TemplateBinding Tag}" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+      </Border>
+      <ControlTemplate.Triggers>
+       <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" TargetName="ToolFace" Value="{DynamicResource Line}"/></Trigger>
+       <Trigger Property="IsChecked" Value="True">
+        <Setter Property="Background" TargetName="ToolFace" Value="{DynamicResource Tint}"/>
+        <Setter Property="Foreground" Value="{DynamicResource Blue}"/>
+       </Trigger>
+       <Trigger Property="IsPressed" Value="True"><Setter Property="Opacity" Value=".7"/></Trigger>
+      </ControlTemplate.Triggers>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+  </Style>
+  <DataTemplate x:Key="DayMark">
+   <Border x:Name="Circle" Width="30" Height="30" Margin="0,0,6,0" CornerRadius="15" BorderThickness="1">
+    <TextBlock x:Name="Caption" Text="{Binding Label}" Foreground="{DynamicResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="12"/>
+   </Border>
+   <DataTemplate.Triggers>
+    <DataTrigger Binding="{Binding Included}" Value="True">
+     <Setter TargetName="Circle" Property="Background" Value="{DynamicResource Blue}"/>
+     <Setter TargetName="Caption" Property="Foreground" Value="{DynamicResource Card}"/>
+     <Setter TargetName="Caption" Property="FontWeight" Value="SemiBold"/>
+    </DataTrigger>
+    <MultiDataTrigger>
+     <MultiDataTrigger.Conditions>
+      <Condition Binding="{Binding Included}" Value="True"/>
+      <Condition Binding="{Binding DataContext.Rule.Enabled, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="False"/>
+     </MultiDataTrigger.Conditions>
+     <Setter TargetName="Circle" Property="Background" Value="{DynamicResource Canvas}"/>
+     <Setter TargetName="Circle" Property="BorderBrush" Value="{DynamicResource Muted}"/>
+     <Setter TargetName="Caption" Property="Foreground" Value="{DynamicResource Muted}"/>
+    </MultiDataTrigger>
+   </DataTemplate.Triggers>
+  </DataTemplate>
+  <DataTemplate x:Key="ScheduleCard" DataType="{x:Type l:RuleRow}">
+   <Grid Margin="6" ContextMenuOpening="CardContextMenu">
+    <Button Click="OpenCard" FocusVisualStyle="{StaticResource KeyboardRing}" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+     AutomationProperties.Name="{Binding CardName}" AutomationProperties.HelpText="{l:T '예약 편집'}" ToolTip="{Binding CardName}">
+     <Button.Template>
+      <ControlTemplate TargetType="Button">
+       <Border x:Name="Face" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="9" Background="{DynamicResource Card}" Padding="20,12,18,16">
+        <ContentPresenter/>
+       </Border>
+       <ControlTemplate.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Muted}"/></Trigger>
+        <Trigger Property="IsPressed" Value="True"><Setter TargetName="Face" Property="Background" Value="{DynamicResource Tint}"/></Trigger>
+       </ControlTemplate.Triggers>
+      </ControlTemplate>
+     </Button.Template>
+     <Grid>
+      <Grid.RowDefinitions>
+       <RowDefinition Height="60"/><RowDefinition Height="22"/><RowDefinition Height="40"/><RowDefinition Height="34"/>
+      </Grid.RowDefinitions>
+      <Viewbox StretchDirection="DownOnly" HorizontalAlignment="Left" Margin="0,0,88,0">
+       <TextBlock x:Name="Clock" Text="{Binding CardTime}" FontFamily="Segoe UI Variable Display, Segoe UI, Malgun Gothic" FontWeight="SemiBold"
+        Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Ink}" FontSize="46"/>
+      </Viewbox>
+      <TextBlock Grid.Row="1" Text="{Binding CardDetail}" FontSize="13" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Muted}"/>
+      <TextBlock x:Name="NameText" Grid.Row="2" Text="{Binding Rule.Name}" FontWeight="SemiBold" FontSize="18" Foreground="{DynamicResource Ink}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+      <ItemsControl Grid.Row="3" x:Name="Week" ItemsSource="{Binding WeekDays}" ItemTemplate="{StaticResource DayMark}" VerticalAlignment="Center" Margin="-3,0,34,0">
+       <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+      </ItemsControl>
+      <TextBlock Grid.Row="3" x:Name="Period" Text="{Binding Frequency}" Visibility="Collapsed" VerticalAlignment="Center" Foreground="{DynamicResource Muted}" TextTrimming="CharacterEllipsis" Margin="0,0,38,0"/>
+     </Grid>
+    </Button>
+    <l:ScheduleSwitch Style="{StaticResource Switch}" IsChecked="{Binding Rule.Enabled, Mode=OneWay}" IsEnabled="{Binding Tag, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+     HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,16,18,0"/>
+    <Button Click="OpenCardMenu" IsEnabled="{Binding Tag, RelativeSource={RelativeSource AncestorType=ItemsControl}}" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,12,14" Width="36" Height="34" MinHeight="34"
+     ToolTip="{l:T '예약 옵션'}" AutomationProperties.Name="{l:T '예약 옵션'}" AutomationProperties.HelpText="{Binding Rule.Name}"
+     FocusVisualStyle="{StaticResource KeyboardRing}">
+     <Button.Template>
+      <ControlTemplate TargetType="Button">
+       <Border x:Name="Base" Background="Transparent" CornerRadius="5">
+        <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE712;" Foreground="{DynamicResource Ink}" FontSize="17" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+       </Border>
+       <ControlTemplate.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Base" Property="Background" Value="{DynamicResource Canvas}"/></Trigger>
+       </ControlTemplate.Triggers>
+      </ControlTemplate>
+     </Button.Template>
+    </Button>
+   </Grid>
+   <DataTemplate.Triggers>
+    <DataTrigger Binding="{Binding Rule.Enabled}" Value="False">
+     <Setter TargetName="Clock" Property="Foreground" Value="{DynamicResource Muted}"/>
+     <Setter TargetName="NameText" Property="Foreground" Value="{DynamicResource Muted}"/>
+    </DataTrigger>
+    <DataTrigger Binding="{Binding Rule.Calendar}" Value="False"><Setter TargetName="Clock" Property="FontSize" Value="32"/></DataTrigger>
+    <DataTrigger Binding="{Binding ShowDays}" Value="False">
+     <Setter TargetName="Week" Property="Visibility" Value="Collapsed"/>
+     <Setter TargetName="Period" Property="Visibility" Value="Visible"/>
+    </DataTrigger>
+   </DataTemplate.Triggers>
+  </DataTemplate>
  </Window.Resources>
  <Grid Background="{DynamicResource Canvas}">
-  <Grid.ColumnDefinitions><ColumnDefinition Width="208" x:Name="RailWidth"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-  <Border Background="{DynamicResource Rail}" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,1,0" Padding="12,24,12,16">
+  <Grid.ColumnDefinitions><ColumnDefinition Width="188" x:Name="RailWidth"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+  <Border Background="{DynamicResource Rail}" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,1,0" Padding="8,12,8,12">
    <DockPanel>
-    <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="8,0,0,30">
-     <Image Source="{StaticResource Logo}" Height="34" Width="34"/>
-     <TextBlock x:Name="Brand" Text="WinAutoTask" Margin="9,0,0,0" VerticalAlignment="Center" FontSize="18" FontWeight="SemiBold"/>
-    </StackPanel>
-    <StackPanel DockPanel.Dock="Bottom" Margin="10">
-     <TextBlock x:Name="RailStatus" AutomationProperties.LiveSetting="Polite" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" FontSize="13" Text="{l:T '연결 중'}"/>
-     <TextBlock x:Name="LastSeen" Margin="0,5,0,0" Style="{StaticResource Sub}" FontSize="11"/>
+    <StackPanel DockPanel.Dock="Bottom" Margin="4,0">
+     <Button x:Name="Pause" Click="PauseClick" Content="{l:T '모두 일시 중지'}" HorizontalAlignment="Stretch" Margin="0,6" Padding="4,6"
+      AutomationProperties.Name="{Binding Content,RelativeSource={RelativeSource Self}}" ToolTip="{Binding Content,RelativeSource={RelativeSource Self}}">
+      <Button.Style>
+       <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+        <Style.Triggers>
+         <DataTrigger Binding="{Binding Visibility,ElementName=StatusDot}" Value="Visible">
+          <Setter Property="ContentTemplate">
+           <Setter.Value><DataTemplate><TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="{Binding Tag, RelativeSource={RelativeSource AncestorType=Button}}"/></DataTemplate></Setter.Value>
+          </Setter>
+         </DataTrigger>
+        </Style.Triggers>
+       </Style>
+      </Button.Style>
+     </Button>
+     <TextBlock x:Name="StatusDot" Text="●" FontSize="14" HorizontalAlignment="Center" Foreground="{DynamicResource Muted}" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" AutomationProperties.Name="{Binding ToolTip, RelativeSource={RelativeSource Self}}"/>
+     <DockPanel>
+      <Button x:Name="DemoBar" DockPanel.Dock="Right" ToolTip="{l:T '실행 기록만 남깁니다. 장치와 전원에 명령을 보내지 않습니다.'}" AutomationProperties.Name="{l:T '설치 안내'}"
+       Padding="0" Width="28" MinHeight="28" Click="InstallHelp" Visibility="Collapsed" Background="Transparent" BorderThickness="0">
+       <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE946;" FontSize="14"/>
+      </Button>
+      <TextBlock x:Name="RailStatus" Margin="6,5,0,5" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" FontSize="12" Text="{l:T '연결 중'}"/>
+     </DockPanel>
     </StackPanel>
     <StackPanel x:Name="NavBar">
      <RadioButton Content="{l:T 홈}" Tag="&#xE80F;" Style="{StaticResource Nav}" Checked="ChangePage" ToolTip="{l:T 홈}"/>
@@ -103,23 +278,23 @@
    </DockPanel>
   </Border>
   <ScrollViewer Grid.Column="1" x:Name="Scroll" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-   <StackPanel Margin="26,22,26,32">
-    <DockPanel Margin="0,0,0,18">
-     <WrapPanel DockPanel.Dock="Right">
-      <Button x:Name="Pause" Click="PauseClick" Content="{l:T '모두 일시 중지'}" Margin="0,0,8,0"/>
-      <Button x:Name="NewRule" Click="AddClick" Content="{l:T '＋  예약 추가'}" Style="{DynamicResource AccentButtonStyle}" MinHeight="36" Padding="16,6" ToolTip="Ctrl+N"/>
-     </WrapPanel>
-     <TextBlock x:Name="PageTitle" Text="{l:T 홈}" FontWeight="SemiBold" FontSize="27" VerticalAlignment="Center"/>
-    </DockPanel>
-    <Border x:Name="DemoBar" Background="{DynamicResource Tint}" CornerRadius="8" Padding="16,12" Margin="0,0,0,12">
-     <DockPanel>
-      <Button DockPanel.Dock="Right" Content="{l:T '설치 안내'}" Click="InstallHelp"/>
-      <StackPanel VerticalAlignment="Center">
-       <TextBlock Text="{l:T '모의 모드'}" Foreground="{DynamicResource Blue}" FontWeight="SemiBold"/>
-       <TextBlock Text="{l:T '실행 기록만 남깁니다. 장치와 전원에 명령을 보내지 않습니다.'}" Style="{StaticResource Sub}"/>
+   <StackPanel Margin="24,18,24,30">
+    <DockPanel Margin="0,0,0,16">
+     <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+      <StackPanel Orientation="Horizontal" x:Name="ScheduleTools" Visibility="Collapsed" Margin="0,0,12,0">
+       <ToggleButton x:Name="SearchOptions" Style="{StaticResource Tool}" Tag="&#xE721;" ToolTip="{l:T '검색 및 필터'}" Checked="SearchOptionsChanged" Unchecked="SearchOptionsChanged"/>
+       <RadioButton x:Name="CardsMode" Style="{StaticResource Tool}" GroupName="View" Tag="&#xECA5;" IsChecked="True" Checked="ScheduleModeChanged" ToolTip="{l:T '카드 보기'}"/>
+       <RadioButton x:Name="TableMode" Style="{StaticResource Tool}" GroupName="View" Tag="&#xEA37;" Checked="ScheduleModeChanged" ToolTip="{l:T '목록 보기 및 다중 선택'}"/>
+       <RadioButton x:Name="Timeline" Style="{StaticResource Tool}" GroupName="View" Tag="&#xE823;" Checked="ScheduleModeChanged" ToolTip="{l:T '앞으로 24시간'}"/>
+       <ToggleButton x:Name="MoreActions" Style="{StaticResource Tool}" Tag="&#xE712;" Checked="ShowTools" Unchecked="ShowTools" ToolTip="{l:T '전체 변경 및 가져오기·내보내기'}"/>
       </StackPanel>
-     </DockPanel>
-    </Border>
+      <Button x:Name="NewRule" Click="AddClick" Content="{l:T '＋  예약 추가'}" Style="{DynamicResource AccentButtonStyle}" MinHeight="36" Padding="14,6" ToolTip="{l:T '예약 추가'}" AutomationProperties.Name="{l:T '예약 추가'}" AutomationProperties.AcceleratorKey="Ctrl+N"/>
+     </StackPanel>
+     <WrapPanel VerticalAlignment="Center">
+      <TextBlock x:Name="PageTitle" Text="{l:T 홈}" FontWeight="SemiBold" FontSize="24" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level1"/>
+      <TextBlock x:Name="PausedLabel" Visibility="Collapsed" FontWeight="SemiBold" Margin="10,4,0,0" VerticalAlignment="Center" Foreground="{DynamicResource Alert}" Text="{l:T '일시 중지'}" AutomationProperties.LiveSetting="Polite"/>
+     </WrapPanel>
+    </DockPanel>
     <Border x:Name="Warning" Background="{DynamicResource Hint}" CornerRadius="8" Padding="16,12" Margin="0,0,0,12" Visibility="Collapsed">
      <DockPanel>
       <Button DockPanel.Dock="Right" x:Name="Retry" Content="{l:T '다시 확인'}" Click="RetryClick" Margin="10,0,0,0"/>
@@ -150,13 +325,11 @@
         <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE823;" Foreground="{DynamicResource Blue}" FontSize="28" HorizontalAlignment="Center" VerticalAlignment="Center"/>
        </Border>
        <TextBlock x:Name="FirstTitle" Text="{l:T '첫 예약을 만들어 보세요'}" FontSize="22" FontWeight="SemiBold" TextAlignment="Center" TextWrapping="Wrap" Margin="0,18,0,8"/>
-       <TextBlock Text="{l:T '모니터 켜기와 끄기, 알림, 프로그램 실행 같은 작업을 정한 시각에 자동으로 실행합니다.'}" Style="{StaticResource Sub}" TextAlignment="Center" TextWrapping="Wrap"/>
        <TextBlock x:Name="FirstPause" Text="{l:T '저장한 예약은 ‘자동화 재개’를 눌러야 실행됩니다.'}" Style="{StaticResource Sub}" TextAlignment="Center" TextWrapping="Wrap" Margin="0,4,0,0"/>
        <WrapPanel x:Name="EmptyActions" HorizontalAlignment="Center" Margin="0,22,0,0">
         <Button x:Name="FirstCreate" Content="{l:T '＋  새 예약 만들기'}" Click="AddClick" Style="{DynamicResource AccentButtonStyle}" MinHeight="38" Padding="22,6" Margin="5" ToolTip="Ctrl+N"/>
         <Button x:Name="FirstImport" Content="{l:T '기존 설정 가져오기'}" Click="ImportClick" MinHeight="38" Margin="5"/>
        </WrapPanel>
-       <TextBlock Text="{l:T '기존 TXT나 JSON은 가져오기 전에 행마다 결과를 미리 보고, 추가할 때 켜짐 여부를 고를 수 있습니다.'}" Style="{StaticResource Sub}" FontSize="12" TextAlignment="Center" TextWrapping="Wrap" Margin="0,16,0,0"/>
       </StackPanel>
      </Border>
      <UniformGrid x:Name="Summary" Columns="3" Margin="-5,0">
@@ -195,19 +368,17 @@
      <Border x:Name="RecentCard" Style="{StaticResource Panel}" Margin="0,16,0,0">
       <StackPanel>
        <DockPanel><Button DockPanel.Dock="Right" Content="{l:T '기록 보기  ›'}" Click="GoHistory"/><TextBlock Text="{l:T '최근 실행'}" Style="{StaticResource H2}"/></DockPanel>
-       <TextBlock x:Name="NoLog" Text="{l:T '아직 실행 기록이 없습니다.'}" Margin="0,16,0,6" Style="{StaticResource Sub}"/>
        <ItemsControl x:Name="Recent" ItemTemplate="{StaticResource EventRow}"/>
       </StackPanel>
      </Border>
     </StackPanel>
     <StackPanel x:Name="Rules" Visibility="Collapsed">
-     <WrapPanel Margin="0,0,0,12" VerticalAlignment="Center">
+     <WrapPanel x:Name="Filters" Visibility="Collapsed" Margin="0,0,0,12" VerticalAlignment="Center">
       <TextBlock Text="{l:T 검색}" VerticalAlignment="Center" Margin="0,0,10,0"/>
       <TextBox x:Name="Search" Width="210" Margin="0,0,8,0" TextChanged="Filter" ToolTip="{l:T '이름이나 동작 검색'}" AutomationProperties.Name="{l:T '이름이나 동작 검색'}"/>
       <ComboBox x:Name="RuleFilter" Width="130" SelectionChanged="Filter" SelectedIndex="0" AutomationProperties.Name="{l:T '예약 상태'}">
        <ComboBoxItem Content="{l:T '전체 상태'}"/><ComboBoxItem Content="{l:T '사용 중'}"/><ComboBoxItem Content="{l:T 꺼짐}"/>
       </ComboBox>
-      <CheckBox x:Name="Timeline" Margin="18,0,0,0" VerticalAlignment="Center" Content="{l:T '앞으로 24시간'}" Click="Filter"/>
      </WrapPanel>
      <Border x:Name="TimeCard" Style="{StaticResource Panel}" Visibility="Collapsed" Margin="0,0,0,12">
       <StackPanel>
@@ -215,43 +386,49 @@
        <Canvas x:Name="Track" Height="74" ClipToBounds="True" SizeChanged="TrackSizeChanged" AutomationProperties.Name="{l:T '24시간 예약 분포'}"/>
       </StackPanel>
      </Border>
-     <Border Style="{StaticResource Panel}" Padding="12">
+     <!-- Selection actions appear only while rows are selected and never on the timeline.
+          Bulk on/off acts on the rows shown by the current search and status filter. -->
+     <WrapPanel x:Name="Actions" Visibility="Collapsed" Margin="-2,0,0,10">
+      <WrapPanel x:Name="SelectionGroup" Visibility="Collapsed">
+       <TextBlock x:Name="SelectionLabel" VerticalAlignment="Center" Margin="4,0,8,0" FontWeight="SemiBold"/>
+       <Button x:Name="EditButton" Content="{l:T 편집}" Click="EditClick" Margin="2" ToolTip="{l:T '선택한 예약 한 건을 편집합니다.'}"/>
+       <Button x:Name="CopyButton" Content="{l:T 복제}" Click="CopyClick" Margin="2" ToolTip="{l:T '선택한 예약을 꺼진 사본으로 복제합니다.'}"/>
+       <Button x:Name="SelectedOn" Content="{l:T 켜기}" Click="SelectedOnClick" Margin="2" ToolTip="{l:T '선택한 예약 중 꺼진 예약을 켭니다.'}"/>
+       <Button x:Name="SelectedOff" Content="{l:T 끄기}" Click="SelectedOffClick" Margin="2" ToolTip="{l:T '선택한 예약 중 켜진 예약을 끕니다.'}"/>
+       <Button Content="{l:T 삭제}" Click="DeleteClick" Margin="2" ToolTip="{l:T '선택한 예약을 삭제합니다.'}"/>
+       <Border Width="1" Height="24" Background="{DynamicResource Line}" Margin="8,0"/>
+      </WrapPanel>
+      <StackPanel x:Name="BulkGroup" Orientation="Horizontal">
+       <Button x:Name="BulkOn" Content="{l:T '전체 켜기'}" Click="EnableClick" Margin="2"/>
+       <Button x:Name="BulkOff" Content="{l:T '전체 끄기'}" Click="DisableClick" Margin="2"/>
+       <Border Width="1" Height="24" Background="{DynamicResource Line}" Margin="8,0"/>
+      </StackPanel>
+      <Button x:Name="ListImport" Content="{l:T 가져오기}" Click="ImportClick" Margin="2"/>
+      <Button x:Name="ListExport" Content="{l:T 'JSON 내보내기'}" Click="ExportClick" Margin="2" ToolTip="{l:T '모든 예약과 설정을 JSON 파일 하나로 저장합니다.'}"/>
+     </WrapPanel>
+     <Border x:Name="NoteBar" Background="{DynamicResource Tint}" CornerRadius="6" Padding="12,8" Margin="2,0,2,10" Visibility="Collapsed">
+      <TextBlock x:Name="ChangeNote" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+     </Border>
+     <ItemsControl x:Name="RuleCards" Margin="-6,-6,-6,0" ItemTemplate="{StaticResource ScheduleCard}" AutomationProperties.Name="{l:T '예약 목록'}">
+      <ItemsControl.ItemsPanel>
+       <ItemsPanelTemplate><UniformGrid Columns="2" SizeChanged="ArrangeCards"/></ItemsPanelTemplate>
+      </ItemsControl.ItemsPanel>
+     </ItemsControl>
+     <TextBlock x:Name="CardEmpty" Style="{StaticResource Sub}" Margin="0,36" HorizontalAlignment="Center" Visibility="Collapsed"/>
+     <Border x:Name="TablePanel" Style="{StaticResource Panel}" Padding="12" Visibility="Collapsed">
       <StackPanel>
-       <!-- Selection actions appear only while rows are selected and never on the timeline.
-            Bulk on/off acts on the rows shown by the current search and status filter. -->
-       <WrapPanel x:Name="Actions" Margin="0,0,0,8">
-        <StackPanel x:Name="SelectionGroup" Orientation="Horizontal" Visibility="Collapsed">
-         <TextBlock x:Name="SelectionLabel" VerticalAlignment="Center" Margin="4,0,8,0" FontWeight="SemiBold"/>
-         <Button x:Name="EditButton" Content="{l:T 편집}" Click="EditClick" Margin="2" ToolTip="{l:T '선택한 예약 한 건을 편집합니다.'}"/>
-         <Button x:Name="CopyButton" Content="{l:T 복제}" Click="CopyClick" Margin="2" ToolTip="{l:T '선택한 예약을 꺼진 사본으로 복제합니다.'}"/>
-         <Button x:Name="SelectedOn" Content="{l:T 켜기}" Click="SelectedOnClick" Margin="2" ToolTip="{l:T '선택한 예약 중 꺼진 예약을 켭니다.'}"/>
-         <Button x:Name="SelectedOff" Content="{l:T 끄기}" Click="SelectedOffClick" Margin="2" ToolTip="{l:T '선택한 예약 중 켜진 예약을 끕니다.'}"/>
-         <Button Content="{l:T 삭제}" Click="DeleteClick" Margin="2" ToolTip="{l:T '선택한 예약을 삭제합니다.'}"/>
-         <Border Width="1" Height="24" Background="{DynamicResource Line}" Margin="8,0"/>
-        </StackPanel>
-        <StackPanel x:Name="BulkGroup" Orientation="Horizontal">
-         <Button x:Name="BulkOn" Content="{l:T '전체 켜기'}" Click="EnableClick" Margin="2"/>
-         <Button x:Name="BulkOff" Content="{l:T '전체 끄기'}" Click="DisableClick" Margin="2"/>
-         <Border Width="1" Height="24" Background="{DynamicResource Line}" Margin="8,0"/>
-        </StackPanel>
-        <Button x:Name="ListImport" Content="{l:T 가져오기}" Click="ImportClick" Margin="2"/>
-        <Button x:Name="ListExport" Content="{l:T 'JSON 내보내기'}" Click="ExportClick" Margin="2" ToolTip="{l:T '모든 예약과 설정을 JSON 파일 하나로 저장합니다.'}"/>
-       </WrapPanel>
-       <Border x:Name="NoteBar" Background="{DynamicResource Tint}" CornerRadius="6" Padding="12,8" Margin="2,0,2,10" Visibility="Collapsed">
-        <TextBlock x:Name="ChangeNote" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
-       </Border>
-       <DataGrid x:Name="List" MaxHeight="480" MinHeight="100" MouseDoubleClick="ListDoubleClick" SelectionChanged="ListSelectionChanged" SelectionMode="Extended" AutomationProperties.Name="{l:T '예약 목록'}">
+       <DataGrid x:Name="List" CellStyle="{StaticResource ScheduleCell}" CanUserReorderColumns="False" MaxHeight="480" MinHeight="100" MouseDoubleClick="ListDoubleClick" SelectionChanged="ListSelectionChanged" SelectionMode="Extended" AutomationProperties.Name="{l:T '예약 목록'}">
         <DataGrid.Columns>
-         <DataGridTemplateColumn x:Name="SwitchColumn" Header="{l:T 사용}" Width="112" SortMemberPath="Rule.Enabled">
+         <DataGridTemplateColumn x:Name="SwitchColumn" CellStyle="{StaticResource SwitchCell}" Header="{l:T 사용}" Width="112" SortMemberPath="Rule.Enabled">
           <DataGridTemplateColumn.CellTemplate><DataTemplate>
-           <CheckBox Style="{StaticResource Switch}" IsChecked="{Binding Rule.Enabled, Mode=OneWay}" Margin="6,0,0,0"/>
+           <l:ScheduleSwitch Style="{StaticResource Switch}" Tag="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=DataGridRow}}" IsEnabled="{Binding Tag, RelativeSource={RelativeSource AncestorType=DataGrid}, FallbackValue=False}" IsChecked="{Binding Rule.Enabled, Mode=OneWay}" Margin="10,0,8,0"/>
           </DataTemplate></DataGridTemplateColumn.CellTemplate>
          </DataGridTemplateColumn>
          <DataGridTextColumn x:Name="StatusColumn" Header="{l:T 상태}" Binding="{Binding Status}" Width="74" Visibility="Collapsed"/>
          <DataGridTextColumn Header="{l:T 이름}" Binding="{Binding Rule.Name}" Width="*" MinWidth="120"/>
          <DataGridTextColumn Header="{l:T 동작}" Binding="{Binding Rule.Label}" Width="130"/>
          <DataGridTextColumn Header="{l:T 반복}" Binding="{Binding Rule.When}" Width="175"/>
-         <DataGridTextColumn Header="{l:T '다음 시각'}" Binding="{Binding Next}" Width="155"/>
+         <DataGridTextColumn Header="{l:T '다음 시각'}" Binding="{Binding Next}" SortMemberPath="Date" Width="155"/>
         </DataGrid.Columns>
        </DataGrid>
        <TextBlock x:Name="ListHelp" Style="{StaticResource Sub}" Margin="8,12,0,4"/>
@@ -269,7 +446,7 @@
        <ComboBoxItem Content="{l:T '전체 결과'}"/><ComboBoxItem Content="{l:T 성공}"/><ComboBoxItem Content="{l:T 실패}"/><ComboBoxItem Content="{l:T 건너뜀}"/><ComboBoxItem Content="{l:T '결과 미확인'}"/>
       </ComboBox>
      </DockPanel>
-     <TextBlock x:Name="Retention" Style="{StaticResource Sub}" Margin="2,0,0,10" Text="{l:T '실행 기록은 최근 7일 동안 최대 500건까지 보관하고, 오래된 기록부터 지웁니다. 한 페이지에 50건씩 표시합니다.'}"/>
+     <TextBlock x:Name="Retention" Style="{StaticResource Sub}" Margin="2,0,0,10" Text="{l:T '최근 7일 · 최대 500건'}"/>
      <Border Style="{StaticResource Panel}" Padding="12">
       <StackPanel>
        <DataGrid x:Name="Log" MaxHeight="460" MinHeight="100" SelectionMode="Single" AutomationProperties.Name="{l:T '실행 기록'}">
@@ -281,7 +458,6 @@
          <DataGridTextColumn Header="{l:T '확인 내용'}" Binding="{Binding Reason}" Width="*" MinWidth="160"/>
         </DataGrid.Columns>
        </DataGrid>
-       <TextBlock Margin="4,14,0,0" Style="{StaticResource Sub}" Text="{l:T '기록을 선택하면 아래에 상세 내용이 표시됩니다. 놓친 작업은 나중에 다시 실행하지 않습니다.'}"/>
        <TextBlock Margin="4,6" Text="{Binding ElementName=Log,Path=SelectedItem.AtLocal}"/>
        <TextBlock Margin="4,0" Text="{Binding ElementName=Log,Path=SelectedItem.Reason}" TextWrapping="Wrap"/>
       </StackPanel>
@@ -296,11 +472,8 @@
         <WrapPanel><TextBlock Text="{l:T '시작 대기 (초)'}" VerticalAlignment="Center" Margin="0,0,16,0"/><TextBox x:Name="Delay" Width="98" AutomationProperties.Name="{l:T '시작 대기 (초)'}"/></WrapPanel>
         <TextBlock Style="{StaticResource Sub}" Margin="0,4,0,10" Text="{l:T '서비스가 시작된 뒤 이 시간 안에 예정된 시각 예약은 건너뜁니다.'}"/>
         <CheckBox x:Name="DoubleClick" Content="{l:T '트레이 더블클릭으로 일시 중지 또는 재개 확인'}"/>
-        <TextBlock Style="{StaticResource Sub}" Margin="28,0,0,8" Text="{l:T '켜면 트레이 아이콘을 두 번 클릭해 일시 중지·재개 확인 창을 엽니다. 끄면 한 번 클릭으로 홈을 엽니다.'}"/>
         <CheckBox x:Name="EarlyNotice" Content="{l:T '종료·재시작 10분 전 알림'}"/>
-        <TextBlock Style="{StaticResource Sub}" Margin="28,0,0,8" Text="{l:T '시스템 종료나 다시 시작 예약 10분 전에 미리 알림을 표시합니다.'}"/>
         <CheckBox x:Name="IgnoreKana" Content="{l:T '단축키에서 한영 전환 키 제외'}"/>
-        <TextBlock Style="{StaticResource Sub}" Margin="28,0,0,4" Text="{l:T '켜면 한영 전환 키가 들어간 단축키 예약을 켤 수 없습니다.'}"/>
         <Button Content="{l:T '설정 저장'}" HorizontalAlignment="Left" Margin="0,10,0,0" Click="SaveSettings"/>
        </StackPanel>
       </StackPanel>
@@ -308,7 +481,7 @@
      <Border Style="{StaticResource Panel}" Margin="0,14,0,0">
       <StackPanel>
        <TextBlock Style="{StaticResource H2}" Text="{l:T '언어'}"/>
-       <TextBlock Text="{l:T '표시 언어는 이 PC의 현재 사용자에게만 저장됩니다. 변경하면 창을 다시 열어 바로 적용합니다.'}" Style="{StaticResource Sub}" Margin="0,8,0,12"/>
+       <TextBlock Text="{l:T '언어를 변경하면 설정 창이 다시 열립니다.'}" Style="{StaticResource Sub}" Margin="0,8,0,12"/>
        <ComboBox x:Name="LanguageBox" Width="230" HorizontalAlignment="Left" SelectionChanged="LanguageChanged" AutomationProperties.Name="{l:T '표시 언어'}">
         <ComboBoxItem Content="{l:T '자동 (Windows 설정)'}" Tag="auto"/><ComboBoxItem Content="한국어" Tag="ko"/><ComboBoxItem Content="English" Tag="en"/>
        </ComboBox>
@@ -324,9 +497,7 @@
      <Border Style="{StaticResource Panel}" Margin="0,14,0,0">
       <StackPanel>
        <TextBlock Text="{l:T '데이터 관리'}" Style="{StaticResource H2}"/>
-       <TextBlock Text="{l:T '가져오기 화면에서 행마다 결과를 미리 보고, 원래 상태대로 추가할지, 가능한 예약만 켤지, 모두 끈 채로 추가할지 고릅니다. 내보내기는 모든 예약과 설정을 JSON 파일 하나에 저장합니다.'}" Style="{StaticResource Sub}" Margin="0,8,0,4"/>
-       <TextBlock Text="{l:T '지금 백업은 예약, 설정, 실행 기록을 검증된 스냅샷 하나로 저장하며 이전 백업을 대체합니다. 복원은 진단 화면에서 합니다.'}" Style="{StaticResource Sub}" Margin="0,0,0,12"/>
-       <WrapPanel x:Name="DataActions"><Button Content="{l:T 'TXT · JSON 가져오기'}" Click="ImportClick" Margin="0,0,8,4"/><Button Content="{l:T 'JSON 내보내기'}" Click="ExportClick" Margin="0,0,8,4"/><Button Content="{l:T '지금 백업'}" Click="BackupClick" Margin="0,0,8,4"/></WrapPanel>
+       <WrapPanel x:Name="DataActions" Margin="0,12,0,0"><Button Content="{l:T 'TXT · JSON 가져오기'}" Click="ImportClick" Margin="0,0,8,4"/><Button Content="{l:T 'JSON 내보내기'}" Click="ExportClick" Margin="0,0,8,4"/><Button Content="{l:T '지금 백업'}" Click="BackupClick" Margin="0,0,8,4"/></WrapPanel>
       </StackPanel>
      </Border>
     </StackPanel>
@@ -357,7 +528,7 @@
        <TextBlock x:Name="UptimeInfo" Style="{StaticResource Sub}" Margin="0,14,0,0" LineHeight="23"/>
       </StackPanel>
      </Border>
-     <Border Style="{StaticResource Panel}" Margin="0,14,0,0">
+     <Border x:Name="RecoveryCard" Style="{StaticResource Panel}" Margin="0,14,0,0">
       <StackPanel>
        <TextBlock Text="{l:T 복구}" Style="{StaticResource H2}"/>
        <TextBlock x:Name="RecoveryInfo" Style="{StaticResource Sub}" Margin="0,8,0,12"/>
@@ -372,8 +543,8 @@
       <StackPanel>
        <TextBlock Text="{l:T '백업 및 복원'}" Style="{StaticResource H2}"/>
        <TextBlock x:Name="BackupInfo" Margin="0,8,0,6" TextWrapping="Wrap" FontWeight="SemiBold"/>
-       <TextBlock Style="{StaticResource Sub}" Margin="0,0,0,4" Text="{l:T '서비스 시작 약 5분 후부터 하루에 한 번 백업합니다. 자동·수동 백업을 합쳐 검증이 끝난 최신 1개를 보관합니다.'}"/>
-       <TextBlock Style="{StaticResource Sub}" Margin="0,0,0,12" Text="{l:T '복원하면 예약, 설정, 실행 기록과 중복 실행 방지 정보가 백업 내용으로 바뀝니다. 장비 승인은 초기화되고 자동화는 일시 중지됩니다. 복원 직전 사본은 1개만 따로 보관합니다.'}"/>
+       <TextBlock Style="{StaticResource Sub}" Margin="0,0,0,4" Text="{l:T '하루 1회 자동 백업 · 수동 백업 포함 최신 1개 보관'}"/>
+       <TextBlock Style="{StaticResource Sub}" Margin="0,0,0,12" Text="{l:T '복원하면 예약, 설정, 기록을 교체하고 자동화를 중지합니다.'}"/>
        <WrapPanel>
         <ComboBox x:Name="BackupList" MinWidth="280" Margin="0,0,8,4" SelectionChanged="BackupSelected" AutomationProperties.Name="{l:T '복원할 백업'}"/>
         <Button x:Name="DiagBackup" Content="{l:T '지금 백업'}" Click="BackupClick" Margin="0,0,8,4"/>

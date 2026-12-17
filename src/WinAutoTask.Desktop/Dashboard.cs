@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using WinAutoTask.Core;
 using static WinAutoTask.Core.I18n;
 namespace WinAutoTask.Desktop;
@@ -5,8 +6,22 @@ namespace WinAutoTask.Desktop;
 public sealed record ShortRow(string Clock, string Name, string Detail, string Status);
 /// <summary>The single most useful action for the Home page. Key selects the handler: tray, access, enable or resume.</summary>
 public sealed record NextStep(string Key, string Title, string Detail, string Action);
-public sealed record RuleRow(Schedule Rule, DateTimeOffset? Date, string Status)
+// Keep one binding source per visible schedule. A three-second refresh must not
+// recreate switches, cancel animations, or change the grid's current selection.
+public sealed partial class RuleRow(Schedule rule, DateTimeOffset? date, string status) : INotifyPropertyChanged
 {
+    public Schedule Rule { get; private set; } = rule;
+    public DateTimeOffset? Date { get; private set; } = date;
+    public string Status { get; private set; } = status;
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    internal void Update(RuleRow row)
+    {
+        if (Rule == row.Rule && Date == row.Date && Status == row.Status) return;
+        (Rule, Date, Status) = (row.Rule, row.Date, row.Status);
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
+    }
+
     public string Next => Date is { } d ? Ui.Local(d, "MM.dd (ddd) HH:mm:ss") : Rule.Calendar ? "—" : T("조건 충족 시");
     /// <summary>Accessible name of the row switch.</summary>
     public string Toggle => T("‘{0}’ 사용", Rule.Name);
@@ -35,9 +50,10 @@ public sealed class Dashboard(Snapshot s)
     ShortRow Row(Entry e) => new(Ui.Local(e.Due, "HH:mm:ss"),
         Rules.FirstOrDefault(r => r.Id == e.Id)?.Name ?? e.Label, (e.Demo && !e.Reason.StartsWith(T("모의 실행"), StringComparison.CurrentCultureIgnoreCase) ? T("모의 실행") + " · " : "") + e.Label + "  ·  " + e.Reason, e.Result);
     public ShortRow[] Recent => s.History.Take(3).Select(Row).ToArray();
-    public ShortRow[] Today => s.History.Where(e => e.Due.LocalDateTime.Date == Now.Date).Take(2).Reverse().Select(Row).Concat(
-        Upcoming.Where(o => o.Due.LocalDateTime.Date == Now.Date).Take(5).Select(o => new ShortRow(
-        Ui.Local(o.Due, "HH:mm:ss"), o.Rule.Name, o.Rule.Label + "  ·  " + o.Rule.When, Waiting(o.Rule)))).ToArray();
+    // Completed runs already appear in Recent. Here only show today's remaining occurrences.
+    public ShortRow[] Today => Upcoming.Where(o => o.Due.LocalDateTime.Date == Now.Date).Take(5)
+        .Select(o => new ShortRow(Ui.Local(o.Due, o.Due.Second == 0 ? "HH:mm" : "HH:mm:ss"),
+            o.Rule.Name, o.Rule.Label == o.Rule.Name ? "" : o.Rule.Label, Waiting(o.Rule))).ToArray();
     /// <summary>
     /// One next step for Home, or null when nothing needs the user. A clean install (paused, no schedules,
     /// tray online, editor rights) returns null so the first-schedule card is the only call to action.
@@ -64,12 +80,13 @@ public sealed class Dashboard(Snapshot s)
     /// Tray and permission states appear as the next step instead. Exact repeats, lines contained in a longer line,
     /// and the generic "needs operator" summary sent to read-only users are dropped when a specific line exists.
     /// </summary>
+    public bool CheckingWindows => s.Issues.Contains(T("Windows 예약 대조 중"));
     public string[] Warnings
     {
         get
         {
             var d = s.Diagnostics;
-            var all = s.Issues.Cast<string?>().Append(s.AgentError).Append(d is { Mode: not "Normal" } ? d.Detail : null)
+            var all = s.Issues.Where(i => i != T("Windows 예약 대조 중")).Cast<string?>().Append(s.AgentError).Append(d is { Mode: not "Normal" } ? d.Detail : null)
                 .Where(w => !string.IsNullOrWhiteSpace(w)).Select(w => w!.Trim()).Distinct(StringComparer.CurrentCultureIgnoreCase).ToList();
             string generic = T("운영자 확인 필요");
             if (all.Count > 1) all.RemoveAll(w => w.Equals(generic, StringComparison.CurrentCultureIgnoreCase));
@@ -81,8 +98,14 @@ public sealed class Dashboard(Snapshot s)
         var rows = timeline ? Upcoming.Select(o => new RuleRow(o.Rule, o.Due, Waiting(o.Rule))) :
             Rules.Select(r => new RuleRow(r, r.Enabled ? Planner.Next(r, Now, TimeZoneInfo.Local).Select(o => (DateTimeOffset?)o.Due).FirstOrDefault() : null,
                 Ui.OnOff(r.Enabled)));
-        return rows.Where(o => (filter == 0 || o.Rule.Enabled == (filter == 1)) &&
-            (o.Rule.Name + " " + o.Rule.Label).Contains(text.Trim(), StringComparison.CurrentCultureIgnoreCase))
-            .OrderBy(o => o.Date ?? DateTimeOffset.MaxValue).ToArray();
+        var matches = rows.Where(o => (filter == 0 || o.Rule.Enabled == (filter == 1)) &&
+            (o.Rule.Name + " " + o.Rule.Label).Contains(text.Trim(), StringComparison.CurrentCultureIgnoreCase));
+        // Stable OrderBy preserves stored order for ties. Only the timeline sorts by occurrence.
+        return timeline ? matches.OrderBy(o => o.Date).ToArray() :
+            matches.OrderBy(o => o.Rule.Trigger switch
+            {
+                Trigger.AfterBoot => 1, Trigger.Idle => 2, Trigger.Hotkey => 3, _ => 0
+            }).ThenBy(o => o.Rule.Calendar ? o.Rule.Time.Ticks :
+                o.Rule.Trigger == Trigger.Hotkey ? 0 : o.Rule.Minutes).ToArray();
     }
 }

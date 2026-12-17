@@ -78,15 +78,13 @@
  <Border Background="{DynamicResource Canvas}" Padding="24,20,24,18">
  <Grid>
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-  <StackPanel Margin="0,0,0,10">
-   <TextBlock Text="{l:T '가져오기 검토'}" FontSize="24" FontWeight="SemiBold"/>
-   <TextBlock x:Name="SourceInfo" Style="{StaticResource Sub}" Margin="0,4,0,0"/>
-  </StackPanel>
+  <!-- The window title already says what this is. The first line identifies the file. -->
+  <TextBlock x:Name="SourceInfo" Style="{StaticResource Sub}" Margin="0,0,0,10"/>
   <ScrollViewer Grid.Row="1" x:Name="Body" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
    <StackPanel Margin="0,0,6,0">
-    <TextBlock Text="{l:T '추가할 때의 상태'}" Style="{StaticResource H2}" Margin="0,4,0,4"/>
-    <TextBlock Text="{l:T '모드를 바꾸면 아래 결과가 바로 다시 계산됩니다. 어떤 모드도 자동화를 재개하지 않습니다.'}" Style="{StaticResource Sub}" Margin="0,0,0,4"/>
-    <UniformGrid x:Name="Modes" Columns="3" Margin="-5,0">
+    <TextBlock Text="{l:T '추가할 때의 상태'}" Style="{StaticResource H2}" Margin="0,4,0,6" HorizontalAlignment="Left"
+     ToolTip="{l:T '모드를 바꾸면 아래 결과가 바로 다시 계산됩니다. 어떤 모드도 자동화를 재개하지 않습니다.'}"/>
+    <UniformGrid x:Name="Modes" Columns="3" Margin="-5,0" AutomationProperties.HelpText="{l:T '모드를 바꾸면 아래 결과가 바로 다시 계산됩니다. 어떤 모드도 자동화를 재개하지 않습니다.'}">
      <RadioButton x:Name="ModeKeep" Style="{StaticResource ModeCard}" GroupName="ImportMode" Checked="Recalculate">
       <StackPanel>
        <TextBlock Text="{l:T '원본 상태 유지'}" FontWeight="SemiBold" TextWrapping="Wrap"/>
@@ -131,9 +129,7 @@
       </ItemsControl>
      </StackPanel>
     </Border>
-    <DockPanel Margin="0,16,0,6">
-     <TextBlock Text="{l:T '결과 미리 보기'}" Style="{StaticResource H2}"/>
-    </DockPanel>
+    <TextBlock Text="{l:T '결과 미리 보기'}" Style="{StaticResource H2}" Margin="0,16,0,6"/>
     <WrapPanel x:Name="Chips" AutomationProperties.Name="{l:T '상태별 보기'}"/>
     <Border x:Name="ErrorBar" Background="{DynamicResource Hint}" CornerRadius="8" Padding="14,10" Margin="0,4,0,8" Visibility="Collapsed">
      <TextBlock x:Name="ErrorText" TextWrapping="Wrap" Foreground="{DynamicResource Alert}" FontWeight="SemiBold" AutomationProperties.LiveSetting="Assertive"/>
