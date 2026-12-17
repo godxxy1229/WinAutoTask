@@ -33,8 +33,6 @@ jobs:
     timeout-minutes: 25
     permissions:
       contents: read
-      attestations: write
-      id-token: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -53,16 +51,89 @@ jobs:
           ./scripts/Test-Package.ps1
           ./scripts/Test-Transport.ps1 -AppDirectory artifacts/beta3/Offline/app -TraceGc
           ./scripts/Test-Transport.ps1 -AppDirectory artifacts/beta3/Offline/app -TraceGc -TestGen0MiB 10
-      - name: Test install, recovery, upgrade, removal and reinstall
-        shell: pwsh
-        run: ./scripts/Check-Installer.ps1 -Release artifacts/beta3/release
-      - name: Attest tested installers
-        uses: actions/attest-build-provenance@43d14bc2b83dec42d39ecae14e916627a18bb661 # v3
-        with:
-          subject-path: artifacts/beta3/release/*.exe
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Windows-x64
           path: artifacts/beta3/release/*
           if-no-files-found: error
           retention-days: 10
+  install:
+    needs: package
+    runs-on: windows-2025
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { first: Setup, source: clean }
+          - { first: Offline, source: clean }
+          - { first: Setup, source: beta.1 }
+          - { first: Offline, source: beta.2 }
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Install .NET for the shared-runtime installer
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: 10.0.405
+      - name: Download the exact candidate
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download $env:GITHUB_RUN_ID --name Windows-x64 --dir candidate
+      - name: Verify previous published Offline build
+        if: matrix.source == 'beta.1'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.2.0-beta.1 --pattern WinAutoTask-Offline-x64.exe --dir previous
+          if ($LASTEXITCODE) { exit 1 }
+          if ((Get-FileHash previous/WinAutoTask-Offline-x64.exe).Hash -ne '2527651143d2bafba4d562a922a9f78663e327a65ccbaf98341778726fe14c30') { throw 'Prior release SHA-256 mismatch' }
+      - name: Check out unpublished beta 2 at the tested revision
+        if: matrix.source == 'beta.2'
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: c48f2e83c13654d8c0268dfd7e50fe5a175af9d9
+          path: previous
+          persist-credentials: false
+      - name: Rebuild the previous revision
+        if: matrix.source == 'beta.2'
+        shell: pwsh
+        run: |
+          ./scripts/Get-Compiler.ps1
+          ./previous/scripts/Build.ps1
+      - name: Install, test and verify state on an isolated Windows VM
+        shell: pwsh
+        env:
+          SOURCE: ${{ matrix.source }}
+          FIRST: ${{ matrix.first }}
+        run: |
+          $options = @{ Release = 'candidate'; First = $env:FIRST }
+          if ($env:SOURCE -ne 'clean') {
+              $options.PreviousVersion = "0.2.0-$env:SOURCE"
+              $options.Previous = if ($env:SOURCE -eq 'beta.1') { 'previous/WinAutoTask-Offline-x64.exe' } else { 'previous/artifacts/beta2/release/WinAutoTask-Setup-x64.exe' }
+          }
+          ./scripts/Check-Installer.ps1 @options
+  provenance:
+    needs: install
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      attestations: write
+      id-token: write
+    steps:
+      - name: Download tested files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download $env:GITHUB_RUN_ID --repo $env:GITHUB_REPOSITORY --name Windows-x64 --dir candidate
+      - name: Attest tested installers
+        uses: actions/attest-build-provenance@43d14bc2b83dec42d39ecae14e916627a18bb661 # v3
+        with:
+          subject-path: candidate/*.exe
