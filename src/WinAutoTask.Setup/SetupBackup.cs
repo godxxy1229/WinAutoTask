@@ -8,6 +8,7 @@ public sealed record SetupBackup(string Directory, bool HadService)
     public string DataCopy => Path.Combine(Directory, "Data");
     public string AppCopy => Path.Combine(Directory, "App");
     string StateFile => Path.Combine(Directory, "state");
+    string StorageFile => Path.Combine(Directory, "storage");
 
     public static SetupBackup Create(SetupLayout layout, bool hadService, DateTime utcNow)
     {
@@ -22,6 +23,8 @@ public sealed record SetupBackup(string Directory, bool HadService)
         // Keep the old programs intact until every file has been copied. Moving them
         // one by one can leave an incomplete rollback source after a sharing violation.
         bool hasPrograms = System.IO.Directory.Exists(layout.AppDirectory);
+        if (hasPrograms && PayloadCompression.InstalledMode(layout.AppDirectory) is { } mode)
+            File.WriteAllText(backup.StorageFile, mode.ToString());
         if (hasPrograms) CopyTree(layout.AppDirectory, backup.AppCopy, SetupLayout.IsInnoUninstallerFile);
         string marker = Path.Combine(backup.Directory, "pending.tmp");
         File.WriteAllText(marker, name);
@@ -42,12 +45,18 @@ public sealed record SetupBackup(string Directory, bool HadService)
     }
 
     /// <summary>Puts the previous program files and data back. New program files are removed first.</summary>
-    public void Restore(SetupLayout layout)
+    public void Restore(SetupLayout layout, SetupLog? log = null)
     {
         if (System.IO.Directory.Exists(AppCopy))
         {
             if (System.IO.Directory.Exists(layout.AppDirectory)) DeleteContents(layout.AppDirectory, SetupLayout.IsInnoUninstallerFile);
             CopyTree(AppCopy, layout.AppDirectory);
+            if (File.Exists(StorageFile) && Enum.TryParse<PayloadCompression.Mode>(File.ReadAllText(StorageFile), out var mode)
+                && Enum.IsDefined(mode))
+            {
+                var result = PayloadCompression.Apply(AppCopy, layout.AppDirectory, mode, PayloadCompression.Compress);
+                log?.Write($"Rollback storage {mode}: {result.Packed} compressed, {result.Skipped} skipped.");
+            }
         }
         if (System.IO.Directory.Exists(DataCopy))
         {

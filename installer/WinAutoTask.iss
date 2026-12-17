@@ -3,6 +3,7 @@
 ;   ISCC /DAppSource=<absolute app folder> /DOutputRoot=<absolute output folder> /DVariant=Lite|Offline
 ;        /DRuntimeUrl=<official .NET 10 Desktop Runtime x64 URL> /DRuntimeHash=<sha256> /DAppVersion=0.2.0-beta.5 WinAutoTask.iss
 ; RuntimeUrl and RuntimeHash are required only for the Lite variant.
+; Offline also requires /DSharedSource=<Lite app folder> /DMinSharedPatch=<bundled patch>.
 
 #if Ver < EncodeVer(6, 4, 0)
   #error Inno Setup 6.4 or later is required.
@@ -34,6 +35,15 @@
   #endif
   #define OutputName "WinAutoTask-Setup-x64"
 #elif Variant == "Offline"
+  #ifndef SharedSource
+    #error The Offline variant requires SharedSource.
+  #endif
+  #ifndef MinSharedPatch
+    #error The Offline variant requires MinSharedPatch.
+  #endif
+  #if !FileExists(AddBackslash(SharedSource) + "WinAutoTask.Setup.exe") || FileExists(AddBackslash(SharedSource) + "coreclr.dll")
+    #error SharedSource must contain the framework-dependent app.
+  #endif
   #define OutputName "WinAutoTask-Offline-x64"
 #else
   #error Variant must be Lite or Offline.
@@ -97,10 +107,10 @@ Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"
 #if Variant == "Offline"
 english.StorageTitle=Installation storage
 korean.StorageTitle=저장 공간
-english.StorageIntro=Automatic uses the installed .NET 10 Desktop Runtime when available.
-korean.StorageIntro=자동을 선택하면 설치된 .NET 10 데스크톱 런타임을 우선 사용합니다.
-english.StorageHint=Other choices include a private runtime. Compression applies only to program files on supported NTFS drives. Allow space for an uncompressed copy during upgrades.
-korean.StorageHint=직접 선택 시 런타임을 포함합니다. 지원되는 NTFS 드라이브에서 프로그램 파일만 압축합니다. 업데이트 중에는 압축 전 크기만큼의 여유 공간이 추가로 필요합니다.
+english.StorageIntro=Automatic reuses .NET 10 Desktop Runtime if at least as recent as the bundled version.
+korean.StorageIntro=자동 선택은 설치된 .NET 10 데스크톱 런타임이 포함된 버전 이상일 때만 사용합니다.
+english.StorageHint=Manual choices include a runtime. Compression requires NTFS. Allow space for temporary files, the new app and an uncompressed backup during upgrades.
+korean.StorageHint=직접 선택 시 런타임을 포함합니다. 압축은 NTFS에서 지원합니다. 업데이트 시 임시 파일과 새 앱, 압축이 풀린 백업을 저장할 공간이 필요합니다.
 english.StorageAutoShared=Automatic (recommended)  ·  Use existing runtime
 korean.StorageAutoShared=자동 (권장)  ·  설치된 런타임 사용
 english.StorageAutoLzx=Automatic (recommended)  ·  Include runtime with LZX
@@ -115,6 +125,8 @@ english.StorageInvalid=Choose /Storage=auto, lzx, xpress4k or none.
 korean.StorageInvalid=/Storage 값으로 auto, lzx, xpress4k, none 중 하나를 지정하세요.
 english.StorageProgress=Compressing and verifying program files…
 korean.StorageProgress=프로그램 파일 압축 및 검증 중…
+english.ServiceProgress=Registering and starting the service…
+korean.ServiceProgress=서비스 등록 및 시작 중…
 #endif
 english.OperatorLabel=Operator account
 korean.OperatorLabel=운영자 계정
@@ -300,6 +312,20 @@ begin
   else if (Result <> 'lzx') and (Result <> 'xpress4k') and (Result <> 'none') then
     Result := '';
 end;
+
+function StorageDescription: String;
+begin
+  if Storage = 'shared' then Result := CustomMessage('StorageAutoShared')
+  else if Storage = 'none' then Result := CustomMessage('StorageNone')
+  else if Storage = 'xpress4k' then Result := CustomMessage('StorageXpress')
+  else Result := CustomMessage('StorageLzx');
+end;
+
+function InitializeSetup: Boolean;
+begin
+  Result := StorageMode <> '';
+  if not Result then SuppressibleMsgBox(CustomMessage('StorageInvalid'), mbError, MB_OK, IDOK);
+end;
 #endif
 
 procedure InitializeWizard;
@@ -430,7 +456,11 @@ begin
     try
       repeat
         if ((FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) and
+#if Variant == "Offline"
+          (StrToIntDef(Copy(FindRec.Name, 6, 32), -1) >= {#MinSharedPatch}) and
+#else
           (StrToIntDef(Copy(FindRec.Name, 6, 32), -1) >= 0) and
+#endif
           FileExists(AddBackslash(Root) + Name + '\' + FindRec.Name + '\' + LibraryName) then
         begin
           Result := True;
@@ -454,9 +484,9 @@ function DesktopRuntimePresent: Boolean;
 var
   Location: String;
 begin
-  Result := RuntimeRootPresent(ExpandConstant('{commonpf64}\dotnet'));
-  if not Result and RegQueryStringValue(HKLM32, 'SOFTWARE\dotnet\Setup\InstalledVersions\x64', 'InstallLocation', Location) then
-    Result := RuntimeRootPresent(Location);
+  if not RegQueryStringValue(HKLM32, 'SOFTWARE\dotnet\Setup\InstalledVersions\x64', 'InstallLocation', Location)
+    or (Location = '') then Location := ExpandConstant('{commonpf64}\dotnet');
+  Result := RuntimeRootPresent(Location);
 end;
 
 #if Variant == "Lite"
@@ -621,6 +651,7 @@ begin
     WizardForm.StatusLabel.Caption := CustomMessage('StorageProgress');
     RunHelper(TempHelper, 'compact ' + Storage, Code);
   end;
+  if Code = 0 then WizardForm.StatusLabel.Caption := CustomMessage('ServiceProgress');
 #endif
   if (Code = 0) and RunHelper(ExpandConstant('{app}\') + HelperName, 'install' + Args, Code) then
   begin
@@ -659,7 +690,7 @@ begin
     WizardForm.ReadyMemo.Lines.Add(CustomMessage('OperatorLabel') + '  ' + Account);
 #if Variant == "Offline"
     Storage := StorageMode;
-    WizardForm.ReadyMemo.Lines.Add(CustomMessage('StorageTitle') + '  ' + Uppercase(Storage));
+    WizardForm.ReadyMemo.Lines.Add(CustomMessage('StorageTitle') + '  ' + StorageDescription);
 #endif
   end;
   if CurPageID <> wpFinished then

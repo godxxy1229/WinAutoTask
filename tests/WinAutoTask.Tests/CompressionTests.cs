@@ -58,6 +58,26 @@ public sealed class CompressionTests : IDisposable
     [Theory]
     [InlineData("lzx")]
     [InlineData("xpress4k")]
+    public void RollbackRestoresCompressionAndContents(string algorithm)
+    {
+        if (new DriveInfo(Path.GetPathRoot(dst)!).DriveFormat != "NTFS") return;
+        var layout = new SetupLayout(dst, root.CreateSubdirectory("data").FullName);
+        var mode = SetupCommand.Parse(["compact", algorithm])!.Storage!.Value;
+        string core = Path.Combine(dst, "System.Private.CoreLib.dll");
+        var content = new byte[256 * 1024];
+        File.WriteAllBytes(core, content);
+        Assert.Equal(0, PayloadCompression.Compress(core, mode));
+        SetupBackup.Create(layout, true, DateTime.UtcNow);
+        var pending = SetupBackup.Pending(layout)!;
+        Assert.True(pending.HadService);
+        pending.Restore(layout);
+        Assert.Equal(mode, PayloadCompression.InstalledMode(dst));
+        Assert.Equal(content, File.ReadAllBytes(core));
+    }
+
+    [Theory]
+    [InlineData("lzx")]
+    [InlineData("xpress4k")]
     public void NativeRoundTripOnNtfs(string algorithm)
     {
         if (new DriveInfo(Path.GetPathRoot(dst)!).DriveFormat != "NTFS") return;

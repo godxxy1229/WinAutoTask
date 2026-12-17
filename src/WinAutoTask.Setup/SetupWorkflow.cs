@@ -136,7 +136,7 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log)
         TaskRegistration.Quiesce(layout);
         if (ours) ServiceRegistration.StopAndWait(StopTimeout);
         RunningPrograms.Close(layout, CloseGrace);
-        backup.Restore(layout);
+        backup.Restore(layout, log);
         WritePauseMarker();
         if (backup.HadService)
         {

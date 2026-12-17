@@ -17,6 +17,27 @@ internal static class PayloadCompression
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     static extern int WofSetFileDataLocation(SafeFileHandle handle, uint provider, ref CompressionInfo info, uint length);
 
+    [DllImport("wofutil.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    static extern int WofIsExternalFile(string path, out int external, out uint provider, out CompressionInfo info, ref uint length);
+
+    // File.Copy does not preserve WOF. Remember the previous bundled runtime's
+    // policy separately from the legacy service=1 marker for backward compatibility.
+    internal static Mode? InstalledMode(string directory)
+    {
+        string probe = Path.Combine(directory, "System.Private.CoreLib.dll");
+        if (!File.Exists(probe)) return null;
+        try
+        {
+            uint length = (uint)Marshal.SizeOf<CompressionInfo>();
+            if (WofIsExternalFile(probe, out int external, out uint provider, out var info, ref length) == 0 &&
+                external != 0 && provider == FileProvider && length >= 4 && Enum.IsDefined(info.Algorithm))
+                return info.Algorithm;
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { }
+        return null;
+    }
+
     internal static void Run(SetupLayout layout, SetupLog log, Mode mode)
     {
         string source = AppContext.BaseDirectory;

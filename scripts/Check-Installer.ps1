@@ -3,7 +3,7 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Release,[ValidateSet('Setup','Offline')][string]$First='Offline',
     [string]$Previous,[ValidateSet('0.2.0-beta.1','0.2.0-beta.2','0.2.0-beta.3','0.2.0-beta.4')][string]$PreviousVersion,
-    [switch]$CompareStorage)
+    [switch]$CompareStorage,[switch]$AutoUpgrade)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 if($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable GitHub-hosted Windows runner required.'}
@@ -79,7 +79,8 @@ function Invoke-InstallerCheck([string]$Flavor,[string]$Storage='lzx',[string]$E
     Start-Sleep -Seconds 4
     if(!(Test-Path (Join-Path $data 'paused')) -or !(Test-Path (Join-Path $data 'state.db'))){throw 'Missing paused state or database'}
     if((Get-ScheduledTask -TaskPath '\WinAutoTask\' -TaskName Agent).Settings.ExecutionTimeLimit -ne 'PT0S'){throw 'Agent runtime limit'}
-    Get-ScheduledTask -TaskPath '\WinAutoTask\' -TaskName Health | Select-Object TaskName,State
+    $health=Get-ScheduledTask -TaskPath '\WinAutoTask\' -TaskName Health
+    if($health.State -notin 'Ready','Running'){throw "Unexpected health check state: $($health.State)"}
     if((Get-Item (Join-Path $folder 'WinAutoTask.Service.dll')).VersionInfo.ProductVersion.Split('+')[0].Trim() -ne $version){throw "Wrong installed version, expected $version"}
     if($legacy){Write-Host "PASS installed prior version $version";return}
     if($Flavor -eq 'Setup'){$Expected='shared'}
@@ -104,7 +105,8 @@ if($CompareStorage){
 if ($Previous) {
     Invoke-InstallerCheck 'previous'
     New-Fixture
-    Invoke-InstallerCheck $First
+    if($AutoUpgrade){ Invoke-InstallerCheck 'Offline' 'auto' 'shared' }
+    else{ Invoke-InstallerCheck $First }
     Confirm-Fixture
     Write-Output "PASS cross-version upgrade $PreviousVersion to beta.5 ($First)"
     Unregister-TestInstallation

@@ -12,7 +12,7 @@ To explore safely, run `WinAutoTask.Desktop.exe --demo` from the installation fo
 
 ## Installation storage
 
-Starting with beta.5, **Automatic** in the Offline installer reuses the x64 .NET 10 Desktop Runtime if detected. Otherwise it bundles the runtime and uses LZX compression. No internet access is required. The small Standard installer still asks before downloading a missing runtime.
+Starting with beta.5, **Automatic** in the Offline installer reuses the x64 .NET 10 Desktop Runtime if its patch is at least as recent as the bundled one. Otherwise it bundles the runtime and uses LZX compression. No internet access is required. The small Standard installer still asks before downloading a missing runtime.
 
 | Unattended Offline option | Behavior |
 | --- | --- |

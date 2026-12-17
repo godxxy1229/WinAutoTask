@@ -35,6 +35,7 @@ try {
     $release=Join-Path $target 'release'
     New-Item -ItemType Directory -Path $release -Force | Out-Null
     foreach($variant in 'Lite','Offline'){
+        $minPatch=0
         $app=Join-Path $target "$variant\app"
         $sc=($variant -eq 'Offline').ToString().ToLowerInvariant()
         foreach($name in 'Service','Agent','Desktop','Setup'){
@@ -59,13 +60,15 @@ try {
         if($variant -eq 'Offline'){
             $packages=if($env:NUGET_PACKAGES){$env:NUGET_PACKAGES}else{Join-Path $env:USERPROFILE '.nuget\packages'}
             $ver=((Get-Content (Join-Path $app 'WinAutoTask.Service.runtimeconfig.json') -Raw|ConvertFrom-Json).runtimeOptions.includedFrameworks|Where-Object name -eq Microsoft.NETCore.App).version
+            if($ver -notmatch '^10\.0\.(\d+)$'){throw "Unexpected bundled runtime $ver"}
+            $minPatch=[int]$Matches[1]
             Copy-Item -LiteralPath (Join-Path $packages "microsoft.netcore.app.runtime.win-x64\$ver\THIRD-PARTY-NOTICES.TXT") -Destination (Join-Path $app 'DOTNET-NOTICES.txt')
         }
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot Demo.cmd) -Destination (Split-Path $app)
         Get-ChildItem -LiteralPath $app -Recurse -File | Sort-Object FullName | ForEach-Object {
             (Get-FileHash -LiteralPath $_.FullName).Hash+'  '+$_.FullName.Substring($app.Length+1)
         } | Set-Content -Encoding ascii -LiteralPath (Join-Path (Split-Path $app) 'SHA256SUMS')
-        & $Compiler '/Qp' "/DAppSource=$app" "/DSharedSource=$target\Lite\app" "/DOutputRoot=$release" "/DVariant=$variant" "/DRuntimeUrl=$runtimeUrl" "/DRuntimeHash=$runtimeHash" "/DAppVersion=$version" "$root\installer\WinAutoTask.iss"
+        & $Compiler '/Qp' "/DAppSource=$app" "/DSharedSource=$target\Lite\app" "/DMinSharedPatch=$minPatch" "/DOutputRoot=$release" "/DVariant=$variant" "/DRuntimeUrl=$runtimeUrl" "/DRuntimeHash=$runtimeHash" "/DAppVersion=$version" "$root\installer\WinAutoTask.iss"
         if($LASTEXITCODE){throw "$variant installer build failed"}
     }
     $light=Get-Item -LiteralPath (Join-Path $release 'WinAutoTask-Setup-x64.exe')

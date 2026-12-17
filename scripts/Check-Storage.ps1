@@ -102,6 +102,41 @@ function Measure-InstalledStorage([string]$Mode) {
     }
 }
 
+function Test-StorageRollback {
+    # Same temporary setup helper and pending marker as a real upgrade.
+    # Damage only a synthetic staging fixture on this disposable VM.
+    $stage=Join-Path $env:RUNNER_TEMP ('wat-rollback-'+[guid]::NewGuid().ToString('N'))
+    $null=New-Item -ItemType Directory -Path $stage
+    Get-ChildItem -LiteralPath $folder|ForEach-Object {
+        if($_.Name -notlike 'unins*'){Copy-Item -LiteralPath $_.FullName -Destination $stage -Recurse}
+    }
+    $helper=Join-Path $stage 'WinAutoTask.Setup.exe'
+    function Invoke-TestSetupStep([string]$Step,[int]$Expected){
+        $p=Start-Process -FilePath $helper -WorkingDirectory $stage -ArgumentList $Step -PassThru -WindowStyle Hidden
+        try{
+            if(!$p.WaitForExit(120000) -or $p.ExitCode -ne $Expected){
+                Get-Content -LiteralPath (Join-Path $env:ProgramData 'WinAutoTask\setup.log') -Tail 10
+                throw "Unexpected result for $Step ($($p.ExitCode))"
+            }
+        }finally{$p.Dispose()}
+    }
+    Invoke-TestSetupStep 'prepare --no-operator' 0
+    try {
+        Set-Content -LiteralPath (Join-Path $stage 'fixture.txt') -Value 'original'
+        Get-ChildItem -LiteralPath $stage|ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $folder -Recurse }
+        Set-Content -LiteralPath (Join-Path $folder 'fixture.txt') -Value 'damaged'
+        Invoke-TestSetupStep 'compact lzx' 3
+        if(!(Select-String -Path (Join-Path $env:ProgramData 'WinAutoTask\setup.log') -SimpleMatch 'differs from the installer: fixture.txt' -Quiet)){
+            throw 'Expected an integrity check failure'
+        }
+    }finally{Invoke-TestSetupStep 'rollback' 0}
+    (Get-Service WinAutoTask).WaitForStatus('Running',[TimeSpan]::FromSeconds(30))
+    if(Test-Path -LiteralPath (Join-Path $folder 'fixture.txt')){throw 'Rollback left staged content'}
+    Test-InstalledStorage $folder 'lzx'
+    Confirm-Fixture
+    Write-Host 'PASS detected damaged payload and restored compressed service, settings, rules and pause'
+}
+
 function Invoke-StorageComparison {
     if($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Hosted test VM only'}
     Invoke-InstallerCheck 'Offline' 'auto' 'shared'
@@ -124,12 +159,14 @@ function Invoke-StorageComparison {
     } finally {
         foreach($path in $moved.Keys){Rename-Item -LiteralPath $path -NewName $moved[$path] -ErrorAction Stop}
     }
-    $rows=foreach($mode in 'none','lzx','xpress4k'){
+    Test-StorageRollback
+    $rows=[Collections.Generic.List[object]]::new()
+    foreach($mode in 'none','lzx','xpress4k'){
         Invoke-InstallerCheck 'Offline' $mode
         Confirm-Fixture
         $row=Measure-InstalledStorage $mode
         Write-Host ('STORAGE '+($row|ConvertTo-Json -Compress))
-        $row
+        $rows.Add($row)
     }
     if($rows[1].MiB -ge $rows[2].MiB -or $rows[2].MiB -ge $rows[0].MiB){throw 'Unexpected disk size order'}
     $rows|ConvertTo-Json -Depth 4|Set-Content -LiteralPath 'storage-results.json' -Encoding utf8

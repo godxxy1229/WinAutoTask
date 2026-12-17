@@ -76,6 +76,7 @@ jobs:
           - { first: Offline, source: beta.3 }
           - { first: Setup, source: beta.4 }
           - { first: Offline, source: beta.4 }
+          - { first: Offline, source: beta.4, storage: auto }
           - { first: Offline, source: storage }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -139,8 +140,10 @@ jobs:
         env:
           SOURCE: ${{ matrix.source }}
           FIRST: ${{ matrix.first }}
+          STORAGE: ${{ matrix.storage }}
         run: |
           $options = @{ Release = 'candidate'; First = $env:FIRST }
+          if ($env:STORAGE -eq 'auto') { $options.AutoUpgrade = $true }
           if ($env:SOURCE -eq 'storage') {
               $options.CompareStorage = $true
           } elseif ($env:SOURCE -ne 'clean') {
