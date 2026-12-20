@@ -9,6 +9,54 @@ namespace WinAutoTask.Tests;
 
 public sealed partial class EngineTests
 {
+    sealed class DelayedFrame : MemoryStream
+    {
+        internal readonly TaskCompletionSource Waiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default)
+        {
+            if (buffer.Length > 4)
+            {
+                Waiting.TrySetResult();
+                await Release.Task.WaitAsync(ct);
+            }
+            await base.WriteAsync(buffer, ct);
+        }
+    }
+
+    [Fact]
+    public async Task LongSnapshotsStayIsolatedAcrossOverlappingWritesCancelsAndShortReads()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var view = Read();
+        var rules = Enumerable.Range(0, 256).Select(i => r with { Name = $"날짜 {i}", Id = Guid.NewGuid(),
+            Dates = "2027-01-01,2027-01-02", Action = ActionKind.Notice, Value = new string('x', 128) }).ToArray();
+        var full = new Response(View: view with { Data = view.Data with { Rules = rules } });
+        using var slow = new DelayedFrame();
+        var pending = Transport.WriteAsync(slow, full, timeout.Token);
+        await slow.Waiting.Task.WaitAsync(timeout.Token);
+        using var fast = new MemoryStream();
+        await Transport.WriteAsync(fast, new Response(View: view), timeout.Token);
+        slow.Release.SetResult();
+        await pending;
+        Assert.True(slow.Length > 85000);
+        slow.Position = fast.Position = 0;
+        Assert.Equal(rules, (await Transport.ReadAsync<Response>(slow, timeout.Token)).View!.Data.Rules);
+        Assert.Empty((await Transport.ReadAsync<Response>(fast, timeout.Token)).View!.Data.Rules);
+        slow.SetLength(slow.Length - 1);
+        slow.Position = 0;
+        await Assert.ThrowsAsync<EndOfStreamException>(() => Transport.ReadAsync<Response>(slow, timeout.Token));
+        using var interrupted = new DelayedFrame();
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+        var writing = Transport.WriteAsync(interrupted, full, cancel.Token);
+        await interrupted.Waiting.Task.WaitAsync(timeout.Token);
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => writing);
+        using var final = new MemoryStream();
+        await Transport.WriteAsync(final, new Response(View: view), timeout.Token);
+        Assert.Equal(fast.ToArray(), final.ToArray());
+    }
+
     [Fact]
     public async Task LiveIdentityPathReturnsStatusToOrdinaryClientsWithoutGrantingAgentAccess()
     {

@@ -105,7 +105,20 @@ public partial class MainWindow
         }
         Add(T("편집"), () => Edit(row.Rule, false));
         Add(T("복제"), () => Edit(row.Rule, true));
+        if (row.Rule is { Enabled: true, Calendar: true })
+        {
+            menu.Items.Add(new Separator());
+            if (row.Rule.SkipUntil > model?.Now) Add(T("건너뛰기 취소"), () => ClearSkip(row.Rule));
+            else Add(T("이번 실행만 건너뛰기"), () => QuickSkip(row.Rule));
+            Add(T("오늘 또는 지정 시각까지…"), () => SkipOptions(row.Rule));
+            menu.Items.Add(new Separator());
+        }
         Add(T("삭제"), () => DeleteSchedules([row.Rule]));
+        if (row.LastChange.Length > 0)
+        {
+            menu.Items.Add(new Separator());
+            menu.Items.Add(new MenuItem { Header = row.LastChange, IsEnabled = false, FontSize = 12 });
+        }
         menu.IsOpen = true;
     }
 
@@ -141,10 +154,12 @@ public sealed partial class RuleRow
             string action = Rule.Name.Trim() == Rule.Label ? "" : Rule.Label;
             string day = !Rule.Calendar || !Rule.Enabled ? "" : Date is { } due
                 ? Ui.Local(due, "MM.dd (ddd)") : T("실행 예정 없음");
+            if (Detail.Length > 0) return Detail + (day.Length == 0 ? "" : "  ·  " + day);
             return action.Length == 0 ? day : day.Length == 0 ? action : day + "  ·  " + action;
         }
     }
-    public string CardName => (Rule.Name == Rule.Label ? "" : Rule.Name + ", ") + $"{Rule.Label}, {Rule.When}, {Status}";
+    public string CardName => (Rule.Name == Rule.Label ? "" : Rule.Name + ", ") + $"{Rule.Label}, {Rule.When}, {Status}" +
+        (Detail.Length > 0 ? ", " + Detail : "") + (LastChange.Length > 0 ? ", " + LastChange : "");
     public WeekDay[] WeekDays => !ShowDays ? [] : Enumerable.Range(0, 7)
         .Select(i => new WeekDay(Ui.Day(i), (Rule.Days & (1 << i)) != 0)).ToArray();
 }

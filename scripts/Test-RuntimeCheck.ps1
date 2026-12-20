@@ -1,0 +1,163 @@
+[CmdletBinding()]
+param([string]$Compiler=(Join-Path $env:LOCALAPPDATA 'WinAutoTaskBuild\Inno6\ISCC.exe'))
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version Latest
+
+# Compile only the page and its detection functions into a throwaway, non-elevated
+# Inno test harness. No payload, install steps, account lookup or network code.
+$root=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$out=Join-Path $root ('artifacts\runtime-check-'+[guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $out | Out-Null
+$source=Get-Content -LiteralPath (Join-Path $root 'installer\WinAutoTask.iss') -Raw -Encoding UTF8
+function Select-InnoBlock([string]$First,[string]$Until) {
+    $a=$source.IndexOf($First,[StringComparison]::Ordinal)
+    if($a -lt 0){throw "Missing start of runtime check code $First"}
+    $b=$source.IndexOf($Until,$a,[StringComparison]::Ordinal)
+    if($b -lt 0){throw "Missing end of runtime check code $Until"}
+    $source.Substring($a,$b-$a)
+}
+function New-TestFramework([string]$CaseName,[string]$Version,[string]$CoreVersion=$Version,[switch]$Partial) {
+    $frameworks=@{
+        "host\fxr\$CoreVersion"=@('hostfxr.dll')
+        "shared\Microsoft.NETCore.App\$CoreVersion"=@('coreclr.dll','hostpolicy.dll','System.Private.CoreLib.dll','Microsoft.NETCore.App.deps.json')
+        "shared\Microsoft.WindowsDesktop.App\$Version"=@('PresentationFramework.dll','PresentationCore.dll','WindowsBase.dll',
+            'Microsoft.WindowsDesktop.App.deps.json','Microsoft.WindowsDesktop.App.runtimeconfig.json','System.Windows.Forms.dll')
+    }
+    foreach($entry in $frameworks.GetEnumerator()){
+        $dir=Join-Path $out "$CaseName\$($entry.Key)"
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        foreach($file in $entry.Value){
+            if($Partial -and $file -eq 'System.Windows.Forms.dll'){continue}
+            [IO.File]::WriteAllText((Join-Path $dir $file),'fixture')
+        }
+    }
+}
+New-TestFramework only8 8.0.34
+New-TestFramework both 8.0.34
+New-TestFramework both 10.0.16
+New-TestFramework older 10.0.2
+New-TestFramework incomplete 10.0.16 -Partial
+New-TestFramework mismatch 10.0.16 10.0.2
+New-TestFramework newer 10.0.17 10.0.18
+New-TestFramework preview '10.0.17-preview'
+$test=@'
+#define RuntimeVersion "10.0.16"
+#define RuntimeHost "builds.dotnet.microsoft.com"
+#define MinSharedPatch 16
+[Setup]
+AppName=Runtime page checks
+AppVersion=1
+PrivilegesRequired=lowest
+UsePreviousPrivileges=no
+Uninstallable=no
+CreateAppDir=no
+CloseApplications=no
+RestartApplications=no
+WizardStyle=modern
+ShowLanguageDialog=no
+UsePreviousLanguage=no
+Compression=none
+'@
+$test+=[Environment]::NewLine + (Select-InnoBlock '[Languages]' '[Files]') + (Select-InnoBlock '[Code]' '{ The setup process')
+$test+=@'
+  Fixture: String;
+function RuntimeRoot: String;
+begin
+  Result := ExpandConstant('{src}\') + Fixture;
+end;
+'@
+$test+=[Environment]::NewLine + (Select-InnoBlock 'function LatestPatch(' 'function AppFolder:')
+$test+=@'
+procedure ScanCurrentApp;
+begin
+  RtCurrent := AppBundled;
+  RtCurrentName := 'WinAutoTask 0.2.0-beta.5';
+  RtCurrentOwn := '10.0.16';
+end;
+'@
+$test+=[Environment]::NewLine + (Select-InnoBlock 'procedure ScanRuntimes;' 'procedure InitializeWizard;')
+$test+=@'
+procedure Require(Condition: Boolean; What: String);
+begin
+  if not Condition then RaiseException(Fixture + ' ' + What);
+end;
+
+procedure Check(Name: String; Usable: Boolean);
+var
+  Height: Integer;
+begin
+  Fixture := Name;
+  RuntimeCheckAgainClick(nil);
+  Require(RtUsable = Usable, 'wrong detection');
+  Require((RtUsesValue.Caption <> '') = Usable, 'shared label');
+  Require(RtAddsValue.Caption <> '', 'missing plan');
+  Require(RtDownloadValue.Caption <> '', 'missing download info');
+  if (Name = 'only8') or (Name = 'both') then
+  begin
+    Require(Pos('8.0.34', RtInstalledValue.Caption) > 0, 'missing .NET 8');
+    Require(RtKeepsValue.Visible, 'missing coexistence note');
+  end;
+  if Name = 'both' then Require(Pos('10.0.16', RtInstalledValue.Caption) > 0, 'missing .NET 10');
+  Height := LayoutRuntimePage(ScaleY(2), ScaleY(6));
+  Require(Height <= RuntimePage.SurfaceHeight, 'layout overflow ' + IntToStr(Height) + '/' + IntToStr(RuntimePage.SurfaceHeight));
+#if Variant == "Lite"
+  Require(RtApproveBox.Visible = not Usable, 'download checkbox');
+  Require(not RtApproveBox.Checked, 'approval must be opt in');
+  if not Usable then
+  begin
+    Require(Pos(RuntimeHost, RtDownloadValue.Caption) > 0, 'missing download host');
+    Require(RtApproveHint.Visible, 'missing consent instructions');
+    RtApproveBox.Checked := True;
+    Require(not RtApproveHint.Visible, 'consent not applied');
+    RtApproveBox.Checked := False;
+  end;
+#else
+  Require((StorageMode = 'shared') = Usable, 'wrong automatic selection');
+  if not Usable then Require(StorageMode = 'lzx', 'offline fallback');
+  StorageCombo.ItemIndex := 2;
+  RefreshRuntimePage;
+  Require((StorageMode = 'xpress4k') and (RtUsesValue.Caption = ''), 'manual selection');
+  StorageCombo.ItemIndex := 0;
+#endif
+  Log('PASS ' + Name);
+end;
+
+procedure InitializeWizard;
+begin
+  Fixture := 'empty';
+  CreateRuntimePage;
+  Check('empty', False);
+  Check('only8', False);
+  Check('both', True);
+  Check('newer', True);
+  Check('incomplete', False);
+  Check('mismatch', False);
+  Check('preview', False);
+#if Variant == "Lite"
+  Check('older', True);
+#else
+  Check('older', False);
+#endif
+  Log('PASS runtime checks ' + ActiveLanguage);
+  Abort;
+end;
+'@
+$script=Join-Path $out 'page.iss'
+Set-Content -LiteralPath $script -Value $test -Encoding utf8BOM
+foreach($flavor in 'Lite','Offline'){
+    & $Compiler '/Q' "/O$out" "/F$flavor" "/DVariant=$flavor" $script
+    if($LASTEXITCODE){throw "Failed to compile $flavor page"}
+    foreach($lang in 'korean','english'){
+        $log=Join-Path $out "$flavor-$lang.log"
+        $p=Start-Process -FilePath (Join-Path $out "$flavor.exe") -WindowStyle Hidden -PassThru -ArgumentList @(
+            '/VERYSILENT','/SP-','/SUPPRESSMSGBOXES','/NORESTART',"/LANG=$lang",('/LOG="'+$log+'"'))
+        try {
+            if(!$p.WaitForExit(30000)){$p.Kill();throw 'Page test timed out'}
+            if(!(Test-Path -LiteralPath $log) -or !(Select-String -LiteralPath $log -SimpleMatch "PASS runtime checks $lang" -Quiet)){
+                if(Test-Path -LiteralPath $log){Get-Content -LiteralPath $log -Tail 14}
+                throw "$flavor $lang preflight test failed"
+            }
+            Write-Output "PASS $flavor $lang preflight, 8 runtime fixtures and page sizing"
+        }finally{$p.Dispose()}
+    }
+}

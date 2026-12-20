@@ -31,6 +31,8 @@ public partial class Editor : Window
         this.state = state; this.demo = demo; old = r?.Revision > 0; this.enabling = enabling && r != null;
         Language = Ui.Xml;
         InitializeComponent();
+        // Date pickers format and parse with their own Language. Set it before any date is assigned.
+        foreach (var picker in new[] { Day, AddFrom, AddTo }) picker.Language = Ui.Xml;
         Width = Math.Min(Width, SystemParameters.WorkArea.Width);
         MaxHeight = SystemParameters.WorkArea.Height - 12;
         Title = this.enabling ? T("예약 켜기 확인") : old ? T("예약 편집") : T("새 예약");
@@ -61,6 +63,7 @@ public partial class Editor : Window
             field.Changed = () => Update();
             field.PasteTime = SetClock;
         }
+        InitDates();
         InitExtra();
         Kind.SelectionChanged += (_, _) =>
         {
@@ -86,7 +89,8 @@ public partial class Editor : Window
         Closing += (_, e) =>
         {
             var draft = Read();
-            if (Saved == null && (draft != original || (draft.Calendar && (!ValidClock || DraftDate == null))) &&
+            // A date picked in the exception list but not added yet is an unsaved edit too.
+            if (Saved == null && (draft != original || (draft.Calendar && (!ValidClock || DraftDate == null || PendingDates))) &&
                 !Dialogs.Ask(this, T("편집 취소"), T("저장하지 않은 편집 내용을 버릴까요?"), T("버리기"), DialogTone.Warning, T("계속 편집"))) e.Cancel = true;
         };
         var refresh = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
@@ -159,10 +163,13 @@ public partial class Editor : Window
         _ => source.Minutes.ToString(Ui.Culture)
     };
     bool FileKind => Action is ActionKind.Sound or ActionKind.Launch or ActionKind.CloseApp or ActionKind.RestartApp;
-    Schedule Read()
+    /// <summary>The draft as it would be saved. Calendar rules are dropped for non-calendar triggers.</summary>
+    internal Schedule Read()
     {
         int days = 0; for (int i = 0; i < 7; i++) if (checks[i].IsChecked == true) days |= 1 << i;
         int.TryParse(ExtraValue.Text, out int n);
+        // Calendar rules belong to date-based triggers only. The draft keeps them while another trigger is selected.
+        bool calendar = Condition is Trigger.Weekly or Trigger.EveryNDays or Trigger.Once;
         return source with
         {
             Name = RuleName.Text.Trim(),
@@ -178,7 +185,10 @@ public partial class Editor : Window
             Value = Parameter.Visibility == Visibility.Visible ? Value.Text.Trim() : "",
             Warn = Warn.IsChecked == true,
             Elevated = Admin.Visibility == Visibility.Visible && Admin.IsChecked == true,
-            Force = Force.Visibility == Visibility.Visible && Force.IsChecked == true
+            Force = Force.Visibility == Visibility.Visible && Force.IsChecked == true,
+            Dates = calendar ? DatesText() : "",
+            OnlyDates = calendar && OnlyMode.IsChecked == true,
+            SkipUntil = calendar ? source.SkipUntil : null
         };
     }
     /// <summary>Schedules that need explicit confirmation before they run. Includes everything Core will not quick-enable.</summary>
@@ -218,15 +228,19 @@ public partial class Editor : Window
                 r.Action == ActionKind.Wake ? T("PC 깨우기와 화면 켜기는 별도입니다.") : r.Action is ActionKind.Click or ActionKind.Keys ? T("현재 활성 화면에 전달됩니다. 잠금 상태에서는 건너뜁니다.") : "";
             Help.Visibility = V(Help.Text.Length > 0);
             var error = Validation.All([.. state.Rules.Where(x => x.Id != r.Id), r], state.Settings);
+            if (CheckDates(r) is { } dateError) error = dateError;
             if (r.Trigger == Trigger.Weekly && r.Days == 0) error = T("요일을 하나 이상 선택하세요.");
             if (r.Calendar && DraftDate == null) error = T("시작 날짜를 입력하세요.");
             if (r.Calendar && !ValidClock) error = T("시는 00~23, 분과 초는 00~59로 입력하세요.");
-            ReviewSummary.Text = error == null ? r.Label + "   ·   " + r.When : r.Label;
+            ReviewSummary.Text = error == null ? r.Label + "   ·   " + r.When + (r.Dates.Length > 0 ? "   ·   " + DateSummary() : "") : r.Label;
             ShowReviewSummary();
             var now = DateTimeOffset.Now;
             var next = r.Calendar && error == null ? Planner.Next(r, now, TimeZoneInfo.Local, 3).ToArray() : [];
             ShowPreview(r, now, next);
-            if (error == null && r.Calendar && next.Length == 0 && r.Enabled) error = T("미래의 시각을 선택하세요.");
+            ShowSkipped(r, now, next, error == null);
+            if (error == null && r.Calendar && next.Length == 0 && r.Enabled) error = NoRunReason(r, now);
+            // A picked but unadded exception date blocks saving. The preview still shows the list as it stands.
+            if (error == null && r.Calendar && PendingDates) error = T("고른 날짜를 추가하거나 입력란을 비우세요.");
             Error.Text = error ?? "";
             Error.Visibility = V(error != null);
             Save.IsEnabled = error == null && (Consent.Visibility != Visibility.Visible || Consent.IsChecked == true);
@@ -281,7 +295,8 @@ public partial class Editor : Window
         if (r.Enabled && Risk(r))
         {
             if (!Dialogs.Ask(this, T("예약 확인"),
-                r.When + " · " + r.Label + "\n" + (demo ? T("모의 모드입니다.") : T("실제로 실행되는 예약입니다.")),
+                r.When + " · " + r.Label + (r.Dates.Length > 0 ? " · " + DateSummary() : "") + "\n" +
+                (demo ? T("모의 모드입니다.") : T("실제로 실행되는 예약입니다.")),
                 T("저장"), demo ? DialogTone.Warning : DialogTone.Danger)) return;
             // A one-time occurrence can expire while the confirmation dialog is open.
             Update(true);

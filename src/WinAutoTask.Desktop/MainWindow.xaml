@@ -334,11 +334,15 @@
         <TextBlock Style="{StaticResource Sub}" Text="{l:T 자동화}"/>
         <TextBlock x:Name="AutoStatus" Text="{l:T '확인 중'}" FontSize="21" FontWeight="SemiBold" Margin="0,7,0,4"/>
         <TextBlock x:Name="CountInfo" Style="{StaticResource Sub}"/>
+        <Button x:Name="KeepPaused" Visibility="Collapsed" HorizontalAlignment="Left" Foreground="{DynamicResource Blue}"
+         Padding="6,4" Margin="-6,4,0,0" Background="Transparent" BorderThickness="0" Click="KeepPausedClick">
+         <TextBlock Text="{l:T '자동 재개 취소'}" TextWrapping="Wrap"/>
+        </Button>
        </StackPanel>
       </Border>
       <Border Style="{StaticResource Panel}" Margin="5,0">
        <StackPanel>
-        <TextBlock Style="{StaticResource Sub}" Text="{l:T '다음 예약'}"/>
+        <TextBlock x:Name="NextHeading" Style="{StaticResource Sub}" Text="{l:T '다음 예약'}"/>
         <TextBlock x:Name="NextTime" Text="—" FontSize="23" Foreground="{DynamicResource Blue}" FontWeight="SemiBold" Margin="0,5,0,3"/>
         <TextBlock x:Name="NextName" Style="{StaticResource Sub}"/>
        </StackPanel>
@@ -357,6 +361,10 @@
      <Border x:Name="RecentCard" Style="{StaticResource Panel}" Margin="0,16,0,0">
       <StackPanel>
        <DockPanel><Button DockPanel.Dock="Right" Content="{l:T '기록 보기  ›'}" Click="GoHistory"/><TextBlock Text="{l:T '최근 실행'}" Style="{StaticResource H2}"/></DockPanel>
+       <Button x:Name="IncidentLink" Visibility="Collapsed" Margin="0,10,0,4" HorizontalContentAlignment="Left"
+               Click="OpenIncidents" Background="{DynamicResource Hint}" AutomationProperties.LiveSetting="Polite">
+        <TextBlock x:Name="IncidentText" TextWrapping="Wrap" Foreground="{DynamicResource Ink}"/>
+       </Button>
        <ItemsControl x:Name="Recent" ItemTemplate="{StaticResource EventRow}"/>
       </StackPanel>
      </Border>
@@ -383,9 +391,10 @@
        <TextBlock x:Name="SelectionLabel" VerticalAlignment="Center" Margin="4,0,8,0" FontWeight="SemiBold"/>
        <Button x:Name="EditButton" Content="{l:T 편집}" Click="EditClick" Margin="2" ToolTip="{l:T '선택한 예약 한 건을 편집합니다.'}"/>
        <Button x:Name="CopyButton" Content="{l:T 복제}" Click="CopyClick" Margin="2" ToolTip="{l:T '선택한 예약을 꺼진 사본으로 복제합니다.'}"/>
+       <Button x:Name="SkipButton" Content="{l:T '건너뛰기'}" Click="ListSkip" Margin="2"/>
        <Button x:Name="SelectedOn" Content="{l:T 켜기}" Click="SelectedOnClick" Margin="2" ToolTip="{l:T '선택한 예약 중 꺼진 예약을 켭니다.'}"/>
        <Button x:Name="SelectedOff" Content="{l:T 끄기}" Click="SelectedOffClick" Margin="2" ToolTip="{l:T '선택한 예약 중 켜진 예약을 끕니다.'}"/>
-       <Button Content="{l:T 삭제}" Click="DeleteClick" Margin="2" ToolTip="{l:T '선택한 예약을 삭제합니다.'}"/>
+       <Button x:Name="DeleteButton" Content="{l:T 삭제}" Click="DeleteClick" Margin="2" ToolTip="{l:T '선택한 예약을 삭제합니다.'}"/>
        <Border Width="1" Height="24" Background="{DynamicResource Line}" Margin="8,0"/>
       </WrapPanel>
       <StackPanel x:Name="BulkGroup" Orientation="Horizontal">
@@ -393,11 +402,16 @@
        <Button x:Name="BulkOff" Content="{l:T '전체 끄기'}" Click="DisableClick" Margin="2"/>
        <Border Width="1" Height="24" Background="{DynamicResource Line}" Margin="8,0"/>
       </StackPanel>
-      <Button x:Name="ListImport" Content="{l:T 가져오기}" Click="ImportClick" Margin="2"/>
-      <Button x:Name="ListExport" Content="{l:T 'JSON 내보내기'}" Click="ExportClick" Margin="2" ToolTip="{l:T '모든 예약과 설정을 JSON 파일 하나로 저장합니다.'}"/>
+      <WrapPanel>
+       <Button x:Name="ListImport" Content="{l:T 가져오기}" Click="ImportClick" Margin="2"/>
+       <Button x:Name="ListExport" Content="{l:T '내보내기'}" Click="ExportClick" Margin="2" ToolTip="{l:T '모든 예약과 설정을 JSON 파일 하나로 저장합니다.'}"/>
+      </WrapPanel>
      </WrapPanel>
      <Border x:Name="NoteBar" Background="{DynamicResource Tint}" CornerRadius="6" Padding="12,8" Margin="2,0,2,10" Visibility="Collapsed">
-      <TextBlock x:Name="ChangeNote" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+      <DockPanel>
+       <Button DockPanel.Dock="Right" x:Name="UndoButton" Content="{l:T '실행 취소'}" Margin="8,0,0,0" Click="UndoClick" Visibility="Collapsed"/>
+       <TextBlock x:Name="ChangeNote" TextWrapping="Wrap" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+      </DockPanel>
      </Border>
      <ItemsControl x:Name="RuleCards" Margin="-6,-6,-6,0" ItemTemplate="{StaticResource ScheduleCard}" AutomationProperties.Name="{l:T '예약 목록'}">
       <ItemsControl.ItemsPanel>
@@ -422,6 +436,7 @@
          <DataGridTextColumn Header="{l:T '다음 시각'}" Binding="{Binding Next}" SortMemberPath="Date" Width="155"/>
         </DataGrid.Columns>
        </DataGrid>
+       <TextBlock x:Name="LastChangeLabel" Style="{StaticResource Sub}" Margin="8,8,0,0" Visibility="Collapsed"/>
        <TextBlock x:Name="ListHelp" Style="{StaticResource Sub}" Margin="8,12,0,4"/>
       </StackPanel>
      </Border>
@@ -435,9 +450,12 @@
       </WrapPanel>
       <ComboBox x:Name="HistoryFilter" HorizontalAlignment="Left" Width="170" SelectedIndex="0" SelectionChanged="HistoryFilterChanged" AutomationProperties.Name="{l:T '실행 결과'}">
        <ComboBoxItem Content="{l:T '전체 결과'}"/><ComboBoxItem Content="{l:T 성공}"/><ComboBoxItem Content="{l:T 실패}"/><ComboBoxItem Content="{l:T 건너뜀}"/><ComboBoxItem Content="{l:T '결과 미확인'}"/>
+       <ComboBoxItem Content="{l:T '확인 필요 · 24시간'}"/>
       </ComboBox>
      </DockPanel>
      <TextBlock x:Name="Retention" Style="{StaticResource Sub}" Margin="2,0,0,10" Text="{l:T '최근 7일 · 최대 500건'}"/>
+     <TextBlock x:Name="NoIncidents" Margin="2,6,0,12" Visibility="Collapsed" TextWrapping="Wrap"
+                Text="{l:T '최근 24시간 동안 확인이 필요한 기록이 없습니다.'}"/>
      <Border Style="{StaticResource Panel}" Padding="12">
       <StackPanel>
        <DataGrid x:Name="Log" MaxHeight="460" MinHeight="100" SelectionMode="Single" AutomationProperties.Name="{l:T '실행 기록'}">
@@ -459,13 +477,16 @@
       <StackPanel>
        <TextBlock Style="{StaticResource H2}" Text="{l:T '시작과 실행'}"/>
        <TextBlock x:Name="ConfigInfo" Style="{StaticResource Sub}" Margin="0,8,0,14"/>
+        <TextBlock x:Name="InstallInfo" Style="{StaticResource Sub}" Margin="0,-6,0,14" TextWrapping="Wrap"/>
        <StackPanel x:Name="Prefs">
         <WrapPanel><TextBlock Text="{l:T '시작 대기 (초)'}" VerticalAlignment="Center" Margin="0,0,16,0"/><TextBox x:Name="Delay" Width="98" AutomationProperties.Name="{l:T '시작 대기 (초)'}"/></WrapPanel>
         <TextBlock Style="{StaticResource Sub}" Margin="0,4,0,10" Text="{l:T '서비스가 시작된 뒤 이 시간 안에 예정된 시각 예약은 건너뜁니다.'}"/>
         <CheckBox x:Name="DoubleClick" Content="{l:T '트레이 더블클릭으로 일시 중지 또는 재개 확인'}"/>
         <CheckBox x:Name="EarlyNotice" Content="{l:T '종료·재시작 10분 전 알림'}"/>
         <CheckBox x:Name="IgnoreKana" Content="{l:T '단축키에서 한영 전환 키 제외'}"/>
-        <Button Content="{l:T '설정 저장'}" HorizontalAlignment="Left" Margin="0,10,0,0" Click="SaveSettings"/>
+        <CheckBox x:Name="RecoverMonitor"><TextBlock TextWrapping="Wrap" Text="{l:T 'PC 부팅·절전 복귀 시 모니터 상태 복구'}"/></CheckBox>
+        <TextBlock Style="{StaticResource Sub}" Margin="30,2,0,6" TextWrapping="Wrap" Text="{l:T '설정·재개 이후 최근 24시간의 마지막 반복 예약에 맞춥니다. 입력이 감지되거나 확인되지 않으면 화면을 끄지 않습니다.'}"/>
+        <Button x:Name="SavePrefs" Content="{l:T '설정 저장'}" HorizontalAlignment="Left" Margin="0,10,0,0" Click="SaveSettings"/>
        </StackPanel>
       </StackPanel>
      </Border>

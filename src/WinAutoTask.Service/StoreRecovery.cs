@@ -104,8 +104,8 @@ public sealed partial class Store
                 source.BackupDatabase(dest);
                 // A restored database cannot silently resume the old schedule or inherit a display approval.
                 using var prep=dest.CreateCommand();
-                prep.CommandText="PRAGMA journal_mode=DELETE; UPDATE meta SET v=$state WHERE k='state'; DELETE FROM meta WHERE k IN ('cursor','uncertain');";
-                prep.Parameters.AddWithValue("$state",Json.Write(s with{Paused=true,Until=null,VerifiedDisplays=[],
+                prep.CommandText="PRAGMA journal_mode=DELETE; UPDATE meta SET v=$state WHERE k='state'; DELETE FROM meta WHERE k IN ('cursor','uncertain','recovery','display-recovery','replaced-at');";
+                prep.Parameters.AddWithValue("$state",Json.Write(s with{Paused=true,Until=null,VerifiedDisplays=[],RecoverMonitor=false,RecoveryFrom=null,
                     Version=checked(Math.Max(s.Version,Current.Version)+1),Generation=checked(Current.Generation+1)}));
                 prep.ExecuteNonQuery();
             }

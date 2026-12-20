@@ -179,14 +179,29 @@ public sealed class Registrar : IRegistrar
             using (task) names.Add(task.Name);
         return names.ToArray();
     }
+    internal static bool RequiresNextSlot(Schedule r, DateTimeOffset now) =>
+        r.NeedsRegistration && (r.Dates.Length != 0 || r.SkipUntil > now);
+
+    // A recurring Windows trigger would still wake the PC on an excluded day.
+    // Register only the next eligible date and advance the trigger after the slot.
+    internal static Schedule? ForWindows(Schedule r, DateTimeOffset now, TimeZoneInfo zone)
+    {
+        if (!r.Enabled || !r.NeedsRegistration) return null;
+        var next = Planner.Next(r, now, zone).FirstOrDefault();
+        if (next.Rule == null) return null;
+        if (!RequiresNextSlot(r, now)) return r;
+        var day = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(next.Due, zone).Date);
+        return r with { Trigger = Core.Trigger.Once, Start = day };
+    }
     internal Registration ApplyLocal(State state)
     {
         var errors = new List<string>();
         using var ts = new TaskService();
         using var folder = ts.GetFolder(@"\WinAutoTask\Schedules");
         if (folder == null) return new(["예약 폴더 없음 · 설치 복구 필요"], -1);
-        var wanted = state.Rules.Where(r => r.Enabled && r.NeedsRegistration && !state.Paused &&
-            Planner.Next(r, DateTimeOffset.UtcNow, TimeZoneInfo.Local).Any()).ToDictionary(r => r.Id.ToString("N"));
+        var now = DateTimeOffset.UtcNow;
+        var wanted = state.Rules.Where(_ => !state.Paused).Select(r => ForWindows(r, now, TimeZoneInfo.Local))
+            .OfType<Schedule>().ToDictionary(r => r.Id.ToString("N"));
         var current = new HashSet<string>();
         foreach (var name in Names(folder))
         {

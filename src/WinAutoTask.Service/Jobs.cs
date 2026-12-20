@@ -10,13 +10,14 @@ public sealed partial class Coordinator
         public DateTimeOffset Target = target;
         public bool Sent, Prompt, Deferred, Approved, Canceled;
         public int SessionId = -1;
+        public long? NoInputSince;
         public DateTimeOffset Expires;
         public CancellationTokenSource Cancel = new();
         public Task<Result>? Work;
     }
     readonly RecentSet<string> announced = new(1024);
     readonly Queue<Dispatch> notices = [];
-    void Start(Occurrence o)
+    void Start(Occurrence o, long? noInputSince = null)
     {
         var rule = o.Rule;
         if(!Eligible(rule)){store.Finish(o,Result.Skip("복구 후 모니터 예약만 실행"),Now);return;}
@@ -30,7 +31,7 @@ public sealed partial class Coordinator
         var target = o.Due;
         if (rule.Action == ActionKind.RandomShutdown) target = target.AddSeconds(Random.Shared.Next(1, int.Parse(rule.Value) * 60));
         if (rule.Power && rule.Warn) target = target.AddSeconds(60);
-        pending.Add(Guid.NewGuid(), new(o, target) { Prompt = rule.Power && rule.Warn });
+        pending.Add(Guid.NewGuid(), new(o, target) { Prompt = rule.Power && rule.Warn, NoInputSince = noInputSince });
         NotifyAgent();
     }
     void Complete(Guid id, Result result)
@@ -48,7 +49,7 @@ public sealed partial class Coordinator
         {
             var o = item.Element;
             if (o.Rule.Action is not (ActionKind.Shutdown or ActionKind.Restart) ||
-                (o.Due - now).TotalSeconds is < 598 or > 600) continue;
+                (o.Due - now).TotalSeconds is < 598 or > 600 || DateRules.Exclusion(o.Rule, o.Due, zone) != null) continue;
             if (!announced.Add(o.Rule.Id + "/" + o.Key)) continue;
             while(notices.Count>=256 || notices.TryPeek(out var notice) && notice.Expires<now)notices.Dequeue();
             notices.Enqueue(new(Guid.NewGuid(), o.Rule.Id, State.Generation, now.AddSeconds(3), o.Rule, Early: true));
@@ -78,6 +79,8 @@ public sealed partial class Coordinator
             if (blocked || j.Canceled || (r.Trigger == Trigger.Idle && (!Online || active?.IdleSeconds == null ||
                 active.IdleSeconds < r.Minutes * 60L || idleEpoch.GetValueOrDefault(r.Id) != active.Id + "/" + active.InputEpoch)))
             { Complete(id, Result.Skip("중지 또는 유휴 조건 변경")); continue; }
+            if (j.NoInputSince is long boundary && (!Online || !IdleForRecovery(active!, boundary)))
+            { Complete(id, Result.Skip(AgentMessages.KeepDisplay)); continue; }
             var due = j.Prompt ? j.Target.AddSeconds(-60) : j.Target;
             if (now < due) continue;
             if (Planner.TooLate(due, now)) { Complete(id, Result.Skip("실행 시각 경과")); continue; }
@@ -156,13 +159,20 @@ public sealed partial class Coordinator
                 if (now < due || Planner.TooLate(due, now)) continue;
                 var r = j.O.Rule;
                 if (!j.Prompt && (r.Power && r.Action != ActionKind.LogOff || r.Action == ActionKind.SyncTime)) continue;
+                if (j.NoInputSince is long boundary && !IdleForRecovery(s, boundary))
+                {
+                    // Dictionary.Remove does not invalidate a .NET 10 enumerator.
+                    Complete(id, Result.Skip(AgentMessages.KeepDisplay));
+                    continue;
+                }
                 j.Sent = true; j.SessionId = s.Id;
                 j.Expires = j.Prompt ? j.Target.AddSeconds(2) : now.AddSeconds(r.Action == ActionKind.Keys ? 310 : 20);
-                tasks.Add(new(id, r.Id, State.Generation, j.Prompt ? j.Target : j.Expires, r, j.Prompt, j.Deferred));
+                tasks.Add(new(id, r.Id, State.Generation, j.Prompt ? j.Target : j.Expires, r, j.Prompt, j.Deferred,
+                    NoInputSince: j.NoInputSince));
             }
         }
         return new(Jobs: tasks.ToArray(), Generation: State.Generation, Hotkeys: hotkeys, Paused: blocked, DoubleClick: State.Settings.DoubleClick,
-            CanEdit: peer.Operator, Signal:revision, MonitorOnly:restricted, FastPulse:pending.Count>0||hotkeys.Length>0||
+            CanEdit: peer.Operator, Signal:revision, MonitorOnly:restricted, Alert: ServiceAlert, FastPulse:pending.Count>0||hotkeys.Length>0||
                 (!blocked && State.Rules.Any(r=>r.Enabled && r.Trigger==Trigger.Idle)));
     }
 }

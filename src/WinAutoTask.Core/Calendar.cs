@@ -15,9 +15,34 @@ public static class Planner
         return new DateTimeOffset(wall, offset).ToUniversalTime();
     }
 
-    public static IEnumerable<Occurrence> Next(Schedule rule, DateTimeOffset after, TimeZoneInfo zone, int count = 1)
+    static bool Matches(Schedule s, DateOnly d) => d >= s.Start && s.Trigger switch
+    {
+        Trigger.Once => s.Start == d,
+        Trigger.Weekly => (Bit(d.DayOfWeek) & s.Days) != 0,
+        Trigger.EveryNDays => (d.DayNumber - s.Start.DayNumber) % s.Interval == 0,
+        _ => false
+    };
+
+    // Next is for execution previews and OS registration. Slots also includes deliberate
+    // skips so the timeline and ledger can explain why a scheduled time did nothing.
+    public static IEnumerable<Occurrence> Next(Schedule rule, DateTimeOffset after, TimeZoneInfo zone, int count = 1) =>
+        Enumerate(rule, after, zone, count, false);
+    public static IEnumerable<Occurrence> Slots(Schedule rule, DateTimeOffset after, TimeZoneInfo zone, int count = 1) =>
+        Enumerate(rule, after, zone, count, true);
+    static IEnumerable<Occurrence> Enumerate(Schedule rule, DateTimeOffset after, TimeZoneInfo zone, int count, bool includeSkips)
     {
         if (!rule.Calendar || count <= 0 || rule.Days is < 1 or > 127 || rule.Interval is < 1 or > 3650) yield break;
+        if (!includeSkips && rule.SkipUntil is { } until && until > after) after = until;
+        if (rule.OnlyDates)
+        {
+            foreach (var day in DateRules.Listed(rule.Dates))
+            {
+                if (!Matches(rule, day) || Resolve(day, rule.Time, zone) is not { } occurrence || occurrence <= after) continue;
+                yield return new(rule, occurrence, FormattableString.Invariant($"{day:yyyyMMdd}/{rule.Time:HHmmss}"));
+                if (--count == 0) yield break;
+            }
+            yield break;
+        }
         var date = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(after, zone).Date);
         if (date < rule.Start) date = rule.Start;
         if (rule.Trigger == Trigger.EveryNDays)
@@ -26,10 +51,12 @@ public static class Planner
             if (delta > 0 && DateOnly.MaxValue.DayNumber - date.DayNumber < rule.Interval - delta) yield break;
             if (delta > 0) date = date.AddDays(rule.Interval - delta);
         }
-        for (int left = count * 14 + 14; left > 0; left--)
+        int exclusions = includeSkips ? 0 : (rule.Dates.Length + 1) / 11;
+        for (long left = ((long)count + exclusions + 1) * 14; left > 0; left--)
         {
             if (rule.Trigger == Trigger.Once && date != rule.Start) yield break;
             if ((rule.Trigger != Trigger.Weekly || (rule.Days & Bit(date.DayOfWeek)) != 0) &&
+                (includeSkips || exclusions == 0 || DateRules.Eligible(rule, date)) &&
                 Resolve(date, rule.Time, zone) is { } instant && instant > after)
             {
                 yield return new(rule, instant, FormattableString.Invariant($"{date:yyyyMMdd}/{rule.Time:HHmmss}"));
@@ -42,8 +69,8 @@ public static class Planner
     }
 
     public static IEnumerable<Occurrence> Range(IEnumerable<Schedule> rules, DateTimeOffset after,
-        DateTimeOffset through, TimeZoneInfo zone, int maxPerRule = 400) =>
-        rules.Where(r => r.Enabled).SelectMany(r => Next(r, after, zone, maxPerRule).TakeWhile(o => o.Due <= through))
+        DateTimeOffset through, TimeZoneInfo zone, int maxPerRule = 400, bool includeSkips = false) =>
+        rules.Where(r => r.Enabled).SelectMany(r => Enumerate(r, after, zone, maxPerRule, includeSkips).TakeWhile(o => o.Due <= through))
             .OrderBy(o => o.Due).ThenBy(o => o.Rule.Id);
 
     public static bool TooLate(DateTimeOffset due, DateTimeOffset now) => now - due >= TimeSpan.FromSeconds(2);
@@ -61,14 +88,10 @@ public static class Planner
         if (!a.Calendar || !b.Calendar)
             return a.Trigger == b.Trigger && a.Minutes == b.Minutes;
         if (a.Time != b.Time) return false;
-        bool Matches(Schedule s, DateOnly d) => d >= s.Start && s.Trigger switch
-        {
-            Trigger.Once => s.Start == d,
-            Trigger.Weekly => (Bit(d.DayOfWeek) & s.Days) != 0,
-            _ => (d.DayNumber - s.Start.DayNumber) % s.Interval == 0
-        };
-        if (a.Trigger == Trigger.Once) return Matches(b, a.Start);
-        if (b.Trigger == Trigger.Once) return Matches(a, b.Start);
+        bool Both(DateOnly d) => Matches(a, d) && Matches(b, d) && DateRules.Eligible(a, d) && DateRules.Eligible(b, d);
+        if (a.OnlyDates || b.OnlyDates) return DateRules.Listed(a.OnlyDates ? a.Dates : b.Dates).Any(Both);
+        if (a.Trigger == Trigger.Once) return Both(a.Start);
+        if (b.Trigger == Trigger.Once) return Both(b.Start);
         if (a.Trigger == Trigger.Weekly && b.Trigger == Trigger.Weekly) return (a.Days & b.Days) != 0;
         if (a.Trigger == Trigger.Weekly || b.Trigger == Trigger.Weekly)
         {

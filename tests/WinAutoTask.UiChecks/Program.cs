@@ -682,6 +682,7 @@ partial class Program
         }
         await CheckImport((await Send(new(Operation.Read))).View!.Data);
         await CheckTimeline(w, Send);
+        await CheckOperations(w, Send);
         w.Width = 680; w.NavigateTo(0);
         await Task.Delay(400); Capture(w, "compact");
         await Send(new(Operation.Pause) { Version = (await Send(new(Operation.Read))).View!.Data.Version });

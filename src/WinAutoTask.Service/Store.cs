@@ -13,7 +13,16 @@ public sealed partial class Store : IDisposable
     public State Current { get; private set; }=new();
     public DateTimeOffset? Checkpoint { get; private set; }
     public string Boot { get; private set; }="";
+    internal bool NewBoot { get; private set; }
     public bool Uncertain { get; private set; }
+    internal DateTimeOffset? LastRecovery { get; private set; }
+    internal DateTimeOffset? LastDisplayRecovery { get; private set; }
+    internal DateTimeOffset? ReplacedAt { get; private set; }
+    internal void RecordRecovery(DateTimeOffset time)
+    {
+        Put("recovery", time.ToUnixTimeMilliseconds().ToString());
+        LastRecovery = time;
+    }
 
     public Store(string folder, bool demo, DateTimeOffset now, long ticks, bool diagnostic=false)
     {
@@ -42,6 +51,7 @@ public sealed partial class Store : IDisposable
     }
     void Load(DateTimeOffset now,long ticks)
     {
+        editCache = null;
         db = Open(Path.Combine(root, "state.db"));
         if ((long)Scalar("PRAGMA user_version")! > 1 || (string?)Scalar("PRAGMA quick_check") != "ok")
             throw new InvalidDataException("Unsupported or damaged database");
@@ -55,15 +65,21 @@ public sealed partial class Store : IDisposable
             CREATE INDEX IF NOT EXISTS run_time ON runs(at);
             CREATE INDEX IF NOT EXISTS run_status ON runs(status,at);
             CREATE TABLE IF NOT EXISTS archive(id TEXT,slot TEXT,at INTEGER,PRIMARY KEY(id,slot));
+            CREATE TABLE IF NOT EXISTS edits(id TEXT PRIMARY KEY,at INTEGER NOT NULL,kind INTEGER NOT NULL);
             PRAGMA user_version=1;
             """);
         var raw = Get("state");
+        LastRecovery = long.TryParse(Get("recovery"), out var last) ? DateTimeOffset.FromUnixTimeMilliseconds(last) : null;
+        LastDisplayRecovery = long.TryParse(Get("display-recovery"), out var display) ? DateTimeOffset.FromUnixTimeMilliseconds(display) : null;
+        ReplacedAt = long.TryParse(Get("replaced-at"), out var replaced) ? DateTimeOffset.FromUnixTimeMilliseconds(replaced) : null;
         Current = raw == null ? new State() : Json.Read<State>(raw);
         if (Current.Settings == null || Current.Rules == null || Current.VerifiedDisplays == null ||
             Validation.All(Current.Rules, Current.Settings) != null) throw new InvalidDataException("Invalid state");
         if (long.TryParse(Get("cursor"), out var ts)) Checkpoint = DateTimeOffset.FromUnixTimeMilliseconds(ts);
         var estimate = (now - TimeSpan.FromMilliseconds(ticks)).ToUnixTimeSeconds();
-        Boot = long.TryParse(Get("boot"), out long prev) && Math.Abs(prev - estimate) < 120 ? prev.ToString() : estimate.ToString();
+        bool sameBoot = long.TryParse(Get("boot"), out long prev) && Math.Abs((double)prev - estimate) < 120;
+        NewBoot = !sameBoot && ticks is >= 0 and <= 600_000;
+        Boot = (sameBoot ? prev : estimate).ToString();
         Put("boot", Boot);
         // Setup deliberately stops automation, including any timer to resume it.
         // Match the exact marker; an unknown or interrupted write is still a fault.
@@ -108,7 +124,7 @@ public sealed partial class Store : IDisposable
         file.WriteByte(1);
         file.Flush(true);
     }
-    public bool Save(State data)
+    public bool Save(State data, DateTimeOffset? editedAt = null, bool replacement = false)
     {
         if (data.Paused && !File.Exists(marker)) MarkPaused();
         var updated = data with { Version = checked(Current.Version + 1) };
@@ -127,7 +143,26 @@ public sealed partial class Store : IDisposable
                 }
             }
         }
-        try { Put("state", Json.Write(updated)); }
+        try
+        {
+            if (editedAt is { } at && (replacement || !Current.Rules.SequenceEqual(updated.Rules)))
+            {
+                using var tx = db.BeginTransaction();
+                TrackEdits(tx, updated.Rules, at);
+                if (replacement)
+                {
+                    using var protect = Command("INSERT OR REPLACE INTO meta VALUES('replaced-at',$p0)", [at.ToUnixTimeMilliseconds()]);
+                    protect.Transaction = tx;
+                    protect.ExecuteNonQuery();
+                }
+                using var change = Command("INSERT OR REPLACE INTO meta VALUES('state',$p0)", [Json.Write(updated)]);
+                change.Transaction = tx;
+                change.ExecuteNonQuery();
+                tx.Commit();
+                if (replacement) ReplacedAt = at;
+            }
+            else Put("state", Json.Write(updated));
+        }
         catch
         {
             if (releasing) MarkPaused();
@@ -153,7 +188,8 @@ public sealed partial class Store : IDisposable
         return cmd.ExecuteNonQuery() == 1;
     }
     // After a long shutdown, avoid two synchronous disk flushes for every missed slot.
-    public void SkipBatch(IEnumerable<Occurrence> items, DateTimeOffset now, string reason)
+    public void SkipBatch(IEnumerable<Occurrence> items, DateTimeOffset now, string reason, TimeZoneInfo? zone = null,
+        bool resumed = false)
     {
         using var it = items.GetEnumerator();
         if (!it.MoveNext()) return;
@@ -172,6 +208,15 @@ public sealed partial class Store : IDisposable
             cmd.Parameters[1].Value = o.Key;
             cmd.Parameters[2].Value = o.Due.ToUnixTimeMilliseconds();
             cmd.Parameters[4].Value = (int)o.Rule.Action;
+            if (zone != null)
+            {
+                var skip = DateRules.Exclusion(o.Rule, o.Due, zone);
+                // Waking up next to a wake trigger is expected. It cannot prove what woke the PC.
+                bool wake = resumed && skip == null && o.Rule.Action == ActionKind.Wake &&
+                    now >= o.Due && now - o.Due <= TimeSpan.FromSeconds(90);
+                cmd.Parameters[5].Value = (int)(wake ? Outcome.Unconfirmed : Outcome.Skipped);
+                cmd.Parameters[6].Value = wake ? "wake" : Reasons.Encode(skip ?? reason);
+            }
             cmd.ExecuteNonQuery();
         } while (it.MoveNext());
         tx.Commit();
@@ -180,23 +225,30 @@ public sealed partial class Store : IDisposable
     {
         Sql("UPDATE runs SET status=$p0,reason=$p1,at=$p2,sent=$p3 WHERE id=$p4 AND slot=$p5 AND status=-1",
             (int)result.Status, Reasons.Encode(result.Reason), now.ToUnixTimeMilliseconds(), result.Sent ? 1 : 0, o.Rule.Id.ToString("N"), o.Key);
+        if (o.Key.StartsWith("display/", StringComparison.Ordinal) && result.Sent && result.Status is Outcome.Success or Outcome.Unconfirmed)
+        {
+            Put("display-recovery", now.ToUnixTimeMilliseconds().ToString());
+            LastDisplayRecovery = now;
+        }
     }
     internal const int HistoryLimit = 500, HistoryDays = 7;
-    public Entry[] History(int page, Outcome? filter, DateTimeOffset now)
+    public Entry[] History(int page, Outcome? filter, DateTimeOffset now, bool attentionOnly = false)
     {
         // Bound the global window first, including when filtering on an uncommon result.
         if (page >= HistoryLimit / 50) return [];
-        using var cmd = Command("""
-            SELECT due,at,id,kind,status,reason,sent FROM (
-                SELECT rowid AS seq,due,at,id,kind,status,reason,sent FROM runs
+        using var cmd = Command($"""
+            SELECT due,at,id,kind,status,reason,sent,slot,({Intentional}) FROM (
+                SELECT rowid AS seq,due,at,id,kind,status,reason,sent,slot FROM runs
                 WHERE status>=0 AND at >= $p2 ORDER BY at DESC,rowid DESC LIMIT $p3
-            ) WHERE $p0=-1 OR status=$p0 ORDER BY at DESC,seq DESC LIMIT 50 OFFSET $p1
+            ) WHERE ($p0=-1 OR status=$p0) {(attentionOnly ? "AND (" + NeedsAttention + ")" : "")}
+            ORDER BY at DESC,seq DESC LIMIT 50 OFFSET $p1
             """, [filter.HasValue ? (int)filter : -1, Math.Max(page, 0) * 50,
-                now.AddDays(-HistoryDays).ToUnixTimeMilliseconds(), HistoryLimit]);
+                now.AddDays(attentionOnly ? -1 : -HistoryDays).ToUnixTimeMilliseconds(), HistoryLimit]);
         using var r = cmd.ExecuteReader();
         List<Entry> entries = [];
         while (r.Read()) entries.Add(new(DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(0)), DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(1)),
-            Guid.Parse(r.GetString(2)), (ActionKind)r.GetInt32(3), (Outcome)r.GetInt32(4), Reasons.Decode(r.GetString(5)), r.GetBoolean(6), demo));
+            Guid.Parse(r.GetString(2)), (ActionKind)r.GetInt32(3), (Outcome)r.GetInt32(4), Reasons.Decode(r.GetString(5)), r.GetBoolean(6), demo)
+            { Intentional = r.GetBoolean(8), DisplayRecovery = r.GetString(7).StartsWith("display/", StringComparison.Ordinal) });
         return entries.ToArray();
     }
     // Independent connection: a backup never holds the scheduling lock.
@@ -214,6 +266,10 @@ public sealed partial class Store : IDisposable
         // Migrate large legacy histories in short transactions. An interrupted
         // migration must never leave a slot missing from both tables.
         using var cmd = source.CreateCommand();
+        cmd.CommandText = "DELETE FROM edits WHERE at < $cutoff";
+        cmd.Parameters.AddWithValue("$cutoff", now.AddDays(-HistoryDays).ToUnixTimeMilliseconds());
+        cmd.ExecuteNonQuery();
+        cmd.Parameters.Clear();
         cmd.CommandText = "CREATE TEMP TABLE expired(seq INTEGER PRIMARY KEY)";
         cmd.ExecuteNonQuery();
         cmd.Parameters.AddWithValue("$cutoff", now.AddDays(-HistoryDays).ToUnixTimeMilliseconds());

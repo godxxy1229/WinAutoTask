@@ -84,6 +84,16 @@ internal static class VisualChecks
                 }
                 if (window is FluentDialog prompt)
                 {
+                    if (prompt.Input is SkipPicker picker)
+                    {
+                        var layout = picker.Children.OfType<System.Windows.Controls.WrapPanel>().Single();
+                        var pair = layout.Children.OfType<System.Windows.Controls.StackPanel>().Single()
+                            .Children.OfType<ClockField>().ToArray();
+                        var a = pair[0].TranslatePoint(new Point(), root);
+                        var b = pair[1].TranslatePoint(new Point(), root);
+                        if (a.Y != b.Y || a.X < 0 || b.X + pair[1].ActualWidth > root.ActualWidth)
+                            throw new InvalidOperationException($"Split or clipped clock in {mode}");
+                    }
                     foreach (var button in new[] { prompt.PrimaryButton, prompt.CancelButton! })
                     {
                         var pos = button.TranslatePoint(new Point(), root);
@@ -92,15 +102,18 @@ internal static class VisualChecks
                             throw new InvalidOperationException($"Clipped dialog action in {mode}");
                     }
                 }
-                var panels = dialog || page == "timeline" ? Array.Empty<string>() : page == "import" ? new[] { "Modes", "Chips" } : new[] { "NavBar" };
+                var panels = dialog || page == "timeline" ? Array.Empty<string>() : window is ImportReview
+                    ? new[] { "Methods", "Modes", "Chips" } : new[] { "NavBar" };
                 foreach (var panel in panels)
                 {
-                    var group = (System.Windows.Controls.Panel)window.FindName(panel);
+                    if (window.FindName(panel) is not System.Windows.Controls.Panel group)
+                        throw new InvalidOperationException($"{page} {mode}: missing panel {panel}");
                     foreach (var option in group.Children.OfType<System.Windows.Controls.RadioButton>())
                         if (option.IsVisible && option.IsChecked != true && option.Foreground is SolidColorBrush fg && fg.Color != ink.Color)
                             throw new InvalidOperationException($"{page} {mode}: unreadable {panel} option");
                 }
-                foreach (var name in dialog ? Array.Empty<string>() : page == "import" ? new[] { "Apply", "Body" } :
+                foreach (var name in dialog ? Array.Empty<string>() : page == "match" ? new[] { "Apply", "Body", "ConfirmReplace", "MethodReplace" } :
+                    window is ImportReview ? new[] { "Apply", "Body" } :
                     page == "timeline" ? new[] { "Track", "List", "TrackHint" } :
                     page == "cards" ? new[] { "ScheduleTools", "NewRule", "CardsMode", "TableMode", "Timeline" } : new[] { "BulkOn", "BulkOff", "List" })
                 {
@@ -109,7 +122,7 @@ internal static class VisualChecks
                     var pos = e.TranslatePoint(new Point(), root);
                     // Vertical scrolling is available except for the import footer.
                     if (pos.X < -1 || pos.X + e.ActualWidth > root.ActualWidth + 1 ||
-                        name == "Apply" && (pos.Y < 0 || pos.Y + e.ActualHeight > root.ActualHeight + 1))
+                        name is "Apply" or "ConfirmReplace" && (pos.Y < 0 || pos.Y + e.ActualHeight > root.ActualHeight + 1))
                         throw new InvalidOperationException($"{page} {mode}: clipped {name}");
                 }
                 var bmp = new RenderTargetBitmap((int)Math.Ceiling(root.ActualWidth * scale),

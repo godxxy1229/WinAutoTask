@@ -70,6 +70,10 @@ sealed class Tray : ApplicationContext
     const string Connecting = "연결 중", Waiting = "응답 대기 중", Disconnected = "서비스 연결 끊김", PausedText = "일시 중지됨", ActiveText = "자동화 사용 중";
     // Jobs whose work is still running count against this limit, including work that outlived its deadline.
     const int MaxRunning = 4, StartupGrace = 45000, ReplyGrace = 15000, LanguagePoll = 2000, ReportTries = 20;
+    // Work stops this long before the service deadline so a late result still reaches the service.
+    // A notice waits this long for the shell to report the banner on screen.
+    // A balloon without a show event is assumed gone after LateShowMs. Suppressed banners go to the notification center unshown.
+    const int ReportMarginMs = 1000, NoticeWaitMs = 5000, LateShowMs = 120000, MaxUnshown = 32;
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern nint FindWindowW(string className, string? windowName);
     readonly NotifyIcon tray = new();
     readonly Dictionary<TrayState, Icon> icons = [];
@@ -81,7 +85,11 @@ sealed class Tray : ApplicationContext
     int generation = -1, running;
     bool busy, paused = true, doubleClick, connected;
     string statusKey = Connecting;
+    // A stable service text for a condition that needs attention, such as a protective stop or a clock rollback.
+    // It replaces the paused look. The pause command is replaced only while automation is held.
+    string? alert;
     TrayState state = TrayState.Connecting;
+    (string?, TrayState, bool, bool, bool) rendered;
     readonly long started = Environment.TickCount64;
     long lastPulse, languageChecked = Environment.TickCount64;
     nint shell;
@@ -92,6 +100,14 @@ sealed class Tray : ApplicationContext
     readonly System.Threading.Timer watchdog;
     readonly RecentSet<Guid> completed = new(4096);
     readonly Queue<(Request Request, int Tries)> reports = new();
+    // UI thread only. NIN_BALLOONSHOW does not say which balloon it belongs to, and Windows shows a balloon at most once.
+    // unshown keeps the request time of each recent balloon that has no show event yet. A show event confirms the newest
+    // balloon only when it is the last one left, which proves it was shown even if the event itself was an older balloon's.
+    // Notices with a report take turns so a second notice does not cut the first one's wait short.
+    TaskCompletionSource<bool>? shown;
+    readonly List<long> unshown = [];
+    long blindUntil;
+    readonly SemaphoreSlim noticeTurn = new(1, 1);
     public Tray()
     {
         launcher = new Launcher(() => Notify(T("설정 화면을 열지 못했습니다."), ToolTipIcon.Error));
@@ -101,10 +117,11 @@ sealed class Tray : ApplicationContext
         add.Click += (_, _) => launcher.Open("--add");
         history.Click += (_, _) => launcher.Open("--history");
         settings.Click += (_, _) => launcher.Open("--settings");
-        toggle.Click += (_, _) => launcher.Open("--pause");
+        toggle.Click += (_, _) => launcher.Open(ToggleCommand);
         tray.ContextMenuStrip = menu;
         tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left && !doubleClick) launcher.Open("--home"); };
-        tray.MouseDoubleClick += (_, e) => { if (e.Button == MouseButtons.Left && doubleClick) launcher.Open("--pause"); };
+        tray.MouseDoubleClick += (_, e) => { if (e.Button == MouseButtons.Left && doubleClick) launcher.Open(ToggleCommand); };
+        tray.BalloonTipShown += (_, _) => BalloonShown();
         shell = FindWindowW("Shell_TrayWnd", null);
         Render();
         tray.Visible = true;
@@ -115,18 +132,81 @@ sealed class Tray : ApplicationContext
         }, null, TimeSpan.FromMinutes(1), TimeSpan.FromSeconds(10));
         timer.Start();
     }
-    void Notify(string message, ToolTipIcon icon)
+    // While the service holds automation with an alert, resuming is not the next step. Checking the cause is.
+    // An alert while automation still runs, such as a failed backup, keeps the pause command.
+    bool Held => alert != null && paused;
+    string ToggleCommand => Held ? "--diagnostics" : "--pause";
+    void PruneUnshown(long now)
     {
+        int old = 0;
+        while (old < unshown.Count && now - unshown[old] > LateShowMs) old++;
+        if (old > 0) unshown.RemoveRange(0, old);
+    }
+    void BalloonShown()
+    {
+        long now = Environment.TickCount64;
+        PruneUnshown(now);
+        if (unshown.Count == 0) return;
+        unshown.RemoveAt(0);
+        if (unshown.Count == 0 && now >= blindUntil) { shown?.TrySetResult(true); shown = null; }
+        else AgentLog.Note("balloon-show-unattributed");
+    }
+    // Returns a task that becomes true when the shell displays this balloon, or null when Windows could not take the request.
+    // A newer balloon ends the wait for the previous one, which then stays unconfirmed.
+    Task<bool>? Notify(string message, ToolTipIcon icon)
+    {
+        shown?.TrySetResult(false);
+        shown = null;
+        if (FindWindowW("Shell_TrayWnd", null) == 0) { AgentLog.Note("balloon-no-shell"); return null; }
+        long now = Environment.TickCount64;
+        PruneUnshown(now);
+        // Past the cap the oldest entry is dropped, so no show event is trusted until that entry would have expired.
+        if (unshown.Count >= MaxUnshown) { unshown.RemoveAt(0); blindUntil = now + LateShowMs; }
+        // Counted before the call in case the shell reports the show while ShowBalloonTip is still running.
+        unshown.Add(now);
+        var waiter = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        shown = waiter;
         try { tray.ShowBalloonTip(5000, "WinAutoTask", message, icon); }
-        catch (Exception ex) { AgentLog.Note("balloon-failed:" + ex.GetType().Name); }
+        catch (Exception ex)
+        {
+            // WinForms validates its arguments before calling the shell, so nothing was requested.
+            unshown.RemoveAt(unshown.Count - 1);
+            shown = null;
+            AgentLog.Note("balloon-failed:" + ex.GetType().Name);
+            return null;
+        }
+        return waiter.Task;
+    }
+    // Reported as shown only after the shell raises BalloonTipShown. Focus assist and full-screen apps suppress that event.
+    async Task<Result> ShowNotice(string message, CancellationToken ct)
+    {
+        await noticeTurn.WaitAsync(ct);
+        try
+        {
+            if (Notify(message, ToolTipIcon.Info) is not { } visible) return AgentMessages.Notice(false, false);
+            try { await visible.WaitAsync(TimeSpan.FromMilliseconds(NoticeWaitMs), ct); }
+            catch (TimeoutException) { }
+            catch (OperationCanceledException) { }
+            // A show event handled between the timeout and this line still counts. The balloon stays in unshown otherwise.
+            if (shown?.Task == visible) { shown.TrySetResult(false); shown = null; }
+            bool seen = visible.IsCompletedSuccessfully && visible.Result;
+            if (!seen) AgentLog.Note("notice-unconfirmed");
+            return AgentMessages.Notice(true, seen);
+        }
+        finally { noticeTurn.Release(); }
     }
     static void SetText(ToolStripItem item, string value) { if (item.Text != value) item.Text = value; }
     void Show(string key, TrayState next) { statusKey = key; state = next; Render(); }
+    // Runs on every pulse. It returns at once unless the status, the menu state or the language changed.
     void Render()
     {
+        var view = (statusKey, state, paused, Held, I18n.IsKorean);
+        if (rendered.Equals(view)) return;
+        rendered = view;
         SetText(home, T("홈 열기")); SetText(add, T("새 예약")); SetText(history, T("기록 보기")); SetText(settings, T("설정 열기"));
-        SetText(toggle, paused ? T("자동화 재개") : T("모두 일시 중지"));
-        SetText(status, T(statusKey));
+        SetText(toggle, Held ? T("상태 확인") : paused ? T("자동화 재개") : T("모두 일시 중지"));
+        // Service alerts are stable source texts, so they go through the same decoding as history reasons.
+        SetText(status, I18n.Text(statusKey));
         string tip = "WinAutoTask · " + status.Text;
         tip = tip.Length > 127 ? tip[..127] : tip;
         if (tray.Text != tip) tray.Text = tip;
@@ -192,6 +272,7 @@ sealed class Tray : ApplicationContext
             {
                 Invalidate();
                 connected = toggle.Enabled = false;
+                alert = null;
                 Show("권한 없음", TrayState.Warning);
                 timer.Interval = 3000;
                 AgentLog.Note("pulse-denied");
@@ -203,11 +284,14 @@ sealed class Tray : ApplicationContext
             lastPulse = Environment.TickCount64;
             if (generation != reply.Generation || paused != reply.Paused || info.Locked) Invalidate();
             paused = reply.Paused; generation = reply.Generation; doubleClick = reply.DoubleClick;
-            toggle.Enabled = reply.CanEdit;
+            alert = string.IsNullOrWhiteSpace(reply.Alert) ? null : reply.Alert;
+            // Anyone may open the status page while automation is held. Pausing and resuming stay with operators.
+            toggle.Enabled = Held || reply.CanEdit;
             hotkeys.Update(info.Locked ? [] : reply.Hotkeys ?? []);
             timer.Interval=reply.FastPulse?500:1500;
             _=Watch(reply.Signal);
-            if (paused) Show(PausedText, TrayState.Paused);
+            if (alert != null) Show(alert, TrayState.Warning);
+            else if (paused) Show(PausedText, TrayState.Paused);
             else if(reply.MonitorOnly) Show("복구 후 모니터 예약만 실행",TrayState.Warning);
             else if (hotkeys.Error is { } error) Show(error, TrayState.Warning);
             else Show(ActiveText, TrayState.Active);
@@ -222,6 +306,7 @@ sealed class Tray : ApplicationContext
         {
             Invalidate();
             toggle.Enabled = false;
+            alert = null;
             long now = Environment.TickCount64;
             if (!connected && now - started < StartupGrace) Show(Connecting, TrayState.Connecting);
             else if (connected && now - lastPulse < ReplyGrace) Show(Waiting, TrayState.Connecting);
@@ -249,7 +334,7 @@ sealed class Tray : ApplicationContext
         Request req = new(Operation.Report) { Token = d.Token };
         try
         {
-            if (d.Early) { Notify(T("{0} 10분 전입니다.", T(d.Rule.Label)), ToolTipIcon.Warning); return; }
+            if (d.Early) { _ = Notify(T("{0} 10분 전입니다.", T(d.Rule.Label)), ToolTipIcon.Warning); return; }
             if (d.Prompt)
             {
                 var decision = await Countdown.ShowAsync(d, sessionToken);
@@ -259,14 +344,12 @@ sealed class Tray : ApplicationContext
             }
             else
             {
-                var left = d.Expires - DateTimeOffset.UtcNow;
+                var deadline = d.Expires.AddMilliseconds(-ReportMarginMs);
+                var left = deadline - DateTimeOffset.UtcNow;
                 if (left <= TimeSpan.Zero) throw new TimeoutException();
                 lifetime.CancelAfter(left);
                 if (d.Rule.Action == ActionKind.Notice)
-                {
-                    Notify(d.Rule.Value, ToolTipIcon.Info);
-                    req = req with { Result = Result.Ok(AgentMessages.Notification) };
-                }
+                    req = req with { Result = await ShowNotice(d.Rule.Value, lifetime.Token) };
                 else if (Interlocked.Increment(ref running) > MaxRunning)
                 {
                     Interlocked.Decrement(ref running);
@@ -278,14 +361,15 @@ sealed class Tray : ApplicationContext
                     // The work keeps its token source until it really ends, so a late COM or UAC return cannot touch a disposed source.
                     var source = lifetime;
                     handedOff = started = true;
-                    var work = Task.Run(() => SessionActions.Execute(d.Rule, source.Token));
+                    var token = source.Token;
+                    var work = Task.Run(() => SessionActions.Execute(d.Rule, deadline, token, d.NoInputSince));
                     _ = work.ContinueWith(t =>
                     {
                         if (t.Exception != null && !source.IsCancellationRequested) AgentLog.Note("job-late-error:" + t.Exception.InnerException?.GetType().Name);
                         Interlocked.Decrement(ref running);
                         source.Dispose();
                     }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-                    req = req with { Result = await work.WaitAsync(source.Token) };
+                    req = req with { Result = await work.WaitAsync(token) };
                 }
             }
         }

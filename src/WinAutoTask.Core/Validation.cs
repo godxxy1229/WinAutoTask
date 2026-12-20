@@ -80,6 +80,11 @@ public static class Validation
         if (!Enum.IsDefined(r.Action) || !Enum.IsDefined(r.Trigger) || r.Value == null || r.Hotkey == null ||
             r.Value.Length > 512 || r.Hotkey.Length > 120 || r.Value.Any(char.IsControl) || r.Hotkey.Any(char.IsControl)) return I18n.T("동작 또는 값이 올바르지 않습니다.");
         if (r.Start.Year is < 2000 or > 2099 || r.Time.Ticks % TimeSpan.TicksPerSecond != 0) return I18n.T("2000~2099년의 날짜와 초 단위 시각을 선택하세요.");
+        if (r.Dates == null || r.Dates.Length > DateRules.Limit * 11 - 1 ||
+            !DateRules.TryParse(r.Dates, out var canonical) || canonical != r.Dates ||
+            r.OnlyDates && r.Dates.Length == 0 || !r.Calendar && (r.Dates.Length != 0 || r.SkipUntil != null) ||
+            r.SkipUntil is { Year: < 2000 or > 2100 })
+            return I18n.T("예외 날짜와 건너뛰기 기간을 확인하세요.");
         if (r.Days is < 1 or > 127 || r.Interval is < 1 or > 3650 || r.Minutes is < 1 or > 525600) return I18n.T("요일, 반복 간격 또는 경과 분을 확인하세요.");
         if (r.Trigger == Trigger.Hotkey)
         {

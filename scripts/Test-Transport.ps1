@@ -1,6 +1,8 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$AppDirectory,[ValidateRange(1,1000000)][int]$Requests=100000,
-    [ValidateRange(0,128)][int]$TestGen0MiB=0, [switch]$TraceGc)
+param([Parameter(Mandatory)][string]$AppDirectory,[ValidateRange(1,5000000)][int]$Requests=100000,
+    [ValidateRange(0,128)][int]$TestGen0MiB=0, [switch]$TraceGc,
+    [ValidateRange(0,256)][int]$Schedules=0,
+    [ValidateRange(0,3600)][int]$ObserveSeconds=0)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 $previous=$env:WAT_TEST_PROFILE
@@ -28,6 +30,36 @@ try {
     $data=[Text.Encoding]::UTF8.GetBytes('{"Op":"Read"}')
     $frame=[byte[]]([BitConverter]::GetBytes($data.Length)+$data)
     $head=[byte[]]::new(4)
+    if($Schedules -or $ObserveSeconds){
+        # This is a unique, paused --sandbox instance. Never access the live control pipe.
+        function Invoke-SandboxRequest([byte[]]$payload) {
+            $pipe=[IO.Pipes.NamedPipeClientStream]::new('.',$name,[IO.Pipes.PipeDirection]::InOut)
+            try{
+                $pipe.Connect(5000)
+                $pipe.Write([BitConverter]::GetBytes($payload.Length),0,4)
+                $pipe.Write($payload,0,$payload.Length)
+                $pipe.ReadExactly($head,0,4)
+                $size=[BitConverter]::ToInt32($head,0)
+                if($size -lt 1 -or $size -gt 1MB){throw 'Invalid sandbox response length'}
+                $body=[byte[]]::new($size)
+                $pipe.ReadExactly($body,0,$size)
+                ConvertFrom-Json -InputObject ([Text.Encoding]::UTF8.GetString($body))
+            }finally{$pipe.Dispose()}
+        }
+        $state=Invoke-SandboxRequest $data
+        if(!$state.View.Demo -or !$state.View.Data.Paused -or $state.View.Data.Rules.Count){throw 'Expected a new and paused sandbox'}
+    }
+    if($Schedules){
+        $rules=for($n=0;$n -lt $Schedules;$n++){
+            @{ Name="Display $n"; Action=if($n){'MonitorOff'}else{'MonitorOn'}; Enabled=$true
+               Time=([timespan]::FromMinutes(480+$n*5)).ToString('hh\:mm\:ss')
+               Dates='2027-01-01,2027-12-25' }
+        }
+        $seed=@{Op='Save'; Version=$state.View.Data.Version; Rules=@($rules)}|ConvertTo-Json -Depth 5 -Compress
+        $reply=Invoke-SandboxRequest ([Text.Encoding]::UTF8.GetBytes($seed))
+        if($reply.Error){throw "Sandbox setup failed $($reply.Error)"}
+        Write-Host "Paused sandbox schedules=$Schedules"
+    }
     $sw=[Diagnostics.Stopwatch]::StartNew()
     $samples=@()
     for($i=1;$i -le $Requests;$i++){
@@ -42,18 +74,45 @@ try {
             $conn.Write($frame,0,$frame.Length)
             $conn.ReadExactly($head,0,4)
             $length=[BitConverter]::ToInt32($head,0)
-            if($length -lt 1 -or $length -gt 32768){throw 'Unexpected response length'}
+            if($length -lt 1 -or $length -gt 1MB){throw 'Unexpected response length'}
             $buf=[byte[]]::new($length)
             $conn.ReadExactly($buf,0,$length)
             if($i -eq 1 -or $i%5000 -eq 0 -or $i -eq $Requests){
                 $r=ConvertFrom-Json ([Text.Encoding]::UTF8.GetString($buf))
-                if(!$r.View.Demo -or !$r.View.Data.Paused -or $r.Error){throw 'Unexpected response'}
+                if(!$r.View.Demo -or !$r.View.Data.Paused -or $r.Error -or $r.View.Data.Rules.Count -ne $Schedules -or
+                    ($Schedules -gt 0 -and $r.View.Edits.Count -ne $Schedules)){throw 'Unexpected response'}
                 $proc.Refresh()
                 $samples+=[pscustomobject]@{Requests=$i;Seconds=[math]::Round($sw.Elapsed.TotalSeconds,2);Handles=$proc.HandleCount;Threads=$proc.Threads.Count;PrivateMiB=[math]::Round($proc.PrivateMemorySize64/1MB,2)}
             }
         }finally{$conn.Dispose()}
     }
     $samples | Format-Table -AutoSize
+    if($ObserveSeconds){
+        # Low-load sampling across the first scheduled backup. One status read
+        # every six seconds keeps only this disposable service alive.
+        $proc.Refresh()
+        $cpu=$proc.TotalProcessorTime
+        $sw.Restart()
+        $idles=while($sw.Elapsed.TotalSeconds -lt $ObserveSeconds){
+            $remaining=[int]($ObserveSeconds*1000 - $sw.ElapsedMilliseconds)
+            if($proc.WaitForExit([math]::Clamp($remaining,1,6000))){throw 'Sandbox exited during observation'}
+            $r=Invoke-SandboxRequest $data
+            if(!$r.View.Demo -or !$r.View.Data.Paused -or $r.Error -or $r.View.Data.Rules.Count -ne $Schedules){
+                throw 'Unexpected observation response'
+            }
+            $proc.Refresh()
+            [pscustomobject]@{Elapsed=[math]::Round($sw.Elapsed.TotalSeconds,2)
+                CpuMs=[math]::Round(($proc.TotalProcessorTime-$cpu).TotalMilliseconds,1)
+                PrivateMiB=[math]::Round($proc.PrivateMemorySize64/1MB,2)
+                WorkingSetMiB=[math]::Round($proc.WorkingSet64/1MB,2)
+                Handles=$proc.HandleCount; Threads=$proc.Threads.Count
+                Backups=$r.View.Diagnostics.Backups.Count}
+        }
+        $idles | Format-Table -AutoSize
+        $utilization=100*$idles[-1].CpuMs/($sw.Elapsed.TotalMilliseconds*[Environment]::ProcessorCount)
+        "Observed service CPU {0:N4}% across {1} logical CPUs" -f $utilization,[Environment]::ProcessorCount
+        if($ObserveSeconds -ge 330 -and $idles[-1].Backups -ne 1){throw 'First automatic backup missing'}
+    }
     if (!$proc.WaitForExit(20000) -or $proc.ExitCode -ne 0){throw 'Sandbox did not exit cleanly'}
     if($TraceGc){
         $lines=Get-Content -LiteralPath $gcFile

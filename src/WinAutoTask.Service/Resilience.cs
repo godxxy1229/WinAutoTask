@@ -50,6 +50,12 @@ public sealed partial class Coordinator
     DateTimeOffset? lastBackup;
     long nextScan;
     bool Eligible(Schedule rule)=>!restricted || rule.Calendar && rule.Monitor;
+    string? ServiceAlert => lowDisk ? "디스크 여유 공간 부족" :
+        transient ? "저장소 응답 대기" : fault ? "저장소 이상 · 전체 실행 차단" :
+        highWater != null ? "시계 역행 · 기존 시각까지 대기" :
+        store.Uncertain ? "중지 기록 불일치 · 운영자 확인 필요" :
+        maintenanceFailed ? "백업 실패 · 저장소 확인" :
+        registration.Errors.Length > 0 && registration.Errors[0] != "Windows 예약 대조 중" ? "Windows 예약 상태 확인 실패" : null;
     internal void StartRecovery(int failures,bool spaceLow)
     {
         recentFailures=failures;
@@ -99,6 +105,7 @@ public sealed partial class Coordinator
     }
     void Protect(bool recoverable)
     {
+        recovery = null;
         if(recoverable) restricted=true;
         if(fault && (!transient || recoverable))return;
         if(recoverable)
@@ -160,7 +167,10 @@ public sealed partial class Coordinator
             Complete(id,j.Sent||j.Work!=null?Result.Unknown("중단 후 결과 미확인"):Result.Skip("서비스 또는 시계 공백"));
         fault=transient=false;
         attempts=0;
+        store.RecordRecovery(time);
+        recovery = null;
         cursor=time;lastAwake=awake();
+        lastUptime=uptime();
         Rebuild();Reconcile();
         return true;
     }
@@ -216,7 +226,8 @@ public sealed partial class Coordinator
             highWater!=null?"시계 역행 · 기존 시각까지 대기":store.Uncertain?"중지 기록 불일치 · 운영자 확인 필요":
             fault?"저장소 이상 · 전체 실행 차단":transient?"저장소 응답 대기":mode=="MonitorOnly"?"복구 후 모니터 예약만 실행":"";
         return new(mode,detail,(tick-initialTick)/1000,uptime()/1000,cpuPercent,privateBytes,handles,threads,lastBackup,
-            op?snapshots:[],recentFailures,op && (State.Paused||fault) && !lowDisk && !transient && pending.Count==0 && backup is not {IsCompleted:false});
+            op?snapshots:[],recentFailures,op && (State.Paused||fault) && !lowDisk && !transient && pending.Count==0 && !backupReserved && backup is not {IsCompleted:false},
+            store.LastRecovery, store.LastDisplayRecovery);
     }
     Response Restore(Request request)
     {
@@ -226,7 +237,7 @@ public sealed partial class Coordinator
             store.Restore(request.BackupName,Now,uptime());
             restricted=fault=transient=maintenanceFailed=pauseRequested=false;
             highWater=null;
-            cursor=Now;lastAwake=awake();
+            cursor=Now;lastAwake=awake();lastUptime=uptime();recovery=null;
             replies.Clear();replyOrder.Clear();afterBoot.Clear();idleEpoch.Clear();notices.Clear();announced.Clear();
             Rebuild();Reconcile();
             Audit.Log("Backup restored paused");

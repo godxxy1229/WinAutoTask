@@ -62,6 +62,45 @@
     </Trigger>
    </Style.Triggers>
   </Style>
+  <Style x:Key="Quiet" TargetType="Button">
+   <Setter Property="Template" Value="{StaticResource DialogButton}"/>
+   <Setter Property="Background" Value="Transparent"/>
+   <Setter Property="BorderThickness" Value="0"/>
+   <Setter Property="Padding" Value="10,4"/>
+   <Setter Property="MinHeight" Value="32"/>
+   <Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="FontSize" Value="13"/>
+   <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+   <Setter Property="Foreground" Value="{DynamicResource Blue}"/>
+  </Style>
+  <!-- Two mutually exclusive choices. The bar marks the selection without relying on colour. -->
+  <Style x:Key="Segment" TargetType="RadioButton">
+   <Setter Property="FontSize" Value="13"/>
+   <Setter Property="MinHeight" Value="32"/>
+   <Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardRing}"/>
+   <Setter Property="Foreground" Value="{DynamicResource Muted}"/>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="RadioButton">
+      <Grid Background="Transparent">
+       <Border x:Name="Fill" CornerRadius="6" Background="Transparent"/>
+       <ContentPresenter Margin="10,5" VerticalAlignment="Center" HorizontalAlignment="Center" RecognizesAccessKey="False"/>
+       <Border x:Name="Bar" Height="2" CornerRadius="1" Margin="12,0" VerticalAlignment="Bottom" Background="{DynamicResource Blue}" Visibility="Hidden"/>
+      </Grid>
+      <ControlTemplate.Triggers>
+       <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Fill" Property="Background" Value="{DynamicResource SelectedNav}"/></Trigger>
+       <Trigger Property="IsChecked" Value="True">
+        <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Tint}"/>
+        <Setter TargetName="Bar" Property="Visibility" Value="Visible"/>
+        <Setter Property="Foreground" Value="{DynamicResource Blue}"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+       </Trigger>
+      </ControlTemplate.Triggers>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+  </Style>
  </Window.Resources>
 
  <Border Background="{DynamicResource Canvas}" BorderThickness="1" BorderBrush="{DynamicResource Line}">
@@ -107,6 +146,7 @@
        <TextBlock x:Name="Preview" FontWeight="SemiBold" TextAlignment="Center" TextWrapping="Wrap"/>
       </DockPanel>
       <TextBlock x:Name="Following" Style="{StaticResource Sub}" Margin="0,3,0,0" TextAlignment="Center"/>
+      <TextBlock x:Name="Skipped" Style="{StaticResource Sub}" Margin="0,3,0,0" TextAlignment="Center" Visibility="Collapsed"/>
       <TextBlock x:Name="PausedHint" Style="{StaticResource Sub}" Margin="0,5,0,0" TextAlignment="Center" Foreground="{DynamicResource Alert}"/>
      </StackPanel>
      <Grid Margin="0,6,0,0">
@@ -135,6 +175,86 @@
       </DockPanel>
       <UniformGrid x:Name="Days" Columns="7" Margin="-8,9,-8,0" KeyboardNavigation.TabNavigation="Once" KeyboardNavigation.DirectionalNavigation="Cycle"/>
      </StackPanel>
+     <!-- Holiday and exception dates. A single summary row until opened, like a Windows settings card. -->
+     <Expander x:Name="Exceptions" Margin="0,14,0,0" Focusable="False" AutomationProperties.Name="{l:T '휴일 및 예외 날짜'}">
+      <Expander.Template>
+       <ControlTemplate TargetType="Expander">
+        <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="8">
+         <DockPanel>
+          <ToggleButton DockPanel.Dock="Top" MinHeight="46" Cursor="Hand" FocusVisualStyle="{StaticResource KeyboardRing}" Foreground="{DynamicResource Ink}"
+           Content="{TemplateBinding Header}" IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
+           AutomationProperties.Name="{Binding (AutomationProperties.Name), RelativeSource={RelativeSource TemplatedParent}}"
+           AutomationProperties.HelpText="{Binding (AutomationProperties.HelpText), RelativeSource={RelativeSource TemplatedParent}}">
+           <ToggleButton.Template>
+            <ControlTemplate TargetType="ToggleButton">
+             <Grid Background="Transparent">
+              <Border x:Name="Hover" CornerRadius="7" Background="{DynamicResource Tint}" Opacity="0"/>
+              <DockPanel Margin="14,8,12,8">
+               <TextBlock x:Name="Chevron" DockPanel.Dock="Right" Margin="10,0,0,0" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12"
+                Text="&#xE70D;" Foreground="{DynamicResource Muted}" VerticalAlignment="Center"/>
+               <ContentPresenter VerticalAlignment="Center"/>
+              </DockPanel>
+             </Grid>
+             <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Hover" Property="Opacity" Value="1"/></Trigger>
+              <Trigger Property="IsChecked" Value="True"><Setter TargetName="Chevron" Property="Text" Value="&#xE70E;"/></Trigger>
+             </ControlTemplate.Triggers>
+            </ControlTemplate>
+           </ToggleButton.Template>
+          </ToggleButton>
+          <ContentPresenter x:Name="Body" Visibility="Collapsed"/>
+         </DockPanel>
+        </Border>
+        <ControlTemplate.Triggers>
+         <Trigger Property="IsExpanded" Value="True"><Setter TargetName="Body" Property="Visibility" Value="Visible"/></Trigger>
+        </ControlTemplate.Triggers>
+       </ControlTemplate>
+      </Expander.Template>
+      <Expander.Header>
+       <DockPanel>
+        <TextBlock x:Name="ExceptionSummary" DockPanel.Dock="Right" Margin="12,0,0,0" FontSize="13" Foreground="{DynamicResource Muted}"
+         VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+        <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE787;" FontSize="16" Margin="0,0,10,0" Foreground="{DynamicResource Blue}" VerticalAlignment="Center"/>
+        <TextBlock Text="{l:T '휴일 및 예외 날짜'}" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+       </DockPanel>
+      </Expander.Header>
+      <StackPanel Margin="14,0,14,12">
+       <Border Height="1" Background="{DynamicResource Line}" Margin="-14,0,-14,12"/>
+       <WrapPanel>
+        <RadioButton x:Name="SkipMode" GroupName="DateMode" Style="{StaticResource Segment}" Content="{l:T '이 날짜 건너뛰기'}"/>
+        <RadioButton x:Name="OnlyMode" GroupName="DateMode" Style="{StaticResource Segment}" Content="{l:T '이 날짜에만 실행'}" Margin="4,0,0,0"/>
+       </WrapPanel>
+       <TextBlock x:Name="OnlyHint" Style="{StaticResource Sub}" Margin="0,6,0,0" Text="{l:T '목록의 날짜 중 반복 조건에도 맞는 날에만 실행합니다.'}"/>
+       <Grid Margin="0,12,0,0">
+        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <TextBlock Text="{l:T 날짜}" Style="{StaticResource Sub}" Margin="0,0,0,4"/>
+        <TextBlock Grid.Column="2" Text="{l:T '종료 날짜 (선택)'}" Style="{StaticResource Sub}" Margin="0,0,0,4" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+        <DatePicker x:Name="AddFrom" Grid.Row="1" MinWidth="0" AutomationProperties.Name="{l:T '추가할 날짜'}"
+         ToolTip="{l:T '날짜를 고르거나 입력하세요. 여러 날짜와 기간은 붙여 넣을 수 있습니다.'}"/>
+        <TextBlock Grid.Row="1" Grid.Column="1" Text="~" Margin="6,0" VerticalAlignment="Center" Foreground="{DynamicResource Muted}"/>
+        <DatePicker x:Name="AddTo" Grid.Row="1" Grid.Column="2" MinWidth="0" AutomationProperties.Name="{l:T '종료 날짜 (선택)'}"
+         ToolTip="{l:T '기간으로 추가하려면 마지막 날짜를 고르세요.'}"/>
+        <Button x:Name="AddDates" Grid.Row="1" Grid.Column="3" Margin="8,0,0,0" MinWidth="40" Click="AddPickedDates"
+         ToolTip="{l:T '날짜 추가'}" AutomationProperties.Name="{l:T '날짜 추가'}">
+         <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE710;" FontSize="14"/>
+        </Button>
+       </Grid>
+       <WrapPanel x:Name="DateChips" Margin="0,12,0,0" KeyboardNavigation.TabNavigation="Once" KeyboardNavigation.DirectionalNavigation="Cycle"/>
+       <WrapPanel Margin="-10,2,0,0">
+        <Button x:Name="ImportList" Style="{StaticResource Quiet}" Click="ImportDatesFile" AutomationProperties.Name="{l:T 'TXT 가져오기'}"
+         ToolTip="{l:T '64 KiB 이하 TXT 파일에서 2027-01-01 또는 2027-01-01~2027-01-03 형식의 날짜를 읽어 목록에 더합니다. # 뒤의 내용은 무시합니다.'}"
+         AutomationProperties.HelpText="{l:T '64 KiB 이하 TXT 파일에서 2027-01-01 또는 2027-01-01~2027-01-03 형식의 날짜를 읽어 목록에 더합니다. # 뒤의 내용은 무시합니다.'}">
+         <StackPanel Orientation="Horizontal">
+          <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE8B5;" Margin="0,0,7,0" VerticalAlignment="Center"/>
+          <TextBlock Text="{l:T 'TXT 가져오기'}"/>
+         </StackPanel>
+        </Button>
+        <Button x:Name="ClearDates" Style="{StaticResource Quiet}" Click="ClearAllDates" Content="{l:T '모두 지우기'}"/>
+       </WrapPanel>
+       <TextBlock x:Name="DateStatus" Style="{StaticResource Sub}" Margin="0,4,0,0" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+      </StackPanel>
+     </Expander>
 
      <Border Height="1" Background="{DynamicResource Line}" Margin="0,19,0,16"/>
      <Grid>

@@ -21,7 +21,7 @@ public sealed partial class EngineTests : IAsyncLifetime
     Coordinator engine = null!;
     int calls;
     long active;
-    readonly DateTimeOffset boot = new(2027, 1, 1, 0, 0, 0, TimeSpan.Zero);
+    DateTimeOffset boot = new(2027, 1, 1, 0, 0, 0, TimeSpan.Zero);
     long Uptime() => (long)(clock.Now - boot).TotalMilliseconds;
     public EngineTests() => Open();
     void Open(bool demo = true)
@@ -135,6 +135,8 @@ public sealed partial class EngineTests : IAsyncLifetime
         Ready(); Send(Operation.Pause, until: clock.Now.AddSeconds(5)); Step(65000, true);
         Assert.False(db.Current.Paused);
         Assert.Equal(Outcome.Skipped, Assert.Single(Read().History).Status);
+        Assert.True(Read().History.Single().Intentional);
+        Assert.Empty(db.History(0, null, clock.Now, true));
     }
     [Fact]
     public void EditUnrelatedAtBoundaryDoesNotDropDueWork()

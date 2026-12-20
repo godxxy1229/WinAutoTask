@@ -216,7 +216,41 @@ internal static class SessionActions
         if (await WaitExit(targets, KillWaitMs, ct)) return null;
         return refused ? Result.Fail(Permission) : Result.Unknown(AgentMessages.Timeout);
     }
-    static async Task<Result> ApplicationAction(Rule r, CancellationToken ct)
+    // A launch is watched briefly. A stub that hands off to a running instance, a quick tool or a crash at startup ends inside it.
+    // The watch returns early on exit and always leaves time to report before the service deadline. Anything that prevents
+    // watching is reported as unconfirmed.
+    const int LaunchWatchMs = 3000, LaunchReportMs = 250;
+    static async Task<Result> WatchLaunch(Process process, DateTimeOffset deadline, CancellationToken ct)
+    {
+        double window = Math.Min(LaunchWatchMs, (deadline - DateTimeOffset.UtcNow).TotalMilliseconds - LaunchReportMs);
+        if (window < 500)
+        {
+            AgentLog.Note("launch-unverified:no-time");
+            return AgentMessages.Launch(null, null);
+        }
+        try
+        {
+            using (var watch = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                watch.CancelAfter(TimeSpan.FromMilliseconds(window));
+                try { await process.WaitForExitAsync(watch.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return AgentMessages.Launch(false, null); }
+            }
+            int? code = null;
+            try { code = process.ExitCode; }
+            catch (InvalidOperationException) { }
+            catch (System.ComponentModel.Win32Exception) { }
+            AgentLog.Note("launch-exited:" + (code == null ? "unknown" : code == 0 ? "zero" : "error"));
+            return AgentMessages.Launch(true, code);
+        }
+        // An elevated launch can return a handle that may not be waited on.
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            AgentLog.Note("launch-unverified:" + ex.GetType().Name);
+            return AgentMessages.Launch(null, null);
+        }
+    }
+    static async Task<Result> ApplicationAction(Rule r, DateTimeOffset deadline, CancellationToken ct)
     {
         string file = Path.GetFullPath(r.Value);
         if (!File.Exists(file) || file.StartsWith(AppContext.BaseDirectory, StringComparison.OrdinalIgnoreCase)) return Result.Fail(Missing);
@@ -239,33 +273,53 @@ internal static class SessionActions
         ct.ThrowIfCancellationRequested();
         if (!Available) return Result.Skip(Pause);
         if (r.Elevated && !elevation.Wait(0)) return Result.Skip(Busy);
+        Process? started;
         try
         {
-            using var started = Process.Start(new ProcessStartInfo(file)
+            started = Process.Start(new ProcessStartInfo(file)
             {
                 WorkingDirectory = Path.GetDirectoryName(file)!,
                 UseShellExecute = r.Elevated,
                 Verb = r.Elevated ? "runas" : ""
             });
-            return started == null ? Result.Unknown(Submitted) : Result.Ok(Done);
         }
         finally { if (r.Elevated) elevation.Release(); }
+        // The process object is disposed right after the watch, which also removes its exit wait registration.
+        // No process object means ShellExecute handed the request to an existing process.
+        using (started)
+            return started == null ? AgentMessages.Launch(null, null) : await WatchLaunch(started, deadline, ct).ConfigureAwait(false);
     }
-    public static async Task<Result> Execute(Rule r, CancellationToken ct)
+    // deadline is when the report must be ready. ct is cancelled at that time or when the session changes.
+    public static async Task<Result> Execute(Rule r, DateTimeOffset deadline, CancellationToken ct, long? noInputSince = null)
     {
         ct.ThrowIfCancellationRequested();
         if (!Available || Validation.Rule(r) != null) return Result.Skip(Invalid);
         switch (r.Action)
         {
-            case ActionKind.MonitorOn or ActionKind.MonitorOff: return Screens.Request(r.Action == ActionKind.MonitorOn);
+            case ActionKind.MonitorOn or ActionKind.MonitorOff:
+                if (r.Action == ActionKind.MonitorOff && noInputSince is long boundary)
+                {
+                    var info = new LastInput { Size = 8 };
+                    if (!GetLastInputInfo(ref info) || !IdleSince(Environment.TickCount64, boundary, info.Tick))
+                        return Result.Skip(KeepDisplay);
+                }
+                ct.ThrowIfCancellationRequested();
+                return Screens.Request(r.Action == ActionKind.MonitorOn);
             case ActionKind.Keys or ActionKind.Click: return await InputAction(r, ct);
-            case ActionKind.CloseApp or ActionKind.RestartApp or ActionKind.Launch: return await ApplicationAction(r, ct);
-            case ActionKind.Volume: Audio.Set(int.Parse(r.Value) / 100f); return Result.Ok(Done);
+            case ActionKind.CloseApp or ActionKind.RestartApp or ActionKind.Launch: return await ApplicationAction(r, deadline, ct);
+            case ActionKind.Volume:
+                int percent = int.Parse(r.Value);
+                return AgentMessages.Volume(percent, Audio.Set(percent / 100f));
             case ActionKind.Sound:
                 if (!File.Exists(r.Value)) return Result.Fail(Missing);
+                // Mute and level are read before playback and never changed. Without an output the WAV is not played.
+                var output = Audio.Read();
+                if (output == null) return AgentMessages.Sound(null);
+                ct.ThrowIfCancellationRequested();
                 using (var player = new SoundPlayer(r.Value))
                 using (ct.Register(player.Stop)) { player.PlaySync(); }
-                return Result.Ok(Done);
+                ct.ThrowIfCancellationRequested();
+                return AgentMessages.Sound(output);
             case ActionKind.LogOff: return ExitWindowsEx(0, 0) ? Result.Unknown(Submitted) : Result.Fail(Fail);
             default: return Result.Skip(Invalid);
         }

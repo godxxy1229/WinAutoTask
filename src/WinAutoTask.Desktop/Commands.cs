@@ -1,6 +1,5 @@
 using Microsoft.Win32;
 using System.IO;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Windows;
@@ -43,6 +42,13 @@ public partial class MainWindow
     }
     void InstallHelp(object sender, RoutedEventArgs e) => Info(
         T("모의 예약과 실제 서비스는 분리됩니다.\n\n실제 사용은 WinAutoTask-Setup-x64.exe 또는 오프라인 설치 파일을 실행하세요. 설치가 끝나면 시작 메뉴에서 WinAutoTask를 여세요.\n\n모의 설정을 옮기려면 설정에서 JSON으로 내보낸 뒤 실제 모드에서 가져오세요."), T("설치 안내"));
+    async void KeepPausedClick(object sender, RoutedEventArgs e)
+    {
+        if (!CanEdit || model?.Data is not { Paused: true, Until: { } whenDue } current) return;
+        if (Confirm(T("자동 재개 취소"), T("{0} 자동 재개를 취소하고 직접 재개할 때까지 중지합니다.", Ui.Local(whenDue, "MM.dd HH:mm")),
+            T("중지 유지"), DialogTone.Question))
+            await Change(new(Operation.Pause) { Version = current.Version });
+    }
     async void PauseClick(object sender, RoutedEventArgs e)
     {
         if (!CanEdit || model == null) return;
@@ -122,7 +128,7 @@ public partial class MainWindow
             Info(T("설정이 변경됐습니다. 새로 고친 뒤 다시 시도하세요."));
             return;
         }
-        if (copy && rule != null) rule = rule with { Id = Guid.NewGuid(), Name = T("{0} 복사본", rule.Name[..Math.Min(58, rule.Name.Length)]), Enabled = false, Revision = 0 };
+        if (copy && rule != null) rule = rule with { Id = Guid.NewGuid(), Name = T("{0} 복사본", rule.Name[..Math.Min(58, rule.Name.Length)]), Enabled = false, Revision = 0, SkipUntil = null };
         var dialog = new Editor(rule, original, demo, enabling) { Owner = this };
         bool? shown;
         try
@@ -237,10 +243,11 @@ public partial class MainWindow
         }
         return null;
     }
-    void Note(string text)
+    void Note(string text, State? before = null)
     {
         ChangeNote.Text = text;
         NoteBar.Visibility = VisibleIf(text.Length > 0);
+        RememberUndo(before);
     }
     static string Names(IEnumerable<Schedule> rules, int max = 8)
     {
@@ -303,7 +310,7 @@ public partial class MainWindow
         if (await Change(new(Operation.Save) { Rules = next, Version = s.Version }))
         {
             string done = enable ? T("예약 {0}건을 켰습니다.", changed.Length) : T("예약 {0}건을 껐습니다.", changed.Length);
-            Note(done + (review + conflicts > 0 ? "  ·  " + T("건너뜀 · 개별 확인 {0}건 · 충돌 등 {1}건", review, conflicts) : ""));
+            Note(done + (review + conflicts > 0 ? "  ·  " + T("건너뜀 · 개별 확인 {0}건 · 충돌 등 {1}건", review, conflicts) : ""), s);
         }
     }
     void DeleteClick(object sender, RoutedEventArgs e) => DeleteSchedules(Selected);
@@ -317,7 +324,7 @@ public partial class MainWindow
         if (!Confirm(T("예약 삭제"), T("선택한 예약 {0}건을 삭제합니다.\n\n{1}", ids.Count, Names(selected, 10)), T("삭제"), DialogTone.Danger)) return;
         if (await Change(new(Operation.Save) { Rules = s.Rules.Where(r => !ids.Contains(r.Id)).ToArray(), Version = s.Version }))
         {
-            Note(T("예약 {0}건을 삭제했습니다.", ids.Count));
+            Note(T("예약 {0}건을 삭제했습니다.", ids.Count), s);
             if (position >= 0 && CardsActive && index == 1 && CanEdit)
             {
                 if (schedules.Count > 0) RevealCard(schedules[Math.Min(position, schedules.Count - 1)], focus: true);
@@ -328,7 +335,8 @@ public partial class MainWindow
     async void SaveSettings(object sender, RoutedEventArgs e)
     {
         if (!int.TryParse(Delay.Text, out var seconds)) { Info(T("시작 대기는 초 단위 정수를 입력하세요.")); return; }
-        if (await Change(new(Operation.Settings) { Version = configVersion, Settings = new(seconds, DoubleClick.IsChecked == true, EarlyNotice.IsChecked == true, IgnoreKana.IsChecked == true) })) Info(T("설정을 저장했습니다."));
+        if (await Change(new(Operation.Settings) { Version = configVersion, RecoverMonitor = RecoverMonitor.IsChecked == true,
+            Settings = new(seconds, DoubleClick.IsChecked == true, EarlyNotice.IsChecked == true, IgnoreKana.IsChecked == true) })) Info(T("설정을 저장했습니다."));
     }
     async void VerifyDisplay(object sender, RoutedEventArgs e)
     {
@@ -374,7 +382,7 @@ public partial class MainWindow
         catch (Exception) { Info(T("현재 설정을 읽지 못했습니다. 다시 시도하세요.")); return; }
         try
         {
-            var output = new Configuration(1, data.Settings, data.Rules);
+            var output = new Configuration(1, data.Settings, data.Rules.Select(r => r with { SkipUntil = null }).ToArray());
             await File.WriteAllTextAsync(path, JsonSerializer.Serialize(output, new JsonSerializerOptions(Json.Options) { WriteIndented = true }));
             Info(T("예약 {0}건과 프로그램 설정을 내보냈습니다. 이 파일에는 경로, 키 조합, 알림 문구가 포함될 수 있습니다.", data.Rules.Length));
         }
@@ -385,6 +393,18 @@ public partial class MainWindow
         string generic = T("파일 크기(1 MiB), 형식 버전, 인코딩 또는 읽기 권한을 확인하세요.");
         return ex is InvalidDataException && ex.Message.Length > 0 && ex.Message != new InvalidDataException().Message ? ex.Message : generic;
     }
+    // Check the length through the same handle used to read. Bound the second
+    // read too, even if the file was replaced while the preview was open.
+    internal static async Task<byte[]> ReadImport(string path)
+    {
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096,
+            FileOptions.Asynchronous | FileOptions.SequentialScan);
+        if (stream.Length > 1048576) throw new InvalidDataException(T("1 MiB 이하 파일만 가져올 수 있습니다."));
+        var data = new byte[checked((int)stream.Length)];
+        await stream.ReadExactlyAsync(data);
+        return data;
+    }
+
     /// <summary>
     /// Reads TXT or JSON, shows the review window and saves exactly the previewed result as one versioned save.
     /// The file must be unchanged between preview and apply.
@@ -407,8 +427,7 @@ public partial class MainWindow
             if (path.EndsWith(".txt", StringComparison.OrdinalIgnoreCase) && File.Exists(alt)
                 && !path.Equals(alt, StringComparison.OrdinalIgnoreCase) &&
                 !Confirm(T("가져올 파일 확인"), T("이 폴더에는 원본이 우선 읽는 a.txt도 있습니다. 지금 선택한 파일만 읽을까요?"), T("선택한 파일만 읽기"), DialogTone.Question)) return;
-            if (new FileInfo(path).Length > 1048576) throw new InvalidDataException(T("1 MiB 이하 파일만 가져올 수 있습니다."));
-            byte[] data = await File.ReadAllBytesAsync(path);
+            byte[] data = await ReadImport(path);
             string text;
             try { text = Migration.Decode(data); }
             catch (DecoderFallbackException) { if (!Confirm(T("문자 인코딩"), T("UTF-8로 읽을 수 없습니다. CP949로 다시 읽을까요?"), T("CP949로 읽기"), DialogTone.Question)) return; text = Migration.Decode(data, true); }
@@ -417,9 +436,19 @@ public partial class MainWindow
             var review = new ImportReview(state, plan, isJson, Path.GetFileName(path), demo) { Owner = this };
             bool? shown = Testing && ShowImport is { } hook ? hook(review) : review.ShowDialog();
             if (shown != true || review.Result is not { Error: null } preview) return;
-            var check = await File.ReadAllBytesAsync(path);
-            if (!SHA256.HashData(data).SequenceEqual(SHA256.HashData(check))) { Info(T("파일이 변경되었습니다. 다시 선택하세요.")); return; }
+            var check = await ReadImport(path);
+            if (!data.AsSpan().SequenceEqual(check)) { Info(T("파일이 변경되었습니다. 다시 선택하세요.")); return; }
             bool settings = review.ApplySettings;
+            if (preview.Replacement is { } replacement)
+            {
+                if (await Change(new(Operation.Replace) { Version = state.Version, Rules = replacement, Settings = settings ? plan.Settings : null }))
+                {
+                    ResetScheduleFilters();
+                    SelectPage(1); ShowList();
+                    Note(T("교체 전 백업을 저장했습니다. 예약 {0}건을 확인한 뒤 자동화를 재개하세요.", replacement.Length));
+                }
+                return;
+            }
             if (preview.Added.Length == 0 && !settings) { Info(T("선택된 변경 사항이 없습니다.")); return; }
             if (await Change(new(Operation.Save) { Version = state.Version, Rules = [.. state.Rules, .. preview.Added], Settings = settings ? plan.Settings : null }))
             {

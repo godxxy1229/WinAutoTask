@@ -11,11 +11,11 @@ Schedule display power, programs and reminders on Windows. The service keeps tra
 
 ## Choose an installer
 
-This guide covers **0.2.0-beta.5**. Check which version is available under [Releases](https://github.com/godxxy1229/WinAutoTask/releases) and download one installer.
+This source tree and guide cover **0.2.0-beta.8**. Check which version is available under [Releases](https://github.com/godxxy1229/WinAutoTask/releases) and download one installer.
 
 | Windows x64 | Installer |
 | --- | --- |
-| **Standard** · Asks before downloading the .NET 10 Desktop Runtime if needed | `WinAutoTask-Setup-x64.exe` |
+| **Standard** · Asks before adding the x64 .NET 10 Desktop Runtime if needed. Keeps .NET 8 installed. | `WinAutoTask-Setup-x64.exe` |
 | **Offline** · [Automatic storage](docs/guide.md#installation-storage) reuses an existing runtime or bundles one with LZX compression | `WinAutoTask-Offline-x64.exe` |
 
 ## Create your first schedule
@@ -26,6 +26,10 @@ This guide covers **0.2.0-beta.5**. Check which version is available under [Rele
 
 Select a [schedule card](docs/images/schedules-en.png) to edit it. Use [list view](docs/images/selection-en.png) for multiple selections or **⋯** at the top to [preview an import](docs/images/import-en.png) or export JSON.
 
+- **Working late today?** Use **⋯ → Skip today or until…** on a card to [skip several display-off schedules together](docs/images/skip-en.png).
+- **Closed for a holiday?** Set [dates to skip or include](docs/images/editor-dates-en.png) in the editor.
+- **Setting up another PC?** Import JSON to [compare schedules](docs/images/match-en.png). Review [replacement and recovery](docs/guide.md#replacing-the-schedule-list) before applying changes.
+
 > This is an unsigned beta. Test it on a spare PC. Never use it for medical equipment, patient monitoring, life support or other safety-critical systems.
 
 ## Screenshots
@@ -35,6 +39,19 @@ These screenshots use demo schedules. Select an image to view it at full size.
 | Home · Service status and next run | Timeline · Next 24 hours |
 | --- | --- |
 | [![Home · Service status and next run](docs/images/home-en.png)](docs/images/home-en.png) | [![Timeline · Next 24 hours](docs/images/timeline-en.png)](docs/images/timeline-en.png) |
+
+<details>
+<summary>Timed pauses, skips, holidays and matching another PC</summary>
+
+| Resume time and first run | Skip display-off schedules together |
+| --- | --- |
+| [![First run after resume](docs/images/timed-pause-en.png)](docs/images/timed-pause-en.png) | [![Preview a skip](docs/images/skip-en.png)](docs/images/skip-en.png) |
+
+| Holiday dates | Compare the file with this PC |
+| --- | --- |
+| [![Holiday dates](docs/images/editor-dates-en.png)](docs/images/editor-dates-en.png) | [![Compare schedules](docs/images/match-en.png)](docs/images/match-en.png) |
+
+</details>
 
 <details>
 <summary>First run, editor, multiple selection and import</summary>

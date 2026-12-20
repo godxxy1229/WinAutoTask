@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$Output='artifacts\beta5',
+    [string]$Output='artifacts\beta8',
     [string]$Compiler=(Join-Path $env:LOCALAPPDATA 'WinAutoTaskBuild\Inno6\ISCC.exe')
 )
 $ErrorActionPreference='Stop'
@@ -38,12 +38,27 @@ try {
         $minPatch=0
         $app=Join-Path $target "$variant\app"
         $sc=($variant -eq 'Offline').ToString().ToLowerInvariant()
+        # A prior UI test publishes with portable symbols for the very same RID.
+        # Keep both intermediates and compiled outputs separate so incremental
+        # builds cannot carry a developer's PDB paths into the installer.
+        $paths=@("-p:IntermediateOutputPath=obj/Installer/$variant/", "-p:OutputPath=bin/Installer/$variant/")
         foreach($name in 'Service','Agent','Desktop','Setup'){
-            dotnet publish "src/WinAutoTask.$name" -r win-x64 -c Release --self-contained $sc --no-restore -o $app -p:DebugType=None -p:DebugSymbols=false
+            dotnet publish "src/WinAutoTask.$name" -r win-x64 -c Release --self-contained $sc --no-restore -o $app -p:DebugType=None -p:DebugSymbols=false @paths
             if($LASTEXITCODE){throw "$variant $name publish failed"}
         }
         foreach($part in 'Agent','Service','Desktop','Setup'){
             if(!(Test-Path -LiteralPath (Join-Path $app "WinAutoTask.$part.exe"))){throw "Missing $part"}
+        }
+        foreach($file in Get-ChildItem -LiteralPath $app -Filter 'WinAutoTask.*.dll' -File){
+            $stream=[IO.File]::OpenRead($file.FullName)
+            try {
+                $reader=[System.Reflection.PortableExecutable.PEReader]::new($stream)
+                try {
+                    foreach($entry in $reader.ReadDebugDirectory()){
+                        if($entry.Type -in 'CodeView','EmbeddedPortablePdb'){throw "Debug information in $($file.Name)"}
+                    }
+                } finally { $reader.Dispose() }
+            } finally { $stream.Dispose() }
         }
         if((Test-Path -LiteralPath (Join-Path $app 'coreclr.dll')) -ne ($variant -eq 'Offline')){throw "Incorrect runtime for $variant"}
         Copy-Item LICENSE,THIRD-PARTY-NOTICES.txt,README.md,README.ko.md -Destination $app
@@ -52,7 +67,8 @@ try {
         New-Item -ItemType Directory -Path $images -Force | Out-Null
         Copy-Item -LiteralPath 'docs\guide.md','docs\guide.ko.md' -Destination $guides
         foreach($image in 'home','editor','start','schedules','import','selection','resume','history',
-            'settings','diagnostics','timeline','cards-dark','cards-narrow','cards-contrast'){
+            'settings','diagnostics','timeline','cards-dark','cards-narrow','cards-contrast',
+            'timed-pause','skip','editor-dates','match'){
             foreach($lang in 'en','ko'){
                 Copy-Item -LiteralPath "docs\images\$image-$lang.png" -Destination $images
             }

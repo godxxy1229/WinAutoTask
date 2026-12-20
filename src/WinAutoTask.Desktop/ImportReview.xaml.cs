@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using WinAutoTask.Core;
+using Trigger = WinAutoTask.Core.Trigger;
 using static WinAutoTask.Core.I18n;
 
 namespace WinAutoTask.Desktop;
@@ -32,10 +33,17 @@ public static class PreferenceChanges
     }
 }
 
-/// <summary>One row of the import preview. Action and Target stay visible for rows that need review.</summary>
-public sealed record ImportView(int Line, ImportDisposition Status, string StatusText, string Tone, string Item, string Action, string Target, string Reason)
+/// <summary>
+/// One row of the import preview. Action and Target stay visible for rows that need review.
+/// Change is set for rows of a replacement. A deleted schedule has no file item, so its Line is 0.
+/// </summary>
+public sealed record ImportView(int Line, ImportDisposition Status, string StatusText, string Tone, string Item, string Action, string Target,
+    string Reason, ImportChange? Change = null)
 {
     public bool HasTarget => Target.Length > 0;
+    public string LineText => Line > 0 ? Line.ToString(Ui.Culture) : "";
+    /// <summary>Filter key. Replacement rows are grouped by change and rejected file items by their status.</summary>
+    public string Group => Change?.ToString() ?? Status.ToString();
     public static string Label(ImportDisposition status) => status switch
     {
         ImportDisposition.Enabled => T("켜짐"),
@@ -44,6 +52,13 @@ public sealed record ImportView(int Line, ImportDisposition Status, string Statu
         ImportDisposition.Conflict => T("켜기 불가"),
         ImportDisposition.Duplicate => T("중복"),
         _ => T("제외")
+    };
+    public static string Label(ImportChange change) => change switch
+    {
+        ImportChange.Add => T("추가됨"),
+        ImportChange.Update => T("변경됨"),
+        ImportChange.Remove => T("삭제됨"),
+        _ => T("그대로")
     };
     public static ImportView From(ImportRow row)
     {
@@ -65,7 +80,64 @@ public sealed record ImportView(int Line, ImportDisposition Status, string Statu
         };
         string item = rule?.Name is { Length: > 0 } name ? name : row.Source.Item.Length > 0 ? row.Source.Item : row.Source.Category;
         return new(row.Source.Line, row.Status, status, tone, item,
-            rule != null ? rule.Label + "  ·  " + rule.When : row.Source.Category, rule != null ? Describe(rule) : "", row.Reason ?? row.Source.Message);
+            rule != null ? ScheduleText(rule) : row.Source.Category, rule != null ? Describe(rule) : "", row.Reason ?? row.Source.Message)
+            { Details = FullDates(rule) };
+    }
+    /// <summary>A schedule of a replacement. Deletions and schedules kept off against the file's request are marked as alerts.</summary>
+    public static ImportView From(ImportEntry entry, ImportRow? row)
+    {
+        var rule = entry.After ?? entry.Before!;
+        string status = entry.Change == ImportChange.Remove ? Label(entry.Change) : Label(entry.Change) + " · " + (rule.Enabled ? T("켜짐") : T("꺼짐"));
+        string tone = entry.Change == ImportChange.Remove || entry.Held ? "Alert" : entry.Change == ImportChange.Unchanged ? "Muted" : rule.Enabled ? "Good" : "Blue";
+        return new(entry.Line, row?.Status ?? ImportDisposition.Excluded, status, tone, rule.Name.Length > 0 ? rule.Name : rule.Label,
+            ScheduleText(rule), Describe(rule), Explain(entry), entry.Change)
+            { Details = entry.Change == ImportChange.Update && entry.Before!.Dates.Length > 0 &&
+                (entry.Before.Dates != rule.Dates || entry.Before.OnlyDates != rule.OnlyDates)
+                ? (T("변경 전 {0}", FullDates(entry.Before)) + "\n" + FullDates(rule)).TrimEnd() : FullDates(rule) };
+    }
+    static string ScheduleText(Schedule rule)
+    {
+        string text = rule.Label + "  ·  " + rule.When;
+        if (rule.Calendar && rule.Trigger != Trigger.Once && rule.Start > DateOnly.FromDateTime(DateTime.Today))
+            text += "\n" + T("시작 날짜") + "  " + rule.Start.ToString("yyyy-MM-dd", Ui.Culture);
+        if (rule.Dates.Length > 0) text += "\n" + DateText(rule);
+        if (rule.SkipUntil > DateTimeOffset.Now) text += "\n" + T("{0}까지 건너뜀", Ui.Local(rule.SkipUntil.Value, "MM.dd HH:mm"));
+        return text;
+    }
+    static string DateText(Schedule r)
+    {
+        var days = r.Dates.Split(',', StringSplitOptions.RemoveEmptyEntries);
+        return (r.OnlyDates ? T("지정일만") : T("제외일")) + "  " + string.Join(", ", days.Take(2)) +
+            (days.Length > 2 ? " " + T("외 {0}건", days.Length - 2) : "");
+    }
+    // The accessible tooltip lists every holiday, including those abbreviated in the row.
+    public string Details { get; init; } = "";
+    public bool HasDetails => Details.Length > 0;
+    static string FullDates(Schedule? r) => r == null || r.Dates.Length == 0 ? "" :
+        (r.OnlyDates ? T("지정일만") : T("제외일")) + "  " + r.Dates.Replace(",", ", ");
+    /// <summary>What a replacement changes in plain words, followed by why a schedule stays off.</summary>
+    static string Explain(ImportEntry entry)
+    {
+        List<string> parts = [];
+        if (entry is { Change: ImportChange.Update, Before: { } before, After: { } after })
+        {
+            if (entry.Fields.HasFlag(ImportFields.Name)) parts.Add(T("이전 이름 {0}", before.Name));
+            if (entry.Fields.HasFlag(ImportFields.Effect))
+                parts.Add(T("이전 동작 {0}", before.Label + (Describe(before) is { Length: > 0 } target ? "  ·  " + target : "")));
+            if (entry.Fields.HasFlag(ImportFields.Timing))
+            {
+                if (before.When != after.When) parts.Add(T("이전 시각 {0}", before.When));
+                if (before.Start != after.Start && before.Trigger != Trigger.Once)
+                    parts.Add(T("시작일 {0} → {1}", before.Start.ToString("yyyy-MM-dd", Ui.Culture), after.Start.ToString("yyyy-MM-dd", Ui.Culture)));
+                if (before.OnlyDates != after.OnlyDates || before.Dates != after.Dates)
+                    parts.Add(before.Dates.Length == 0 ? T("날짜 조건 추가") : T("변경 전 {0}", DateText(before)));
+            }
+            if (entry.Fields.HasFlag(ImportFields.Enabled)) parts.Add(after.Enabled ? T("꺼짐에서 켜짐으로") : T("켜짐에서 꺼짐으로"));
+            if (entry.Fields.HasFlag(ImportFields.Skip)) parts.Add(T("건너뛰기 해제"));
+        }
+        else if (entry is { Change: ImportChange.Remove, Before.Enabled: true }) parts.Add(T("지금 켜져 있는 예약"));
+        if (entry.Reason is { Length: > 0 } reason) parts.Add(reason);
+        return string.Join("  ·  ", parts);
     }
     /// <summary>What the schedule acts on, including elevation and forced termination, so a Launch row is never anonymous.</summary>
     public static string Describe(Schedule r)
@@ -81,6 +153,7 @@ public sealed record ImportView(int Line, ImportDisposition Status, string Statu
             });
         if (r.Elevated) parts.Add(T("관리자 권한"));
         if (r.Force) parts.Add(T("강제 종료 허용"));
+        if (r.Power) parts.Add(r.Warn ? T("실행 전 확인") : T("확인 없이 실행"));
         return string.Join("  ·  ", parts);
     }
 }
@@ -88,6 +161,8 @@ public sealed record ImportView(int Line, ImportDisposition Status, string Statu
 /// <summary>
 /// Import review. The caller parses the file. Every option change runs ScheduleChanges.Preview again and the table,
 /// counts and apply button always describe exactly what Apply would save. Nothing here talks to the service.
+/// Adding is the default. Matching a JSON file returns Result.Replacement and needs an explicit confirmation
+/// whenever local schedules are deleted or changed.
 /// </summary>
 public partial class ImportReview : Window
 {
@@ -95,13 +170,17 @@ public partial class ImportReview : Window
     readonly ImportPlan plan;
     readonly bool isJson;
     readonly PreferenceChange[] changes;
-    readonly List<(ImportDisposition? Key, RadioButton Chip)> chips = [];
-    ImportDisposition? filter;
+    readonly List<(string? Key, string Label, RadioButton Chip)> chips = [];
+    string? filter;
+    // The options and changes the confirmation box was shown for. Any difference clears the tick.
+    string confirmedFor = "";
     ImportView[] rows = [];
     bool ready;
     public ImportPreview? Result { get; private set; }
     public ImportPreview? Current { get; private set; }
     public ImportMode Mode { get; private set; } = ImportMode.Preserve;
+    /// <summary>True when the user chose to make the list match this JSON file. Result.Replacement is then the complete new list.</summary>
+    public bool MatchFile { get; private set; }
     public bool ApplySettings => changes.Length > 0 && UseSettings.IsChecked == true;
     public IReadOnlyList<PreferenceChange> SettingDifferences => changes;
     public ImportView[] Rows => rows;
@@ -119,30 +198,26 @@ public partial class ImportReview : Window
         SettingsCard.Visibility = changes.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         UseSettings.IsChecked = false;
         SettingsHelp.Text = T("현재 설정과 다른 {0}개 항목만 표시합니다. 선택하지 않으면 현재 설정을 그대로 둡니다.", changes.Length);
-        KeepText.Text = isJson ? T("저장된 켜짐·꺼짐을 유지합니다. 개별 확인이 필요하거나 충돌하는 예약은 꺼진 상태로 추가합니다.") :
-            T("TXT에는 켜짐 정보가 없어 가능한 예약을 켭니다. 개별 확인이 필요하거나 충돌하는 예약은 꺼진 상태로 추가합니다.");
-        AutomationProperties.SetHelpText(ModeKeep, KeepText.Text);
-        foreach (ImportDisposition? key in new ImportDisposition?[] { null }.Concat(Enum.GetValues<ImportDisposition>().Cast<ImportDisposition?>()))
-        {
-            var chip = new RadioButton { Style = (Style)FindResource("Chip"), GroupName = "ImportFilter", Tag = key, IsChecked = key == null };
-            chip.Checked += (_, _) => { filter = (ImportDisposition?)chip.Tag; ShowRows(); };
-            chips.Add((key, chip)); Chips.Children.Add(chip);
-        }
+        // TXT has no complete list to match, so only JSON offers the choice.
+        MethodPanel.Visibility = isJson ? Visibility.Visible : Visibility.Collapsed;
+        MethodAppend.IsChecked = true;
         ModeKeep.IsChecked = true;
         SizeChanged += (_, _) => Fit();
-        Loaded += (_, _) => { Fit(); ModeKeep.Focus(); Motion.Dialog(this); };
+        Loaded += (_, _) => { Fit(); (isJson ? MethodAppend : ModeKeep).Focus(); Motion.Dialog(this); };
         ready = true;
         Recalculate(this, new RoutedEventArgs());
     }
     void Fit()
     {
         Modes.Columns = ActualWidth < 820 ? 1 : 3;
+        Methods.Columns = ActualWidth < 820 ? 1 : 2;
         // The table can fill the visible body. The body scrolls to it on short windows.
         if (Body.ActualHeight > 0) Table.MaxHeight = Math.Max(180, Body.ActualHeight - 56);
     }
-    /// <summary>Sets the mode and settings choice as a user would. Used by the UI checks.</summary>
-    internal void Choose(ImportMode mode, bool settings)
+    /// <summary>Sets the mode and settings choice as a user would. Used by the UI checks. A null method keeps the current one.</summary>
+    internal void Choose(ImportMode mode, bool settings, bool? matchFile = null)
     {
+        if (matchFile is { } replace && isJson) (replace ? MethodReplace : MethodAppend).IsChecked = true;
         (mode switch { ImportMode.Preserve => ModeKeep, ImportMode.EnableEligible => ModeEligible, _ => ModeOff }).IsChecked = true;
         UseSettings.IsChecked = settings && changes.Length > 0;
         Recalculate(this, new RoutedEventArgs());
@@ -151,48 +226,135 @@ public partial class ImportReview : Window
     {
         if (!ready) return;
         Mode = ModeKeep.IsChecked == true ? ImportMode.Preserve : ModeEligible.IsChecked == true ? ImportMode.EnableEligible : ImportMode.Disabled;
+        bool matchFile = isJson && MethodReplace.IsChecked == true;
+        if (matchFile != MatchFile || chips.Count == 0)
+        {
+            MatchFile = matchFile;
+            DescribeModes();
+            BuildChips();
+        }
         ImportPreview preview;
-        try { preview = ScheduleChanges.Preview(state, plan, isJson, Mode, ApplySettings, DateTimeOffset.Now, TimeZoneInfo.Local); }
+        try { preview = ScheduleChanges.Preview(state, plan, isJson, Mode, ApplySettings, DateTimeOffset.Now, TimeZoneInfo.Local, MatchFile); }
         catch (Exception ex) when (ex is InvalidDataException or ArgumentException or InvalidOperationException or FormatException)
         { preview = new([], [], T("가져올 내용을 확인할 수 없습니다. 파일 형식을 확인하세요.")); }
         Current = preview;
-        rows = preview.Rows.Select(row => ImportView.From(
+        rows = MatchFile && preview.Diff != null ? ReplacementRows(preview) : preview.Rows.Select(row => ImportView.From(
             !isJson && row.Added != null && row.Reason == null ? row with { Reason = row.Source.Category } : row)).ToArray();
-        foreach (var (key, chip) in chips)
+        foreach (var (key, label, chip) in chips)
         {
-            int count = key == null ? rows.Length : rows.Count(r => r.Status == key);
-            string label = (key == null ? T("전체") : ImportView.Label(key.Value)) + "  " + count.ToString(Ui.Culture);
-            chip.Content = label;
-            AutomationProperties.SetName(chip, label);
+            int count = key == null ? rows.Length : rows.Count(r => r.Group == key);
+            string text = label + "  " + count.ToString(Ui.Culture);
+            chip.Content = text;
+            AutomationProperties.SetName(chip, text);
             chip.Visibility = key == null || count > 0 || chip.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         }
         ShowRows();
-        int on = preview.Added.Count(r => r.Enabled), off = preview.Added.Length - on;
-        bool blocked = preview.Error != null;
-        ErrorBar.Visibility = blocked ? Visibility.Visible : Visibility.Collapsed;
-        ErrorText.Text = preview.Error ?? "";
-        bool settings = ApplySettings;
-        Apply.IsEnabled = !blocked && (preview.Added.Length > 0 || settings);
-        Apply.Content = preview.Added.Length > 0 ? T("예약 {0}건 추가", preview.Added.Length) : settings ? T("설정만 적용") : T("추가할 예약 없음");
-        Outcome.Text = blocked ? T("이 파일은 적용할 수 없습니다.") :
-            T("예약 {0}건 추가 · 켜짐 {1}건 · 꺼짐 {2}건", preview.Added.Length, on, off) + (settings ? "  ·  " + T("설정 {0}건 변경", changes.Length) : "");
-        Outcome.SetResourceReference(TextBlock.ForegroundProperty, blocked ? "Alert" : "Ink");
-        bool warn = !blocked && on > 0 && !state.Paused;
-        RunNote.Text = blocked ? "" : warn ? T("자동화가 실행 중입니다. 켜진 예약은 적용 직후 실행될 수 있습니다.") :
-            state.Paused ? T("자동화는 일시 중지 상태로 유지됩니다. 가져오기로 재개되지 않습니다.") : T("꺼진 예약은 예약 목록에서 검토한 뒤 켜세요.");
-        RunNote.SetResourceReference(TextBlock.ForegroundProperty, warn ? "Alert" : "Muted");
-        AutomationProperties.SetHelpText(Apply, Outcome.Text + " " + RunNote.Text);
+        // A tick confirms only the changes it was given for. Apply recalculates first, so a changed result is never applied.
+        string signature = MatchFile && preview.Diff is { } diff
+            ? string.Join(";", diff.Entries.Select(x => $"{x.Change}/{x.Line}/{x.Before?.Id}/{x.After?.Enabled}")) + "|" + Mode + "|" + ApplySettings
+            : "";
+        if (signature != confirmedFor) { confirmedFor = signature; ConfirmReplace.IsChecked = false; }
+        ShowOutcome();
+    }
+    /// <summary>The card texts say what each mode does for the chosen method.</summary>
+    void DescribeModes()
+    {
+        StateTitle.Text = MatchFile ? T("바꾼 뒤의 상태") : T("추가할 때의 상태");
+        KeepText.Text = MatchFile ? T("파일의 켜짐·꺼짐을 따릅니다. 개별 확인이 필요하거나 충돌하는 예약은 새로 켜지 않습니다.") :
+            isJson ? T("저장된 켜짐·꺼짐을 유지합니다. 개별 확인이 필요하거나 충돌하는 예약은 꺼진 상태로 추가합니다.") :
+            T("TXT에는 켜짐 정보가 없어 가능한 예약을 켭니다. 개별 확인이 필요하거나 충돌하는 예약은 꺼진 상태로 추가합니다.");
+        EligibleText.Text = MatchFile ? T("파일에서 꺼진 모니터 제어와 단축키, 알림, 볼륨, WAV 재생도 켭니다. 충돌하는 예약은 꺼 둡니다.") :
+            T("모니터 제어와 단축키, 알림, 볼륨, WAV 재생만 켭니다. 충돌하는 예약은 꺼진 상태로 추가합니다.");
+        OffTitle.Text = MatchFile ? T("모두 끈 채로 바꾸기") : T("모두 꺼진 상태로 추가");
+        OffText.Text = MatchFile ? T("모든 예약을 끈 채로 목록을 바꿉니다. 검토한 뒤 예약 목록의 스위치로 켜세요.") :
+            T("모든 예약을 꺼진 상태로 추가합니다. 검토한 뒤 예약 목록의 스위치로 켜세요.");
+        AutomationProperties.SetName(MethodAppend, T("목록에 추가"));
+        AutomationProperties.SetName(MethodReplace, T("이 파일과 같게 맞추기"));
+        AutomationProperties.SetName(ModeKeep, T("원본 상태 유지"));
+        AutomationProperties.SetName(ModeEligible, T("가능한 예약 모두 켜기"));
+        AutomationProperties.SetName(ModeOff, OffTitle.Text);
+        AutomationProperties.SetHelpText(ModeKeep, KeepText.Text);
+        AutomationProperties.SetHelpText(ModeEligible, EligibleText.Text);
+        AutomationProperties.SetHelpText(ModeOff, OffText.Text);
+    }
+    /// <summary>Status filters with live counts. A replacement is filtered by change, an append by status.</summary>
+    void BuildChips()
+    {
+        Chips.Children.Clear();
+        chips.Clear();
+        filter = null;
+        List<(string? Key, string Label)> keys = [(null, T("전체"))];
+        if (MatchFile)
+            keys.AddRange(new[] { ImportChange.Add, ImportChange.Update, ImportChange.Remove, ImportChange.Unchanged }
+                .Select(c => ((string?)c.ToString(), ImportView.Label(c))));
+        keys.AddRange(Enum.GetValues<ImportDisposition>().Where(d => !MatchFile || d is ImportDisposition.Duplicate or ImportDisposition.Excluded)
+            .Select(d => ((string?)d.ToString(), ImportView.Label(d))));
+        foreach (var (key, label) in keys)
+        {
+            var chip = new RadioButton { Style = (Style)FindResource("Chip"), GroupName = "ImportFilter", Tag = key, IsChecked = key == null };
+            chip.Checked += (_, _) => { filter = (string?)chip.Tag; ShowRows(); };
+            chips.Add((key, label, chip)); Chips.Children.Add(chip);
+        }
+    }
+    /// <summary>Deletions first because they are what a replacement can lose, then every file item in order.</summary>
+    static ImportView[] ReplacementRows(ImportPreview preview)
+    {
+        var entries = preview.Diff!.Entries;
+        var byLine = entries.Where(e => e.Line > 0).ToDictionary(e => e.Line);
+        return [.. entries.Where(e => e.Change == ImportChange.Remove).Select(e => ImportView.From(e, null)),
+            .. preview.Rows.Select(row => byLine.TryGetValue(row.Source.Line, out var entry) ? ImportView.From(entry, row) : ImportView.From(row))];
     }
     void ShowRows()
     {
-        var shown = filter == null ? rows : rows.Where(r => r.Status == filter).ToArray();
+        var shown = filter == null ? rows : rows.Where(r => r.Group == filter).ToArray();
         Table.ItemsSource = shown;
         Empty.Visibility = shown.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+    void ConfirmChanged(object sender, RoutedEventArgs e)
+    {
+        if (ready) ShowOutcome();
+    }
+    void ShowOutcome()
+    {
+        if (Current is not { } preview) return;
+        bool blocked = preview.Error != null, settings = ApplySettings, warn = false;
+        ErrorBar.Visibility = blocked ? Visibility.Visible : Visibility.Collapsed;
+        ErrorText.Text = preview.Error ?? "";
+        string settingsNote = settings ? "  ·  " + T("설정 {0}건 변경", changes.Length) : "";
+        if (MatchFile && preview.Diff is { } diff)
+        {
+            var after = diff.Entries.Where(x => x.After != null).Select(x => x.After!).ToArray();
+            int on = after.Count(r => r.Enabled), risky = diff.Removed + diff.Updated;
+            bool confirm = !blocked && risky > 0;
+            ConfirmReplace.Visibility = confirm ? Visibility.Visible : Visibility.Collapsed;
+            ConfirmText.Text = T("현재 예약 {0}건이 삭제되거나 바뀌는 것을 확인했습니다.", risky);
+            AutomationProperties.SetName(ConfirmReplace, ConfirmText.Text);
+            Apply.IsEnabled = !blocked && (diff.Changes > 0 || settings) && (!confirm || ConfirmReplace.IsChecked == true);
+            Apply.Content = diff.Changes > 0 ? T("예약 목록 바꾸기") : settings ? T("설정만 적용") : T("바뀌는 예약 없음");
+            Outcome.Text = blocked ? T("이 파일과 같게 맞출 수 없습니다.") :
+                T("추가 {0}건 · 변경 {1}건 · 삭제 {2}건 · 그대로 {3}건", diff.Added, diff.Updated, diff.Removed, diff.Unchanged) + settingsNote;
+            RunNote.Text = blocked ? "" : T("적용 후 켜짐 {0}건 · 꺼짐 {1}건", on, after.Length - on) + "  ·  " + T("바꾸기 전에 백업하며 자동화는 계속 일시 중지됩니다.");
+        }
+        else
+        {
+            ConfirmReplace.Visibility = Visibility.Collapsed;
+            int on = preview.Added.Count(r => r.Enabled), off = preview.Added.Length - on;
+            Apply.IsEnabled = !blocked && (preview.Added.Length > 0 || settings);
+            Apply.Content = preview.Added.Length > 0 ? T("예약 {0}건 추가", preview.Added.Length) : settings ? T("설정만 적용") : T("추가할 예약 없음");
+            Outcome.Text = blocked ? T("이 파일은 적용할 수 없습니다.") : T("예약 {0}건 추가 · 켜짐 {1}건 · 꺼짐 {2}건", preview.Added.Length, on, off) + settingsNote;
+            warn = !blocked && on > 0 && !state.Paused;
+            RunNote.Text = blocked ? "" : warn ? T("자동화가 실행 중입니다. 켜진 예약은 적용 직후 실행될 수 있습니다.") :
+                state.Paused ? T("자동화는 일시 중지 상태로 유지됩니다. 가져오기로 재개되지 않습니다.") : T("꺼진 예약은 예약 목록에서 검토한 뒤 켜세요.");
+        }
+        Outcome.SetResourceReference(TextBlock.ForegroundProperty, blocked ? "Alert" : "Ink");
+        RunNote.SetResourceReference(TextBlock.ForegroundProperty, warn ? "Alert" : "Muted");
+        bool waiting = ConfirmReplace.Visibility == Visibility.Visible && ConfirmReplace.IsChecked != true;
+        AutomationProperties.SetHelpText(Apply, Outcome.Text + " " + RunNote.Text + (waiting ? " " + ConfirmText.Text : ""));
     }
     void ApplyClick(object sender, RoutedEventArgs e)
     {
         Recalculate(sender, e);
-        if (Current is not { Error: null } preview || !Apply.IsEnabled) return;
+        if (Current is not { Error: null } preview || !Apply.IsEnabled || MatchFile && preview.Replacement == null) return;
         Result = preview;
         DialogResult = true;
     }

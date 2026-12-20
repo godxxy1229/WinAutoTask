@@ -668,4 +668,175 @@
   <data name="{0}분 후" xml:space="preserve"><value>in {0} min</value></data>
   <data name="모든 모니터에 적용 · 잠금·로그인 전에는 검증된 장비만 제어합니다." xml:space="preserve"><value>All displays · Only verified devices work while locked or signed out.</value></data>
   <data name="숫자를 눌러 묶인 예약을 확인하세요." xml:space="preserve"><value>Select a number to highlight grouped schedules.</value></data>
+  <data name="‘{0}’의 다음 예약부터 다시 실행합니다. 지난 예약은 실행하지 않습니다." xml:space="preserve"><value>Resume “{0}” from its next scheduled time. Past runs will be skipped.</value></data>
+  <data name="(공용 런타임 제외)" xml:space="preserve"><value>(excludes the shared runtime)</value></data>
+  <data name="{0}&#xA;{1} 실행만 건너뜁니다." xml:space="preserve"><value>{0}&#xA;Skip only the run at {1}.</value></data>
+  <data name="{0} 재개 예정 · {1}분 남음" xml:space="preserve"><value>Resumes at {0} · {1} min left</value></data>
+  <data name="{0}까지 건너뜀" xml:space="preserve"><value>Skip through {0}</value></data>
+  <data name="같은 기간의 모든 모니터 끄기 예약에 적용" xml:space="preserve"><value>Include all display-off schedules in this period</value></data>
+  <data name="개별 확인이 필요한 예약 {0}건은 꺼진 상태로 복구합니다. 편집에서 다시 켜세요." xml:space="preserve"><value>Restore {0} schedules requiring review in the off state. Open each one to turn it back on.</value></data>
+  <data name="건너뛰기" xml:space="preserve"><value>Skip</value></data>
+  <data name="건너뛰기 기간" xml:space="preserve"><value>Skip period</value></data>
+  <data name="건너뛰기 취소" xml:space="preserve"><value>Cancel skip</value></data>
+  <data name="건너뛰기를 취소했습니다." xml:space="preserve"><value>Skip canceled.</value></data>
+  <data name="건너뛸 예정이 없습니다." xml:space="preserve"><value>No upcoming runs to skip.</value></data>
+  <data name="건너뜀 예정" xml:space="preserve"><value>Will skip</value></data>
+  <data name="계획된 건너뜀" xml:space="preserve"><value>Planned skip</value></data>
+  <data name="공용" xml:space="preserve"><value>Shared</value></data>
+  <data name="끔" xml:space="preserve"><value>Turned off</value></data>
+  <data name="다음 예약부터 다시 실행합니다. 지난 예약은 실행하지 않습니다." xml:space="preserve"><value>Resume at the next scheduled time. Past runs will be skipped.</value></data>
+  <data name="대상 {0}건 · {1}까지" xml:space="preserve"><value>{0} schedules · through {1}</value></data>
+  <data name="마지막 모니터 복구 요청   {0}" xml:space="preserve"><value>Last display recovery request   {0}</value></data>
+  <data name="마지막 변경 {0} · {1}" xml:space="preserve"><value>Last changed {0} · {1}</value></data>
+  <data name="마지막 자동 복구   {0}" xml:space="preserve"><value>Last automatic recovery   {0}</value></data>
+  <data name="미래의 유효한 날짜와 시각을 입력하세요." xml:space="preserve"><value>Enter a valid date and time in the future.</value></data>
+  <data name="변경을 취소했습니다." xml:space="preserve"><value>Change undone.</value></data>
+  <data name="변경을 취소했습니다. 개별 확인이 필요한 예약 {0}건은 꺼져 있습니다." xml:space="preserve"><value>Change undone. {0} schedules are off pending review.</value></data>
+  <data name="시작·절전 복귀 시 모니터 상태 복구" xml:space="preserve"><value>Restore display state at startup and after sleep</value></data>
+  <data name="실행 취소" xml:space="preserve"><value>Undo</value></data>
+  <data name="앱 전용" xml:space="preserve"><value>Bundled</value></data>
+  <data name="앱 폴더 {0:N1} MiB" xml:space="preserve"><value>App folder {0:N1} MiB</value></data>
+  <data name="예약 {0}건에 건너뛰기를 적용했습니다." xml:space="preserve"><value>Applied a skip to {0} schedules.</value></data>
+  <data name="예외 날짜와 건너뛰기 기간을 확인하세요." xml:space="preserve"><value>Check exception dates and skip period.</value></data>
+  <data name="예외일 있음" xml:space="preserve"><value>Has exceptions</value></data>
+  <data name="예정 시각이 지났습니다. 일정을 다시 확인하세요." xml:space="preserve"><value>The scheduled time has passed. Check the schedule again.</value></data>
+  <data name="오늘 남은 실행 건너뛰기" xml:space="preserve"><value>Skip the rest of today</value></data>
+  <data name="오늘 또는 지정 시각까지…" xml:space="preserve"><value>Skip today or until…</value></data>
+  <data name="이 PC의 최근 24시간 중 마지막 반복 예약에 맞춥니다. 일시 중지와 건너뛰기를 우선합니다." xml:space="preserve"><value>Follow the last recurring display schedule on this PC within 24 hours. Pauses and skips take priority.</value></data>
+  <data name="이번 실행만 건너뛰기" xml:space="preserve"><value>Skip next run</value></data>
+  <data name="재개 후 예정" xml:space="preserve"><value>After resume</value></data>
+  <data name="재개 후 첫 예약" xml:space="preserve"><value>First after resume</value></data>
+  <data name="적용" xml:space="preserve"><value>Apply</value></data>
+  <data name="종료 날짜" xml:space="preserve"><value>End date</value></data>
+  <data name="지정 시각까지 건너뛰기" xml:space="preserve"><value>Skip through a date and time</value></data>
+  <data name="지정일만" xml:space="preserve"><value>Listed days only</value></data>
+  <data name="최근 24시간 · 실패 {0}건 · 예기치 않은 건너뜀 {1}건 · 확인 필요 {2}건  ›" xml:space="preserve"><value>Last 24 hours · {0} failed · {1} unexpected skips · {2} unconfirmed  ›</value></data>
+  <data name="최근 비정상 종료   {0}건" xml:space="preserve"><value>Recent unexpected exits   {0}</value></data>
+  <data name="추가" xml:space="preserve"><value>Added</value></data>
+  <data name="켬" xml:space="preserve"><value>Turned on</value></data>
+  <data name="파일과 맞췄습니다. 예약 {0}건을 확인한 뒤 자동화를 재개하세요." xml:space="preserve"><value>Schedules matched. Review {0} schedules before resuming.</value></data>
+  <data name="확인 필요 · 24시간" xml:space="preserve"><value>Review · 24 hours</value></data>
+  <data name="자동화를 기한 없이 중지하고 진행 중인 작업을 확인하세요." xml:space="preserve"><value>Pause indefinitely and check for outstanding jobs.</value></data>
+  <data name="교체할 예약이 없습니다." xml:space="preserve"><value>No schedules to replace.</value></data>
+  <data name="건너뛰기 지정" xml:space="preserve"><value>Skipped by request</value></data>
+  <data name="지정일 제외" xml:space="preserve"><value>Excluded date</value></data>
+  <data name="모니터 복구" xml:space="preserve"><value>Display recovery</value></data>
+  <data name=".NET {0} · {1}" xml:space="preserve"><value>.NET {0} · {1}</value></data>
+  <data name="알림 표시됨" xml:space="preserve"><value>Notification shown</value></data>
+  <data name="알림 요청 전달 · 표시 미확인" xml:space="preserve"><value>Notification sent · visibility unknown</value></data>
+  <data name="알림 표시 실패" xml:space="preserve"><value>Notification could not be shown</value></data>
+  <data name="오디오 출력 사용 불가" xml:space="preserve"><value>Audio output unavailable</value></data>
+  <data name="음소거 또는 볼륨 0 상태로 재생" xml:space="preserve"><value>Played while muted or at volume 0</value></data>
+  <data name="볼륨 적용됨 · 음소거 유지" xml:space="preserve"><value>Volume set · still muted</value></data>
+  <data name="볼륨 적용 미확인" xml:space="preserve"><value>Volume change not confirmed</value></data>
+  <data name="실행 중 확인" xml:space="preserve"><value>Confirmed running</value></data>
+  <data name="실행 후 곧 종료됨" xml:space="preserve"><value>Exited soon after starting</value></data>
+  <data name="실행 후 곧 오류로 종료" xml:space="preserve"><value>Exited with an error soon after starting</value></data>
+  <data name="상태 확인" xml:space="preserve"><value>Check status</value></data>
+  <data name="내보내기" xml:space="preserve"><value>Export</value></data>
+  <data name="실행 요청 전달 · 상태 미확인" xml:space="preserve"><value>Start requested · state unknown</value></data>
+  <data name="2000~2099년 날짜만 지정할 수 있습니다." xml:space="preserve"><value>Use dates from 2000 to 2099.</value></data>
+  <data name="64 KiB 이하 TXT 파일만 가져올 수 있습니다." xml:space="preserve"><value>Only TXT files up to 64 KiB can be imported.</value></data>
+  <data name="64 KiB 이하 TXT 파일에서 2027-01-01 또는 2027-01-01~2027-01-03 형식의 날짜를 읽어 목록에 더합니다. # 뒤의 내용은 무시합니다." xml:space="preserve"><value>Adds dates written like 2027-01-01 or 2027-01-01~2027-01-03 from a TXT file up to 64 KiB. Text after # is ignored.</value></data>
+  <data name="TXT 가져오기" xml:space="preserve"><value>Import TXT</value></data>
+  <data name="{0} 건너뜀" xml:space="preserve"><value>Skips {0}</value></data>
+  <data name="{0} 등 건너뜀" xml:space="preserve"><value>Skips {0} and more</value></data>
+  <data name="{0} 삭제" xml:space="preserve"><value>Remove {0}</value></data>
+  <data name="{0} 외 {1}회 건너뜀" xml:space="preserve"><value>Skips {0} and {1} more</value></data>
+  <data name="{0}번째 줄" xml:space="preserve"><value>Line {0}</value></data>
+  <data name="{0}일 건너뜀" xml:space="preserve"><value>Skips {0} dates</value></data>
+  <data name="{0}일에만 실행" xml:space="preserve"><value>Runs on {0} dates only</value></data>
+  <data name="가져올 날짜가 없습니다. 2027-01-01 또는 2027-01-01~2027-01-03 형식으로 적으세요." xml:space="preserve"><value>No dates found. Write them like 2027-01-01 or 2027-01-01~2027-01-03.</value></data>
+  <data name="건너뛰는 날짜 때문에 다음 실행이 없습니다." xml:space="preserve"><value>No run remains after the skipped dates.</value></data>
+  <data name="고른 날짜를 추가하거나 입력란을 비우세요." xml:space="preserve"><value>Add the selected date or clear the field.</value></data>
+  <data name="기간으로 추가하려면 마지막 날짜를 고르세요." xml:space="preserve"><value>Pick the last day to add a range.</value></data>
+  <data name="날짜" xml:space="preserve"><value>Date</value></data>
+  <data name="날짜 {0}개를 추가했습니다." xml:space="preserve"><value>Added {0} dates.</value></data>
+  <data name="날짜 목록을 확인하세요." xml:space="preserve"><value>Check the date list.</value></data>
+  <data name="날짜 지우기" xml:space="preserve"><value>Clear dates</value></data>
+  <data name="날짜 추가" xml:space="preserve"><value>Add dates</value></data>
+  <data name="날짜 하나를 추가했습니다." xml:space="preserve"><value>Added 1 date.</value></data>
+  <data name="날짜는 최대 {0}일까지 지정할 수 있습니다." xml:space="preserve"><value>You can add up to {0} dates.</value></data>
+  <data name="날짜를 고르거나 입력하세요. 여러 날짜와 기간은 붙여 넣을 수 있습니다." xml:space="preserve"><value>Pick or type a date. You can paste several dates and ranges.</value></data>
+  <data name="날짜를 확인하세요." xml:space="preserve"><value>Check the date.</value></data>
+  <data name="모두 지우기" xml:space="preserve"><value>Clear all</value></data>
+  <data name="목록에서 반복 조건에 맞는 앞으로의 날짜가 없습니다." xml:space="preserve"><value>No upcoming listed date matches the repeat rule.</value></data>
+  <data name="목록을 비웠습니다." xml:space="preserve"><value>Cleared the list.</value></data>
+  <data name="목록의 날짜 {0}개를 모두 지울까요?" xml:space="preserve"><value>Remove all {0} dates from the list?</value></data>
+  <data name="목록의 날짜 중 반복 조건에도 맞는 날에만 실행합니다." xml:space="preserve"><value>Runs only on listed dates that also match the repeat rule.</value></data>
+  <data name="붙여 넣은 내용이 너무 깁니다." xml:space="preserve"><value>The pasted text is too long.</value></data>
+  <data name="실행할 날짜를 하나 이상 추가하세요." xml:space="preserve"><value>Add at least one date to run on.</value></data>
+  <data name="없음" xml:space="preserve"><value>None</value></data>
+  <data name="이 날짜 건너뛰기" xml:space="preserve"><value>Skip these dates</value></data>
+  <data name="이 날짜에만 실행" xml:space="preserve"><value>Only on these dates</value></data>
+  <data name="이미 목록에 있는 날짜입니다." xml:space="preserve"><value>These dates are already in the list.</value></data>
+  <data name="읽지 못한 줄 {0}개는 건너뛰었습니다." xml:space="preserve"><value>Skipped {0} unreadable lines.</value></data>
+  <data name="읽지 못한 줄 하나는 건너뛰었습니다." xml:space="preserve"><value>Skipped 1 unreadable line.</value></data>
+  <data name="저장된 날짜 목록을 읽지 못했습니다. 날짜를 다시 추가하세요." xml:space="preserve"><value>The saved date list could not be read. Add the dates again.</value></data>
+  <data name="종료 날짜 (선택)" xml:space="preserve"><value>End date (optional)</value></data>
+  <data name="지난 날짜" xml:space="preserve"><value>Past date</value></data>
+  <data name="추가할 날짜" xml:space="preserve"><value>Date to add</value></data>
+  <data name="텍스트 파일" xml:space="preserve"><value>Text files</value></data>
+  <data name="파일을 읽을 수 없습니다." xml:space="preserve"><value>The file could not be read.</value></data>
+  <data name="하루 건너뜀" xml:space="preserve"><value>Skips 1 date</value></data>
+  <data name="하루에만 실행" xml:space="preserve"><value>Runs on 1 date only</value></data>
+  <data name="휴일 및 예외 날짜" xml:space="preserve"><value>Holidays and exceptions</value></data>
+  <data name="WinAutoTask에서 내보낸 형식 1 JSON 파일이 아닙니다." xml:space="preserve"><value>This is not a format 1 JSON file exported by WinAutoTask.</value></data>
+  <data name="{0}번 항목에 동작이 없습니다." xml:space="preserve"><value>Item {0} has no action.</value></data>
+  <data name="JSON 내용을 읽을 수 없습니다. 항목 이름과 값, 같은 항목의 중복을 확인하세요." xml:space="preserve"><value>Cannot read the JSON. Check field names, values and repeated fields.</value></data>
+  <data name="TXT 파일은 목록에 추가만 할 수 있습니다." xml:space="preserve"><value>TXT files can only be added to the list.</value></data>
+  <data name="{0}번 항목과 같은 예약" xml:space="preserve"><value>Same schedule as item {0}</value></data>
+  <data name="{0}번 항목은 변환이 필요해 목록을 바꿀 수 없습니다. 파일을 고친 뒤 다시 가져오세요." xml:space="preserve"><value>Item(s) {0} need conversion, so the list cannot be replaced. Fix the file and import again.</value></data>
+  <data name="{0}번 항목과 {1}번 항목이 같은 예약입니다. 하나만 남긴 뒤 다시 가져오세요." xml:space="preserve"><value>Items {0} and {1} are the same schedule. Keep one and import again.</value></data>
+  <data name="파일에 예약이 없습니다. 빈 목록으로는 바꿀 수 없습니다." xml:space="preserve"><value>The file has no schedules. The list cannot be replaced with an empty one.</value></data>
+  <data name="목록을 바꾸려면 먼저 자동화를 ‘직접 재개할 때까지’ 일시 중지하세요." xml:space="preserve"><value>To replace the list, first pause automation ‘Until resumed manually’.</value></data>
+  <data name="가져오기 방식" xml:space="preserve"><value>Import method</value></data>
+  <data name="목록에 추가" xml:space="preserve"><value>Add to list</value></data>
+  <data name="현재 예약은 그대로 두고 목록에 없는 예약만 추가합니다." xml:space="preserve"><value>Keeps current schedules and adds only those not already in the list.</value></data>
+  <data name="이 파일과 같게 맞추기" xml:space="preserve"><value>Match this file</value></data>
+  <data name="목록을 파일 내용과 같게 바꾸고 파일에 없는 예약은 삭제합니다. 자동화를 직접 재개할 때까지 일시 중지한 경우에만 쓸 수 있습니다." xml:space="preserve"><value>Makes the list match the file and deletes schedules that are not in it. Available only while automation is paused until resumed manually.</value></data>
+  <data name="바꾼 뒤의 상태" xml:space="preserve"><value>State after replacing</value></data>
+  <data name="파일의 켜짐·꺼짐을 따릅니다. 개별 확인이 필요하거나 충돌하는 예약은 새로 켜지 않습니다." xml:space="preserve"><value>Follows the on/off state in the file. Conflicts and items requiring review are not newly turned on.</value></data>
+  <data name="파일에서 꺼진 모니터 제어와 단축키, 알림, 볼륨, WAV 재생도 켭니다. 충돌하는 예약은 꺼 둡니다." xml:space="preserve"><value>Also turns on display controls and hotkeys, notifications, volume and WAV playback that are off in the file. Conflicting schedules stay off.</value></data>
+  <data name="모두 끈 채로 바꾸기" xml:space="preserve"><value>Replace with all off</value></data>
+  <data name="모든 예약을 끈 채로 목록을 바꿉니다. 검토한 뒤 예약 목록의 스위치로 켜세요." xml:space="preserve"><value>Replaces the list with every schedule turned off. Review them, then use the switches in the schedule list to turn them on.</value></data>
+  <data name="추가됨" xml:space="preserve"><value>Added</value></data>
+  <data name="변경됨" xml:space="preserve"><value>Changed</value></data>
+  <data name="삭제됨" xml:space="preserve"><value>Deleted</value></data>
+  <data name="그대로" xml:space="preserve"><value>Unchanged</value></data>
+  <data name="이전 이름 {0}" xml:space="preserve"><value>Previous name {0}</value></data>
+  <data name="이전 동작 {0}" xml:space="preserve"><value>Previous action {0}</value></data>
+  <data name="이전 시각 {0}" xml:space="preserve"><value>Previous time {0}</value></data>
+  <data name="날짜 조건 변경" xml:space="preserve"><value>Date rules changed</value></data>
+  <data name="꺼짐에서 켜짐으로" xml:space="preserve"><value>Off to on</value></data>
+  <data name="켜짐에서 꺼짐으로" xml:space="preserve"><value>On to off</value></data>
+  <data name="건너뛰기 해제" xml:space="preserve"><value>Skip cleared</value></data>
+  <data name="지금 켜져 있는 예약" xml:space="preserve"><value>Currently on</value></data>
+  <data name="현재 예약 {0}건이 삭제되거나 바뀌는 것을 확인했습니다." xml:space="preserve"><value>I understand that {0} current schedule(s) will be deleted or changed.</value></data>
+  <data name="예약 목록 바꾸기" xml:space="preserve"><value>Replace schedule list</value></data>
+  <data name="바뀌는 예약 없음" xml:space="preserve"><value>No schedule changes</value></data>
+  <data name="이 파일과 같게 맞출 수 없습니다." xml:space="preserve"><value>The list cannot be matched to this file.</value></data>
+  <data name="추가 {0}건 · 변경 {1}건 · 삭제 {2}건 · 그대로 {3}건" xml:space="preserve"><value>{0} added · {1} changed · {2} deleted · {3} unchanged</value></data>
+  <data name="적용 후 켜짐 {0}건 · 꺼짐 {1}건" xml:space="preserve"><value>{0} on · {1} off after applying</value></data>
+  <data name="바꾸기 전에 백업하며 자동화는 계속 일시 중지됩니다." xml:space="preserve"><value>A backup is made first and automation stays paused.</value></data>
+  <data name="사용 중이거나 입력 상태를 확인할 수 없어 화면 끄기 생략" xml:space="preserve"><value>Kept the display on because input was detected or unavailable</value></data>
+  <data name="PC 부팅·절전 복귀 시 모니터 상태 복구" xml:space="preserve"><value>Restore the display when the PC starts or wakes</value></data>
+  <data name="설정·재개 이후 최근 24시간의 마지막 반복 예약에 맞춥니다. 입력이 감지되거나 확인되지 않으면 화면을 끄지 않습니다." xml:space="preserve"><value>Uses the last recurring schedule within 24 hours after setup or resume. The display stays on if input is detected or cannot be checked.</value></data>
+  <data name="교체 전 백업을 저장했습니다. 예약 {0}건을 확인한 뒤 자동화를 재개하세요." xml:space="preserve"><value>Previous schedules backed up. Review the {0} schedules before resuming automation.</value></data>
+  <data name="실패 {0}건" xml:space="preserve"><value>Failed {0}</value></data>
+  <data name="예기치 않은 건너뜀 {0}건" xml:space="preserve"><value>Unexpected skips {0}</value></data>
+  <data name="결과 미확인 {0}건" xml:space="preserve"><value>Unconfirmed {0}</value></data>
+  <data name="최근 24시간 · {0}   ›" xml:space="preserve"><value>Last 24 hours · {0}   ›</value></data>
+  <data name="최근 24시간 동안 확인이 필요한 기록이 없습니다." xml:space="preserve"><value>Nothing needs review from the last 24 hours.</value></data>
+  <data name="제외일" xml:space="preserve"><value>Skip</value></data>
+  <data name="시작일 {0} → {1}" xml:space="preserve"><value>Start date {0} → {1}</value></data>
+  <data name="날짜 조건 추가" xml:space="preserve"><value>Date filter added</value></data>
+  <data name="변경 전 {0}" xml:space="preserve"><value>Previously {0}</value></data>
+  <data name="실행 전 확인" xml:space="preserve"><value>Ask before running</value></data>
+  <data name="확인 없이 실행" xml:space="preserve"><value>Run without confirmation</value></data>
+  <data name="자동 재개 취소" xml:space="preserve"><value>Cancel auto-resume</value></data>
+  <data name="중지 유지" xml:space="preserve"><value>Stay paused</value></data>
+  <data name="{0} 자동 재개를 취소하고 직접 재개할 때까지 중지합니다." xml:space="preserve"><value>Automation will stay paused until you resume it, even after {0}.</value></data>
+  <data name="서비스 시작 약 5분 뒤에 첫 백업을 만듭니다." xml:space="preserve"><value>The first backup is scheduled about 5 minutes after the service starts.</value></data>
+  <data name="홈에서 ‘자동 재개 취소’를 누른 뒤 파일을 다시 가져오세요." xml:space="preserve"><value>Select ‘Cancel auto-resume’ on Home, then import the file again.</value></data>
 </root>

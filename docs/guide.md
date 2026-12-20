@@ -12,7 +12,15 @@ To explore safely, run `WinAutoTask.Desktop.exe --demo` from the installation fo
 
 ## Installation storage
 
-Starting with beta.5, **Automatic** in the Offline installer reuses the x64 .NET 10 Desktop Runtime if its patch is at least as recent as the bundled one. Otherwise it bundles the runtime and uses LZX compression. No internet access is required. The small Standard installer still asks before downloading a missing runtime.
+Setup shows the x64 Windows Desktop Runtime it detected and what it plans to install. **Settings** shows the .NET version in use, whether it's shared or private to the app, and the app folder size. This figure excludes shared runtimes. Screenshots show the demo folder.
+
+| Installed runtime | Standard | Offline with Automatic selected |
+| --- | --- | --- |
+| Only .NET 8 or no usable .NET 10 | Asks before adding 10.0.16 x64. Keeps .NET 8. | Includes a private .NET 10 runtime with LZX compression. |
+| Compatible 10.0.x with an earlier patch than the bundled runtime | Uses the shared runtime. | Includes a private runtime with LZX compression. |
+| Same or newer 10.0.x patch | Uses the shared runtime. | Uses the shared runtime without a download. |
+
+Removing a shared runtime can prevent the next app launch or service recovery. Repair the x64 .NET 10 Desktop Runtime or reinstall with a private runtime using Offline setup. See [Microsoft's guide to .NET version selection](https://learn.microsoft.com/dotnet/core/versions/selection).
 
 | Unattended Offline option | Behavior |
 | --- | --- |
@@ -32,6 +40,26 @@ Automatic rechecks on upgrades. Choose a manual option to remain independent of 
 
 ![Schedule editor with weekdays, time and upcoming dates in demo mode](images/editor-en.png)
 
+## Pauses, skips and holidays
+
+| What to change | How |
+| --- | --- |
+| One run | On an enabled time-based schedule, select **⋯ → Skip next run**. The normal pattern continues after that slot. |
+| Today or a longer period | Select **⋯ → Skip today or until…** and [review the times and targets](images/skip-en.png). The selected end time is inclusive. |
+| All automation | **Pause all** lets you choose a manual resume, one hour or the end of today. Check [Home](images/timed-pause-en.png) for the planned resume time and first run. **Cancel auto-resume** keeps automation paused until you resume it yourself. |
+| Holidays or special hours | In [Holidays and exceptions](images/editor-dates-en.png), choose **Skip these dates** or **Only on these dates**. The schedule's starting date, weekday or interval still applies. |
+
+For example, if you are working late, set a display-off card to skip through 22:00 today. Select **Include all display-off schedules in this period**. This skips both 21:00 and 21:25 while keeping display-on schedules, other actions, hotkeys and idle triggers unchanged.
+
+After a skip, deletion or bulk switch, **Undo** restores the last change once within 60 seconds. Leaving Schedules or changing the configuration clears it. Actions that require individual approval return disabled. You can also clear an active skip later from the card. Missed actions are never replayed.
+
+Add up to 128 dates from 2000 to 2099 per schedule. Paste a list or load a TXT file up to 64 KiB. Text following `#` is a comment. Loading dates changes only the draft you are editing.
+
+```text
+2027-01-01
+2027-02-06~2027-02-08  # Closed
+```
+
 ## Schedules and imports
 
 ![Demo schedule cards showing times and weekdays](images/schedules-en.png)
@@ -41,8 +69,8 @@ Automatic rechecks on upgrades. Choose a manual option to remain independent of 
 - In **[list view](images/selection-en.png)**, select a column header to sort or use **Ctrl** or **Shift** to select multiple rows. Newly imported schedules are selected here.
 - Select the **[clock icon](images/timeline-en.png)** to see the next 24 hours. A number groups nearby times on the timeline. For example, select **2** to highlight both the 21:00 and 21:25 rows. Each schedule keeps its own time.
 - Press **Esc** to cancel a confirmation. Switches, checkboxes and tabs change instantly when Windows animations are off or high contrast is on.
-- **Export** saves all schedules and shared preferences as JSON, even with filters applied. History and display approvals are excluded. Files may contain paths, key combinations and notifications. Keep secrets and personal information out of schedules.
-- **Import** adds TXT or JSON schedules to your current list. Duplicates are excluded. Expired or conflicting schedules stay off. Check for separate Windows tasks left by an earlier program.
+- **Export** saves all schedules, date exceptions and shared preferences as JSON. Temporary skips, pause state, history, display approvals and display recovery preferences stay on this PC. Files can contain paths, key combinations and notices. Keep secrets and personal information out of schedules.
+- **Import** defaults to adding schedules from a TXT or JSON file up to 1 MiB. Duplicates are excluded. Expired or conflicting schedules stay off. Check for separate Windows tasks left by an earlier program.
 
 ![Import preview and settings changes in demo mode](images/import-en.png)
 
@@ -56,15 +84,29 @@ Display power, display hotkeys, notifications, volume and WAV playback are eligi
 
 Importing program settings is optional and off by default. The preview shows only the differences in startup delay, tray double-click behavior, 10-minute shutdown and restart reminders, and exclusion of the Korean language toggle key from hotkeys. These settings apply to the whole PC. When nothing would change, the option is hidden.
 
+### Replacing the schedule list
+
+1. Export JSON on the source PC. On the destination PC choose **Pause all → Until resumed manually**. If a timer is already set, choose **Cancel auto-resume** on Home.
+2. Import the JSON file and select **Match this file**. [Compare the lists](images/match-en.png) to see additions, changes, deletions and unchanged schedules. **Schedules missing from the file will be deleted.** Select **Add to list** to keep the existing list.
+3. Confirm changes and deletions. Review new or changed power actions, programs and simulated input individually before turning them on. Unchanged schedules keep their local IDs and skips. Review again if the file or PC settings changed during preview.
+4. The service verifies a backup before replacing the list. Automation remains paused. Review the result before resuming, or use **Diagnostics → Restore backup** to go back. Scheduled backups leave this copy intact for 24 hours. A new manual backup or another replacement supersedes it.
+
 ## Using the app
 
 - **Schedules** supports weekdays, every N days, one time, idle time and time after boot. Hotkeys are available for display power. Use the 24-hour view to check timing.
 - **Actions** include display on/off, wake, sleep, hibernate, shut down, restart, delayed shutdown, sign out, start/close/restart a program, keyboard combinations, clicks, volume, WAV playback, notifications and time synchronization.
 - **Power actions** with warnings wait 60 seconds, with cancellation or one 10-minute deferral. Disabling the warning can allow unattended actions. Pausing cannot reverse a command already accepted by Windows. An elevation prompt still requires user approval and may outlive the reported timeout.
-- **History** shows the latest 500 completed entries from the past seven days. Filters apply within this window.
+- **History** shows up to 500 completed entries from the last seven days. Select the 24-hour summary on Home to review failures, unexpected skips and unconfirmed results. Planned skips, pauses and routine display requests do not raise an alert.
+- **Results** distinguish notifications shown from those only submitted, silent or unavailable audio output, and programs that exit within about three seconds of launch. A display or playback event cannot verify that a person read or heard the message.
 - **Display control** targets all connected screens. The command result cannot confirm physical power. Unattended DDC/CI is blocked until approved for that device configuration. Test both power directions independently at least ten times per session state with a manual recovery method. Never approve an untested device.
 - **Diagnostics** shows service process metrics, service and PC uptime, recovery status and backups. After low disk space or repeated failures, only previously active time-based display schedules may resume automatically. Other jobs require operator review. Missed occurrences are skipped. Clock rollback blocks automation until the clock is verified.
 - **Language** follows Windows by default. Select Korean or English from Settings. Schedule names and custom text are preserved.
+
+### Display recovery on startup and wake
+
+In **Settings**, **Restore the display when the PC starts or wakes** is off by default. When enabled on this PC, startup or wake can apply the last recurring display setting from the previous 24 hours once. A service restart or wall clock change alone does not trigger it. Other missed jobs remain skipped.
+
+Recovery ignores display slots before the last relevant edit or resume, one-time actions and a skipped final slot. It avoids turning off a display when input was detected or cannot be verified. Unattended display-on requires separate hardware approval. Check the last recovery request in **Diagnostics** and verify the physical screen.
 
 ## Administration
 
@@ -77,6 +119,7 @@ Live data resides in `%ProgramData%\WinAutoTask\Data`. Demo data resides in `%LO
 | Data | Retention |
 | --- | --- |
 | History | Up to 500 completed entries within seven days. Maintenance removes older entries and preserves in-flight actions. |
+| Schedule changes | Up to 256 last edits within seven days, one per schedule. Only ID, time and type are retained. See the card menu or select a list row. |
 | Duplicate prevention | Schedule and occurrence identifiers with timestamps for 400 days, without result details. |
 | Diagnostics | About five minutes after service start and every 24 hours thereafter. Automatic and manual backups share one verified snapshot. |
 | Recovery copies | One pre-install data folder and one pre-restore database, stored separately. These can include earlier history. |
@@ -84,7 +127,7 @@ Live data resides in `%ProgramData%\WinAutoTask\Data`. Demo data resides in `%LO
 
 A manual backup in Diagnostics verifies a database copy before replacing the previous snapshot. It includes schedules, preferences, execution records and duplicate prevention data. External programs, WAV files, Windows settings and personal documents are excluded. Restoring while paused replaces schedules, preferences and history, clears hardware approvals and keeps automation paused until explicit review and resume.
 
-Older records and copies beyond these limits are cleaned up after upgrading. Export settings you need to keep first. SQLite reuses free space, so disk usage may not shrink immediately.
+Export JSON from your previous version before upgrading. Older builds may be unable to open a database or file with new options or date exceptions. Review the local display recovery choice after restoring. SQLite reuses free space, so disk usage may not shrink immediately.
 
 Run setup again to upgrade. Use Windows **Installed apps** to uninstall. Data is preserved. Review group membership before reinstalling. For managed deployment, use `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART` with `/Operator="DOMAIN\account"` or `/Operator=none`. For unattended Lite setup with a missing runtime, explicitly add `/DownloadRuntime=yes`. No automatic restart is required by WinAutoTask itself.
 
@@ -118,11 +161,16 @@ Use Windows x64, PowerShell 7.4+, .NET 10 SDK and Inno Setup 6.7.4. Run the comm
 
 ```powershell
 ./scripts/Get-Compiler.ps1
+./scripts/Test-RuntimeCheck.ps1
 ./scripts/Build.ps1
 ./scripts/Test-Package.ps1
-./scripts/Test-Transport.ps1 -AppDirectory artifacts/beta5/Offline/app
+./scripts/Test-Transport.ps1 -AppDirectory artifacts/beta8/Offline/app -Schedules 9 -Requests 100000 -TraceGc
 ```
 
-The build uses locked NuGet dependencies, runs tests, and places both installers in `artifacts/beta5/release`. For another run choose a new directory with `-Output artifacts/trial2` for build and package tests. `Check-Installer.ps1` is restricted to a disposable GitHub-hosted Windows runner. Use `Measure.ps1 -Hours 72` and later `-Hours 720` on a dedicated test machine for long-duration observation.
+The build uses locked NuGet dependencies, runs tests, and places both installers in `artifacts/beta8/release`. For another run choose a new directory with `-Output artifacts/trial2` for build and package tests.
+
+- To check **data migration** with a previous service build, run `./scripts/Test-SandboxUpgrade.ps1 -PreviousApp artifacts/beta5/Offline/app`. Each version opens the same disposable database, isolated from your installation.
+- To measure **low load**, replace `-Requests 100000 -TraceGc` above with `-Requests 1 -ObserveSeconds 360`. The test reads the paused demo service every six seconds and checks for its first automatic backup.
+- **Installation tests** run only on disposable GitHub-hosted Windows runners. Use `Measure.ps1 -Hours 72` and later `-Hours 720` on a dedicated test machine for long-duration observation.
 
 Source code is provided under [MIT](../LICENSE). See [third-party notices](../THIRD-PARTY-NOTICES.txt). Please remove identifying information from reports and never attach live configurations, database files or full logs.

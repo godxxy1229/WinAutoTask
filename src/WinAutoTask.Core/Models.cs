@@ -11,7 +11,7 @@ public enum ActionKind
     Launch, CloseApp, RestartApp, Keys, Click, Volume, Sound, Notice, SyncTime
 }
 public enum Outcome { Success, Failed, Skipped, Unconfirmed }
-public enum Operation { Read, Save, Pause, Resume, Reconcile, Settings, Backup, Pulse, Report, Confirm, Health, VerifyDisplay, RevokeDisplay, Restore, AcceptClock, Watch }
+public enum Operation { Read, Save, Pause, Resume, Reconcile, Settings, Backup, Pulse, Report, Confirm, Health, VerifyDisplay, RevokeDisplay, Restore, AcceptClock, Watch, Replace }
 public enum DisplayMode { SignedOut, Locked, Interactive }
 
 public sealed record Schedule
@@ -32,6 +32,19 @@ public sealed record Schedule
     public bool Elevated { get; init; }
     public bool Force { get; init; }
     public int Revision { get; init; }
+    // A canonical value keeps record comparisons stable across JSON round trips.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool OnlyDates { get; init; }
+    [JsonIgnore] public string Dates
+    {
+        get => CalendarDates ?? "";
+        init => CalendarDates = value == "" ? null : value ?? throw new JsonException();
+    }
+    // An ordinary schedule can still be imported by strict format-1 readers.
+    [JsonPropertyName("Dates"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CalendarDates { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? SkipUntil { get; init; }
     [JsonIgnore] public bool Calendar => Trigger is Trigger.Weekly or Trigger.EveryNDays or Trigger.Once;
     [JsonIgnore]
     public bool Power => Action is ActionKind.Shutdown or ActionKind.Restart or ActionKind.LogOff
@@ -86,14 +99,19 @@ public sealed record Preferences(int StartWait = 0, bool DoubleClick = false, bo
 public sealed record Configuration(int Format, Preferences Settings, Schedule[] Rules);
 public sealed record Entry(DateTimeOffset Due, DateTimeOffset At, Guid Id, ActionKind Kind, Outcome Status, string Reason, bool Sent, bool Demo)
 {
-    public string Label => Korean.ActionName(Kind);
-    public string Result => Korean.Result(Status);
-    public string AtLocal => At.ToLocalTime().ToString("MM.dd HH:mm:ss");
-    public string DueLocal => Due.ToLocalTime().ToString("MM.dd HH:mm:ss");
-    public string Delivery => I18n.T(Demo ? "모의 실행" : Sent ? "요청 전달" : "미전달");
+    public bool Intentional { get; init; }
+    public bool DisplayRecovery { get; init; }
+    // Derived text follows the viewing user's locale, never the service account.
+    [JsonIgnore] public string Label => Korean.ActionName(Kind);
+    [JsonIgnore] public string Result => Intentional ? I18n.T("계획된 건너뜀") : Korean.Result(Status);
+    [JsonIgnore] public string AtLocal => At.ToLocalTime().ToString("MM.dd HH:mm:ss");
+    [JsonIgnore] public string DueLocal => Due.ToLocalTime().ToString("MM.dd HH:mm:ss");
+    [JsonIgnore] public string Delivery => I18n.T(Demo ? "모의 실행" : DisplayRecovery ? "모니터 복구" : Sent ? "요청 전달" : "미전달");
 }
 public sealed record Session(int Id, bool Locked, long? IdleSeconds, string InputEpoch, string DisplayId, string? HotkeyError = null);
-public sealed record Dispatch(Guid Token, Guid ScheduleId, int Generation, DateTimeOffset Expires, Schedule Rule, bool Prompt = false, bool Deferred = false, bool Early = false);
+public sealed record Dispatch(Guid Token, Guid ScheduleId, int Generation, DateTimeOffset Expires, Schedule Rule,
+    bool Prompt = false, bool Deferred = false, bool Early = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? NoInputSince = null);
 public sealed record Result(Outcome Status, string Reason, bool Sent = false)
 {
     public static Result Skip(string reason) => new(Outcome.Skipped, reason);
@@ -110,11 +128,19 @@ public sealed record State
     public Preferences Settings { get; init; } = new();
     public Schedule[] Rules { get; init; } = [];
     public string[] VerifiedDisplays { get; init; } = [];
+    // Local, explicitly opted-in policy. Not part of a portable Configuration.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool RecoverMonitor { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public DateTimeOffset? RecoveryFrom { get; init; }
 }
+public enum EditKind { Added, Edited, Enabled, Disabled, Skipped, Removed }
+public sealed record LastEdit(Guid Id, DateTimeOffset At, EditKind Kind);
+public sealed record Incidents(int Failed, int Skipped, int Unknown);
 public sealed record Diagnostics(string Mode, string Detail, long UptimeSeconds, long SystemUptimeSeconds, double CpuPercent,
-    long PrivateBytes, int Handles, int Threads, DateTimeOffset? LastBackup, string[] Backups, int RecentFailures, bool CanRestore);
+    long PrivateBytes, int Handles, int Threads, DateTimeOffset? LastBackup, string[] Backups, int RecentFailures, bool CanRestore,
+    DateTimeOffset? LastRecovery = null, DateTimeOffset? LastDisplayRecovery = null);
 public sealed record Snapshot(State Data, DateTimeOffset Started, DateTimeOffset Now, bool Demo, bool CanEdit,
-    bool AgentOnline, string[] Issues, Entry[] History, string DisplayId, int ExternalCount, string? AgentError, bool ClockHold = false, Diagnostics? Diagnostics = null);
+    bool AgentOnline, string[] Issues, Entry[] History, string DisplayId, int ExternalCount, string? AgentError, bool ClockHold = false, Diagnostics? Diagnostics = null,
+    Incidents? Attention = null, LastEdit[]? Edits = null);
 public sealed record Request(Operation Op)
 {
     public Guid RequestId { get; init; } = Guid.NewGuid();
@@ -129,11 +155,14 @@ public sealed record Request(Operation Op)
     public bool Defer { get; init; }
     public int Page { get; init; }
     public Outcome? Filter { get; init; }
+    public bool AttentionOnly { get; init; }
+    public bool? RecoverMonitor { get; init; }
     public string? DisplayId { get; init; }
     public string? BackupName { get; init; }
 }
 public sealed record Response(string? Error = null, Snapshot? View = null, Dispatch[]? Jobs = null, int Generation = 0,
-    Schedule[]? Hotkeys = null, bool Paused = true, bool DoubleClick = false, bool CanEdit = false, long Signal = 0, bool FastPulse = false, bool MonitorOnly = false);
+    Schedule[]? Hotkeys = null, bool Paused = true, bool DoubleClick = false, bool CanEdit = false, long Signal = 0, bool FastPulse = false, bool MonitorOnly = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Alert = null);
 public static class Json
 {
     public static readonly JsonSerializerOptions Options = new()

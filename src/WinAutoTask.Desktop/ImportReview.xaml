@@ -4,12 +4,13 @@
  WindowStartupLocation="CenterOwner" Background="{DynamicResource Canvas}" Foreground="{DynamicResource Ink}" Icon="{StaticResource Logo}"
  FontFamily="Segoe UI, Malgun Gothic" FontSize="14" TextOptions.TextFormattingMode="Display" UseLayoutRounding="True">
  <Window.Resources>
-  <!-- One import mode. The whole card is the radio button so the description is part of the accessible name. -->
+  <!-- Keep selection and keyboard focus separate. Never move the text when the border changes. -->
   <Style x:Key="ModeCard" TargetType="RadioButton">
    <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
    <Setter Property="Margin" Value="5"/>
    <Setter Property="Cursor" Value="Hand"/>
    <Setter Property="Focusable" Value="True"/>
+   <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardRing}"/>
    <Setter Property="Template">
     <Setter.Value>
      <ControlTemplate TargetType="RadioButton">
@@ -26,13 +27,10 @@
        <Trigger Property="IsChecked" Value="True">
         <Setter TargetName="Card" Property="BorderBrush" Value="{DynamicResource Blue}"/>
         <Setter TargetName="Card" Property="BorderThickness" Value="2"/>
+        <Setter TargetName="Card" Property="Padding" Value="13,11"/>
         <Setter TargetName="Card" Property="Background" Value="{DynamicResource Tint}"/>
         <Setter TargetName="Dot" Property="BorderBrush" Value="{DynamicResource Blue}"/>
         <Setter TargetName="Fill" Property="Visibility" Value="Visible"/>
-       </Trigger>
-       <Trigger Property="IsKeyboardFocused" Value="True">
-        <Setter TargetName="Card" Property="BorderBrush" Value="{DynamicResource Ink}"/>
-        <Setter TargetName="Card" Property="BorderThickness" Value="2"/>
        </Trigger>
       </ControlTemplate.Triggers>
      </ControlTemplate>
@@ -41,6 +39,7 @@
   </Style>
   <!-- Status filter chip with its live count. -->
   <Style x:Key="Chip" TargetType="RadioButton">
+   <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardRing}"/>
    <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
    <Setter Property="Margin" Value="0,0,6,6"/>
    <Setter Property="Cursor" Value="Hand"/>
@@ -55,10 +54,6 @@
        <Trigger Property="IsChecked" Value="True">
         <Setter TargetName="Chip" Property="Background" Value="{DynamicResource Tint}"/>
         <Setter TargetName="Chip" Property="BorderBrush" Value="{DynamicResource Blue}"/>
-       </Trigger>
-       <Trigger Property="IsKeyboardFocused" Value="True">
-        <Setter TargetName="Chip" Property="BorderBrush" Value="{DynamicResource Ink}"/>
-        <Setter TargetName="Chip" Property="BorderThickness" Value="2"/>
        </Trigger>
       </ControlTemplate.Triggers>
      </ControlTemplate>
@@ -82,7 +77,25 @@
   <TextBlock x:Name="SourceInfo" Style="{StaticResource Sub}" Margin="0,0,0,10"/>
   <ScrollViewer Grid.Row="1" x:Name="Body" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
    <StackPanel Margin="0,0,6,0">
-    <TextBlock Text="{l:T '추가할 때의 상태'}" Style="{StaticResource H2}" Margin="0,4,0,6" HorizontalAlignment="Left"
+    <!-- JSON only. Matching the file can delete schedules, so adding stays the default. -->
+    <StackPanel x:Name="MethodPanel" Visibility="Collapsed" Margin="0,0,0,10">
+     <TextBlock Text="{l:T '가져오기 방식'}" Style="{StaticResource H2}" Margin="0,4,0,6" HorizontalAlignment="Left"/>
+     <UniformGrid x:Name="Methods" Columns="2" Margin="-5,0" AutomationProperties.Name="{l:T '가져오기 방식'}">
+      <RadioButton x:Name="MethodAppend" Style="{StaticResource ModeCard}" GroupName="ImportMethod" Checked="Recalculate" AutomationProperties.HelpText="{l:T '현재 예약은 그대로 두고 목록에 없는 예약만 추가합니다.'}">
+       <StackPanel>
+        <TextBlock Text="{l:T '목록에 추가'}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+        <TextBlock Text="{l:T '현재 예약은 그대로 두고 목록에 없는 예약만 추가합니다.'}" Style="{StaticResource Sub}" Margin="0,3,0,0"/>
+       </StackPanel>
+      </RadioButton>
+      <RadioButton x:Name="MethodReplace" Style="{StaticResource ModeCard}" GroupName="ImportMethod" Checked="Recalculate" AutomationProperties.HelpText="{l:T '목록을 파일 내용과 같게 바꾸고 파일에 없는 예약은 삭제합니다. 자동화를 직접 재개할 때까지 일시 중지한 경우에만 쓸 수 있습니다.'}">
+       <StackPanel>
+        <TextBlock Text="{l:T '이 파일과 같게 맞추기'}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+        <TextBlock Text="{l:T '목록을 파일 내용과 같게 바꾸고 파일에 없는 예약은 삭제합니다. 자동화를 직접 재개할 때까지 일시 중지한 경우에만 쓸 수 있습니다.'}" Style="{StaticResource Sub}" Margin="0,3,0,0"/>
+       </StackPanel>
+      </RadioButton>
+     </UniformGrid>
+    </StackPanel>
+    <TextBlock x:Name="StateTitle" Text="{l:T '추가할 때의 상태'}" Style="{StaticResource H2}" Margin="0,4,0,6" HorizontalAlignment="Left"
      ToolTip="{l:T '모드를 바꾸면 아래 결과가 바로 다시 계산됩니다. 어떤 모드도 자동화를 재개하지 않습니다.'}"/>
     <UniformGrid x:Name="Modes" Columns="3" Margin="-5,0" AutomationProperties.HelpText="{l:T '모드를 바꾸면 아래 결과가 바로 다시 계산됩니다. 어떤 모드도 자동화를 재개하지 않습니다.'}">
      <RadioButton x:Name="ModeKeep" Style="{StaticResource ModeCard}" GroupName="ImportMode" Checked="Recalculate">
@@ -94,13 +107,13 @@
      <RadioButton x:Name="ModeEligible" Style="{StaticResource ModeCard}" GroupName="ImportMode" Checked="Recalculate" AutomationProperties.HelpText="{l:T '모니터 제어와 단축키, 알림, 볼륨, WAV 재생만 켭니다. 충돌하는 예약은 꺼진 상태로 추가합니다.'}">
       <StackPanel>
        <TextBlock Text="{l:T '가능한 예약 모두 켜기'}" FontWeight="SemiBold" TextWrapping="Wrap"/>
-       <TextBlock Text="{l:T '모니터 제어와 단축키, 알림, 볼륨, WAV 재생만 켭니다. 충돌하는 예약은 꺼진 상태로 추가합니다.'}" Style="{StaticResource Sub}" Margin="0,3,0,0"/>
+       <TextBlock x:Name="EligibleText" Text="{l:T '모니터 제어와 단축키, 알림, 볼륨, WAV 재생만 켭니다. 충돌하는 예약은 꺼진 상태로 추가합니다.'}" Style="{StaticResource Sub}" Margin="0,3,0,0"/>
       </StackPanel>
      </RadioButton>
      <RadioButton x:Name="ModeOff" Style="{StaticResource ModeCard}" GroupName="ImportMode" Checked="Recalculate" AutomationProperties.HelpText="{l:T '모든 예약을 꺼진 상태로 추가합니다. 검토한 뒤 예약 목록의 스위치로 켜세요.'}">
       <StackPanel>
-       <TextBlock Text="{l:T '모두 꺼진 상태로 추가'}" FontWeight="SemiBold" TextWrapping="Wrap"/>
-       <TextBlock Text="{l:T '모든 예약을 꺼진 상태로 추가합니다. 검토한 뒤 예약 목록의 스위치로 켜세요.'}" Style="{StaticResource Sub}" Margin="0,3,0,0"/>
+       <TextBlock x:Name="OffTitle" Text="{l:T '모두 꺼진 상태로 추가'}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+       <TextBlock x:Name="OffText" Text="{l:T '모든 예약을 꺼진 상태로 추가합니다. 검토한 뒤 예약 목록의 스위치로 켜세요.'}" Style="{StaticResource Sub}" Margin="0,3,0,0"/>
       </StackPanel>
      </RadioButton>
     </UniformGrid>
@@ -140,7 +153,7 @@
       MinHeight="160" MaxHeight="420" SelectionMode="Single" ColumnHeaderHeight="38" VirtualizingPanel.ScrollUnit="Pixel"
       AutomationProperties.Name="{l:T '가져오기 결과'}">
       <DataGrid.Columns>
-       <DataGridTextColumn Header="{l:T '줄'}" Binding="{Binding Line}" Width="52"/>
+       <DataGridTextColumn Header="{l:T '줄'}" Binding="{Binding LineText}" SortMemberPath="Line" Width="52"/>
        <DataGridTemplateColumn Header="{l:T '상태'}" Width="144" SortMemberPath="Status">
         <DataGridTemplateColumn.CellTemplate><DataTemplate>
          <TextBlock Text="{Binding StatusText}" Style="{StaticResource Tone}" Margin="6,8" VerticalAlignment="Top" TextWrapping="Wrap"/>
@@ -154,7 +167,12 @@
        <DataGridTemplateColumn Header="{l:T '동작 · 시각'}" Width="260" SortMemberPath="Action">
         <DataGridTemplateColumn.CellTemplate><DataTemplate>
          <StackPanel Margin="6,8" VerticalAlignment="Top">
-          <TextBlock Text="{Binding Action}" TextWrapping="Wrap"/>
+          <TextBlock Text="{Binding Action}" TextWrapping="Wrap" AutomationProperties.HelpText="{Binding Details}"
+                     ToolTipService.IsEnabled="{Binding HasDetails}">
+           <TextBlock.ToolTip>
+            <TextBlock Text="{Binding Details}" MaxWidth="420" TextWrapping="Wrap"/>
+           </TextBlock.ToolTip>
+          </TextBlock>
           <TextBlock Text="{Binding Target}" Style="{StaticResource Sub}" FontSize="12" ToolTip="{Binding Target}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap">
            <TextBlock.Visibility><Binding Path="HasTarget"><Binding.Converter><BooleanToVisibilityConverter/></Binding.Converter></Binding></TextBlock.Visibility>
           </TextBlock>
@@ -169,6 +187,13 @@
       </DataGrid.Columns>
      </DataGrid>
     </Border>
+    <TextBlock Style="{StaticResource Sub}" Margin="6,6,6,0" TextWrapping="Wrap" Text="{Binding SelectedItem.Details,ElementName=Table}">
+     <TextBlock.Visibility>
+      <Binding Path="SelectedItem.HasDetails" ElementName="Table" FallbackValue="Collapsed">
+       <Binding.Converter><BooleanToVisibilityConverter/></Binding.Converter>
+      </Binding>
+     </TextBlock.Visibility>
+    </TextBlock>
     <TextBlock x:Name="Empty" Style="{StaticResource Sub}" Margin="6,10,0,0" Visibility="Collapsed" Text="{l:T '이 상태에 해당하는 행이 없습니다.'}"/>
    </StackPanel>
   </ScrollViewer>
@@ -181,6 +206,10 @@
     <StackPanel VerticalAlignment="Center">
      <TextBlock x:Name="Outcome" TextWrapping="Wrap" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite"/>
      <TextBlock x:Name="RunNote" Style="{StaticResource Sub}" Margin="0,2,0,0"/>
+     <!-- Replacing deletes or changes local schedules only after this is ticked for the changes shown above. -->
+     <CheckBox x:Name="ConfirmReplace" Visibility="Collapsed" Margin="0,8,0,0" Checked="ConfirmChanged" Unchecked="ConfirmChanged">
+      <TextBlock x:Name="ConfirmText" TextWrapping="Wrap" FontWeight="SemiBold"/>
+     </CheckBox>
     </StackPanel>
    </DockPanel>
   </Border>

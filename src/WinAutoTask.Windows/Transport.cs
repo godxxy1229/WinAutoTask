@@ -1,9 +1,10 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
-using System.Text;
+using System.Text.Json;
 using Microsoft.Win32.SafeHandles;
 using WinAutoTask.Core;
 
@@ -21,10 +22,34 @@ public static class Transport
         return "WinAutoTask.Sandbox.v1." + id.User!.Value + SandboxId;
     }
     public static string Sibling(string name) => Path.Combine(AppContext.BaseDirectory, "WinAutoTask." + name + ".exe");
+    const int MaxFrame = 1024 * 1024;
+    static ArrayBufferWriter<byte>? spareSnapshot;
+
     public static async Task WriteAsync<T>(Stream stream, T message, CancellationToken ct)
     {
-        var data = Encoding.UTF8.GetBytes(Json.Write(message));
-        if (data.Length > 1048576) throw new InvalidDataException("Message too large");
+        if (message is Response { View: not null })
+        {
+            // A full schedule list exceeds the large-object threshold. Lease at most
+            // one reusable buffer. In-flight writes never share it, even on cancellation.
+            var buffer = Interlocked.Exchange(ref spareSnapshot, null) ?? new(8192);
+            try
+            {
+                using (var writer = new Utf8JsonWriter(buffer))
+                    JsonSerializer.Serialize(writer, message, Json.Options);
+                await WriteFrame(stream, buffer.WrittenMemory, ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                buffer.Clear();
+                if (buffer.Capacity <= MaxFrame / 2) Interlocked.CompareExchange(ref spareSnapshot, buffer, null);
+            }
+            return;
+        }
+        await WriteFrame(stream, JsonSerializer.SerializeToUtf8Bytes(message, Json.Options), ct).ConfigureAwait(false);
+    }
+    static async Task WriteFrame(Stream stream, ReadOnlyMemory<byte> data, CancellationToken ct)
+    {
+        if (data.Length > MaxFrame) throw new InvalidDataException("Message too large");
         var size = new byte[4];
         BinaryPrimitives.WriteInt32LittleEndian(size, data.Length);
         await stream.WriteAsync(size, ct);
@@ -36,10 +61,18 @@ public static class Transport
         byte[] len = new byte[4];
         await stream.ReadExactlyAsync(len, ct);
         int size = BinaryPrimitives.ReadInt32LittleEndian(len);
-        if (size is <= 0 or > 1048576) throw new InvalidDataException();
-        byte[] data = new byte[size];
-        await stream.ReadExactlyAsync(data, ct);
-        return Json.Read<T>(Encoding.UTF8.GetString(data));
+        if (size is <= 0 or > MaxFrame) throw new InvalidDataException();
+        bool large = size >= 65536;
+        byte[] data = large ? ArrayPool<byte>.Shared.Rent(size) : new byte[size];
+        try
+        {
+            await stream.ReadExactlyAsync(data.AsMemory(0, size), ct).ConfigureAwait(false);
+            return JsonSerializer.Deserialize<T>(data.AsSpan(0, size), Json.Options) ?? throw new JsonException();
+        }
+        finally
+        {
+            if (large) ArrayPool<byte>.Shared.Return(data, clearArray: true);
+        }
     }
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetNamedPipeServerProcessId(SafePipeHandle h, out int pid);
     [DllImport("kernel32.dll", SetLastError = true)] public static extern bool GetNamedPipeClientProcessId(SafePipeHandle h, out int pid);

@@ -7,6 +7,49 @@ namespace WinAutoTask.Tests;
 public sealed partial class EngineTests
 {
     [Fact]
+    public async Task DisplayProfileRunsThroughFourHundredDaysOfTicksAndCalendarOverrides()
+    {
+        // Jump between consecutive deadlines on a monotonic virtual clock. Exercise
+        // actual claims, finishes, daily background maintenance and the read model.
+        var start = clock.Now;
+        string holidays = "2027-01-01,2027-12-25,2028-01-01";
+        Schedule[] rules = [.. Enumerable.Range(0, 9).Select(i => Display with
+        {
+            Id = Guid.NewGuid(), Time = new TimeOnly(9 + i, 0),
+            Action = i == 0 ? ActionKind.MonitorOn : ActionKind.MonitorOff,
+            Dates = holidays, SkipUntil = i == 1 ? start.AddDays(3) : null
+        })];
+        Assert.Null(Send(Operation.Save, rules).Error);
+        Assert.Null(Send(Operation.Resume).Error);
+        int executed = 0, skipped = 0;
+        for (int d = 0; d < 400; d++)
+        {
+            foreach (var rule in rules)
+            {
+                var due = start.AddDays(d).Date.Add(rule.Time.ToTimeSpan());
+                var target = new DateTimeOffset(due, TimeSpan.Zero);
+                Step(checked((int)(target - clock.Now).TotalMilliseconds));
+            }
+            var view = Read();
+            var rows = view.History.Where(e => e.Due.Date == clock.Now.Date).ToArray();
+            Assert.Equal(9, rows.Length);
+            Assert.Equal(9, rows.DistinctBy(e => e.Id).Count());
+            Assert.Equal(new Incidents(0, 0, 0), view.Attention);
+            skipped += rows.Count(e => e.Intentional);
+            executed += rows.Count(e => e.Status == Outcome.Success);
+        }
+        Assert.Equal(29, skipped); // 3 holidays x 9, plus 2 extra skipped slots
+        Assert.Equal(400 * 9 - skipped, executed);
+        Assert.Equal(0, calls);
+        await engine.DisposeAsync();
+        await db.BackupAsync(clock.Now, true);
+        Assert.Single(db.Snapshots());
+        Assert.Equal(0, CountIn("edits"));
+        Assert.InRange(CountIn("runs"), 63L, 72L);
+        Assert.Equal(3600L, CountIn("archive") + CountIn("runs"));
+    }
+
+    [Fact]
     public void ReplyCacheRetainsTheNewestRequestAcrossSeveralRotations()
     {
         for(int i=0;i<300;i++)

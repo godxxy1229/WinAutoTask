@@ -11,11 +11,11 @@ Windows PC에서 모니터 전원, 프로그램 실행, 알림 등을 예약합�
 
 ## 설치 파일 선택
 
-이 안내는 **0.2.0-beta.5** 기준입니다. [릴리스](https://github.com/godxxy1229/WinAutoTask/releases)에서 공개된 버전을 확인하고 설치 파일 하나를 선택하세요.
+이 소스와 안내서는 **0.2.0-beta.8** 기준입니다. [릴리스](https://github.com/godxxy1229/WinAutoTask/releases)에서 공개된 버전을 확인하고 설치 파일 하나를 선택하세요.
 
 | Windows x64 | 설치 파일 |
 | --- | --- |
-| **일반 설치** · .NET 10 Desktop Runtime이 없으면 동의 후 다운로드 | `WinAutoTask-Setup-x64.exe` |
+| **일반 설치** · .NET 10 Desktop Runtime x64가 필요하면 동의 후 설치합니다. 기존 .NET 8은 유지합니다. | `WinAutoTask-Setup-x64.exe` |
 | **오프라인 설치** · [자동 선택](docs/guide.ko.md#설치-저장-공간)으로 기존 런타임을 사용하거나 런타임 포함 후 LZX 압축 | `WinAutoTask-Offline-x64.exe` |
 
 ## 첫 예약 만들기
@@ -26,6 +26,10 @@ Windows PC에서 모니터 전원, 프로그램 실행, 알림 등을 예약합�
 
 [예약 카드](docs/images/schedules-ko.png)를 누르면 편집할 수 있습니다. 여러 건을 바꾸려면 [목록 보기](docs/images/selection-ko.png)를, [가져오기](docs/images/import-ko.png)와 JSON 내보내기는 상단 **⋯**를 누르세요.
 
+- **오늘만 늦게 끝난다면** 카드의 **⋯ → 오늘 또는 지정 시각까지…**에서 [모니터 끄기 예약을 함께 건너뛰세요](docs/images/skip-ko.png).
+- **휴무일이 있다면** 편집 화면의 [휴일 및 예외 날짜](docs/images/editor-dates-ko.png)에서 쉬는 날이나 특별 운영일을 정하세요.
+- **다른 PC와 예약을 맞추려면** JSON을 가져와 [추가·변경·삭제될 예약](docs/images/match-ko.png)을 확인하세요. [교체 전 백업과 원복 방법](docs/guide.ko.md#예약-목록-교체)도 확인하세요.
+
 > 서명 전 시험판입니다. 별도 PC에서 검증한 뒤 사용하세요. 의료기기, 환자 감시, 생명 유지 등 안전에 직접 영향을 주는 장비에는 사용하지 마세요.
 
 ## 주요 화면
@@ -35,6 +39,19 @@ Windows PC에서 모니터 전원, 프로그램 실행, 알림 등을 예약합�
 | 홈 · 서비스 상태와 다음 예약 | 타임라인 · 앞으로 24시간 |
 | --- | --- |
 | [![홈 · 서비스 상태와 다음 예약](docs/images/home-ko.png)](docs/images/home-ko.png) | [![타임라인 · 앞으로 24시간](docs/images/timeline-ko.png)](docs/images/timeline-ko.png) |
+
+<details>
+<summary>일시 중지, 건너뛰기, 휴무일, 다른 PC와 예약 맞추기</summary>
+
+| 재개 시각과 첫 예약 | 같은 시간대의 모니터 끄기 건너뛰기 |
+| --- | --- |
+| [![재개 시각과 첫 예약](docs/images/timed-pause-ko.png)](docs/images/timed-pause-ko.png) | [![건너뛸 예약 미리보기](docs/images/skip-ko.png)](docs/images/skip-ko.png) |
+
+| 휴일 및 예외 날짜 | 파일과 현재 예약 비교 |
+| --- | --- |
+| [![휴일 및 예외 날짜](docs/images/editor-dates-ko.png)](docs/images/editor-dates-ko.png) | [![파일과 현재 예약 비교](docs/images/match-ko.png)](docs/images/match-ko.png) |
+
+</details>
 
 <details>
 <summary>첫 실행, 편집, 여러 건 선택, 가져오기</summary>

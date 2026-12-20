@@ -1,9 +1,11 @@
 ﻿; WinAutoTask machine-wide installer (Inno Setup 6.4 or later).
 ; Compile with:
 ;   ISCC /DAppSource=<absolute app folder> /DOutputRoot=<absolute output folder> /DVariant=Lite|Offline
-;        /DRuntimeUrl=<official .NET 10 Desktop Runtime x64 URL> /DRuntimeHash=<sha256> /DAppVersion=0.2.0-beta.5 WinAutoTask.iss
+;        /DRuntimeUrl=<official .NET 10 Desktop Runtime x64 URL> /DRuntimeHash=<sha256> /DAppVersion=0.2.0-beta.8 WinAutoTask.iss
 ; RuntimeUrl and RuntimeHash are required only for the Lite variant.
 ; Offline also requires /DSharedSource=<Lite app folder> /DMinSharedPatch=<bundled patch>.
+; The interactive runtime check reads only local folders and the registry. Setup downloads nothing
+; unless the Lite variant lacks .NET 10 and the user, or /DownloadRuntime=yes when silent, allows it.
 
 #if Ver < EncodeVer(6, 4, 0)
   #error Inno Setup 6.4 or later is required.
@@ -18,7 +20,7 @@
   #define Variant "Lite"
 #endif
 #ifndef AppVersion
-  #define AppVersion "0.2.0-beta.5"
+  #define AppVersion "0.2.0-beta.8"
 #endif
 #if Variant == "Lite"
   #ifndef RuntimeUrl
@@ -33,6 +35,19 @@
   #if Pos("https://", RuntimeUrl) != 1
     #error RuntimeUrl must use https.
   #endif
+  ; Display only. Falls back to the major version if the URL has an unexpected shape.
+  #define RuntimeTail Copy(RuntimeUrl, Pos("windowsdesktop-runtime-", RuntimeUrl) + 23)
+  #if Pos("windowsdesktop-runtime-10.0.", RuntimeUrl) > 0 && Pos("-win-x64", RuntimeTail) > 6
+    #define RuntimeVersion Copy(RuntimeTail, 1, Pos("-win-x64", RuntimeTail) - 1)
+  #else
+    #define RuntimeVersion "10"
+  #endif
+  #define RuntimeHostTail Copy(RuntimeUrl, 9)
+  #if Pos("/", RuntimeHostTail) > 1
+    #define RuntimeHost Copy(RuntimeHostTail, 1, Pos("/", RuntimeHostTail) - 1)
+  #else
+    #define RuntimeHost RuntimeHostTail
+  #endif
   #define OutputName "WinAutoTask-Setup-x64"
 #elif Variant == "Offline"
   #ifndef SharedSource
@@ -40,6 +55,9 @@
   #endif
   #ifndef MinSharedPatch
     #error The Offline variant requires MinSharedPatch.
+  #endif
+  #if Int(MinSharedPatch, -1) < 0
+    #error MinSharedPatch must be the patch number of the bundled .NET 10 runtime.
   #endif
   #if !FileExists(AddBackslash(SharedSource) + "WinAutoTask.Setup.exe") || FileExists(AddBackslash(SharedSource) + "coreclr.dll")
     #error SharedSource must contain the framework-dependent app.
@@ -51,6 +69,18 @@
 #define RequiredFile(str Name) FileExists(AddBackslash(AppSource) + Name)
 #if !RequiredFile("WinAutoTask.Setup.exe") || !RequiredFile("WinAutoTask.Service.exe") || !RequiredFile("WinAutoTask.Agent.exe") || !RequiredFile("WinAutoTask.Desktop.exe")
   #error AppSource must contain WinAutoTask.Setup.exe, WinAutoTask.Service.exe, WinAutoTask.Agent.exe and WinAutoTask.Desktop.exe.
+#endif
+; The wizard describes these layouts, so make sure each payload matches its description.
+#if Variant == "Offline"
+  #if !RequiredFile("coreclr.dll") || !RequiredFile("PresentationFramework.dll")
+    #error The Offline AppSource must contain the bundled .NET Desktop Runtime.
+  #endif
+  #define SharedFile(str Name) FileExists(AddBackslash(SharedSource) + Name)
+  #if !SharedFile("WinAutoTask.Service.exe") || !SharedFile("WinAutoTask.Agent.exe") || !SharedFile("WinAutoTask.Desktop.exe")
+    #error SharedSource must contain WinAutoTask.Service.exe, WinAutoTask.Agent.exe and WinAutoTask.Desktop.exe.
+  #endif
+#elif RequiredFile("coreclr.dll")
+  #error The Lite AppSource must not contain a bundled .NET runtime.
 #endif
 #define LicensePath AddBackslash(SourcePath) + "..\LICENSE"
 #if !FileExists(LicensePath)
@@ -104,23 +134,103 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"
 
 [CustomMessages]
+; Runtime check page, shared by both variants. Values follow a short label so the page reads
+; as "Installed", "Uses", "Adds", "Keeps", "Download" and "Note".
+english.RtTitle=Runtime check
+korean.RtTitle=런타임 확인
+english.RtWhy=WinAutoTask is built on .NET 10, so it needs the .NET 10 Desktop Runtime (x64).
+korean.RtWhy=WinAutoTask는 .NET 10 기반이므로 .NET 10 데스크톱 런타임(x64)이 필요합니다.
+english.RtCheckAgain=Check again
+korean.RtCheckAgain=다시 확인
+english.RtKeyInstalled=Installed
+korean.RtKeyInstalled=설치됨
+english.RtKeyUses=Uses
+korean.RtKeyUses=사용
+english.RtKeyAdds=Adds
+korean.RtKeyAdds=추가
+english.RtKeyKeeps=Keeps
+korean.RtKeyKeeps=유지
+english.RtKeyDownload=Download
+korean.RtKeyDownload=다운로드
+english.RtKeyNote=Note
+korean.RtKeyNote=참고
+english.RtFound=.NET Desktop Runtime %1 (x64)
+korean.RtFound=.NET 데스크톱 런타임 %1 (x64)
+english.RtNoneFound=No .NET Desktop Runtime (x64)
+korean.RtNoneFound=.NET 데스크톱 런타임(x64) 없음
+english.RtAppShared=%1 using installed .NET
+korean.RtAppShared=%1, 설치된 .NET 사용
+english.RtAppBundled=%1 with its own %2
+korean.RtAppBundled=%1, 전용 %2 포함
+english.RtUsesInstalled=Installed .NET %1
+korean.RtUsesInstalled=설치된 .NET %1
+english.RtAddsAppOnly=WinAutoTask program files only
+korean.RtAddsAppOnly=WinAutoTask 프로그램 파일만
+english.RtKeepsAll=All installed .NET versions, unchanged
+korean.RtKeepsAll=설치된 모든 .NET 버전 (변경 없음)
+english.RtNoteOtherMajor=%1 cannot run WinAutoTask.
+korean.RtNoteOtherMajor=%1 버전으로는 WinAutoTask를 실행할 수 없습니다.
+english.RtNoteIncomplete=Installed .NET 10 is missing required files.
+korean.RtNoteIncomplete=설치된 .NET 10에 필요한 파일이 없습니다.
+english.RtNoteRemovesOwn=The previous version's own .NET copy in the WinAutoTask folder is removed.
+korean.RtNoteRemovesOwn=WinAutoTask 폴더에 있던 이전 버전의 전용 .NET 사본은 제거됩니다.
+english.RtNoteSpace=The update briefly needs extra space for temporary files and an uncompressed backup.
+korean.RtNoteSpace=업데이트 중에는 임시 파일과 압축하지 않은 백업을 위한 여유 공간이 잠시 필요합니다.
+english.ReadyRuntime=.NET runtime
+korean.ReadyRuntime=.NET 런타임
+english.ReadyShared=Use installed .NET %1
+korean.ReadyShared=설치된 .NET %1 사용
+english.ReadyKeeps=Installed .NET versions stay as they are
+korean.ReadyKeeps=설치된 .NET 버전은 그대로 유지
+#if Variant == "Lite"
+english.RtDownloadNone=None
+korean.RtDownloadNone=없음
+english.RtAddsDownload=.NET 10 Desktop Runtime %1 (x64) for all users. It stays if WinAutoTask is removed.
+korean.RtAddsDownload=모든 사용자용 .NET 10 데스크톱 런타임 %1 (x64). WinAutoTask를 제거해도 남습니다.
+english.RtDownloadFrom=From %1 only after you allow it. Setup checks the SHA-256 hash and Microsoft signature.
+korean.RtDownloadFrom=허용한 경우에만 %1에서 내려받고 SHA-256 해시와 Microsoft 서명을 확인합니다.
+english.RtApprove=Download and install .NET %1 from Microsoft
+korean.RtApprove=Microsoft에서 .NET %1 버전을 내려받아 설치
+english.RtApproveHint=Allow the download to continue, or use WinAutoTask-Offline-x64.exe.
+korean.RtApproveHint=계속하려면 다운로드를 허용하거나 WinAutoTask-Offline-x64.exe를 사용하세요.
+english.RtNoteNewerPatch=Microsoft has released a newer patch, .NET %1.
+korean.RtNoteNewerPatch=Microsoft에서 더 최신 패치인 .NET %1 버전을 배포했습니다.
+english.ReadyDownload=Download .NET %1 from Microsoft and install it for all users
+korean.ReadyDownload=Microsoft에서 .NET %1 버전을 내려받아 모든 사용자용으로 설치
+#endif
 #if Variant == "Offline"
-english.StorageTitle=Installation storage
-korean.StorageTitle=저장 공간
-english.StorageIntro=Automatic reuses .NET 10 Desktop Runtime if at least as recent as the bundled version.
-korean.StorageIntro=자동 선택은 설치된 .NET 10 데스크톱 런타임이 포함된 버전 이상일 때만 사용합니다.
-english.StorageHint=Manual choices include a runtime. Compression requires NTFS. Allow space for temporary files, the new app and an uncompressed backup during upgrades.
-korean.StorageHint=직접 선택 시 런타임을 포함합니다. 압축은 NTFS에서 지원합니다. 업데이트 시 임시 파일과 새 앱, 압축이 풀린 백업을 저장할 공간이 필요합니다.
-english.StorageAutoShared=Automatic (recommended)  ·  Use existing runtime
-korean.StorageAutoShared=자동 (권장)  ·  설치된 런타임 사용
-english.StorageAutoLzx=Automatic (recommended)  ·  Include runtime with LZX
-korean.StorageAutoLzx=자동 (권장)  ·  런타임 포함 및 LZX 압축
-english.StorageLzx=LZX  ·  Smallest installed size
-korean.StorageLzx=LZX  ·  저장 공간 우선
-english.StorageXpress=XPRESS4K  ·  Faster decompression
-korean.StorageXpress=XPRESS4K  ·  압축 해제 속도 우선
-english.StorageNone=Include runtime without compression
-korean.StorageNone=런타임 포함, 압축 안 함
+english.RtKeyStorage=Storage
+korean.RtKeyStorage=저장 방식
+english.StorageAutoShared=Automatic (recommended)  ·  Use installed .NET %1
+korean.StorageAutoShared=자동 (권장)  ·  설치된 .NET %1 사용
+english.StorageAutoLzx=Automatic (recommended)  ·  Bundled .NET with LZX
+korean.StorageAutoLzx=자동 (권장)  ·  .NET 포함, LZX 압축
+english.StorageLzx=Bundled .NET with LZX  ·  Smallest size
+korean.StorageLzx=.NET 포함, LZX 압축  ·  크기 우선
+english.StorageXpress=Bundled .NET with XPRESS4K  ·  Faster decompression
+korean.StorageXpress=.NET 포함, XPRESS4K 압축  ·  압축 해제 속도 우선
+english.StorageNone=Bundled .NET without compression
+korean.StorageNone=.NET 포함, 압축 안 함
+english.RtAddsBundled=.NET %1 in the WinAutoTask folder, %2. Only WinAutoTask uses it.
+korean.RtAddsBundled=WinAutoTask 폴더에 .NET %1 (%2). WinAutoTask만 사용합니다.
+english.RtLzx=compressed with LZX
+korean.RtLzx=LZX 압축
+english.RtXpress=compressed with XPRESS4K
+korean.RtXpress=XPRESS4K 압축
+english.RtNoCompression=uncompressed
+korean.RtNoCompression=압축 안 함
+english.RtDownloadOffline=None. This installer works without an internet connection.
+korean.RtDownloadOffline=없음. 인터넷 연결 없이 설치합니다.
+english.RtNoteOlder=Installed .NET %1 is older than the bundled %2, so Automatic uses the bundled copy.
+korean.RtNoteOlder=설치된 .NET %1 버전이 포함된 %2 버전보다 오래되어 자동 선택은 포함된 런타임을 사용합니다.
+english.RtNoteNotUsed=Installed .NET %1 stays but is not used with this option.
+korean.RtNoteNotUsed=설치된 .NET %1 버전은 그대로 두고 이 방식에서는 사용하지 않습니다.
+english.RtNoteNtfs=Compression applies only on NTFS drives.
+korean.RtNoteNtfs=압축은 NTFS 드라이브에서만 적용됩니다.
+english.RtNoteFixed=The /Storage option set this choice.
+korean.RtNoteFixed=/Storage 옵션으로 지정한 방식입니다.
+english.ReadyBundled=.NET %1 in the WinAutoTask folder, %2
+korean.ReadyBundled=WinAutoTask 폴더에 .NET %1 (%2)
 english.StorageInvalid=Choose /Storage=auto, lzx, xpress4k or none.
 korean.StorageInvalid=/Storage 값으로 auto, lzx, xpress4k, none 중 하나를 지정하세요.
 english.StorageProgress=Compressing and verifying program files…
@@ -142,15 +252,17 @@ english.RollbackFailed=Installation and automatic rollback failed. Check the ser
 korean.RollbackFailed=설치와 자동 복원에 실패했습니다. 다시 시도하기 전에 서비스, 작업 및 백업을 확인하세요.%n%n%1
 english.HelperMissing=The setup helper could not start. Check the installation files and .NET 10 Desktop Runtime (x64), or repair with the Offline installer.
 korean.HelperMissing=설치 도우미를 시작하지 못했습니다. 설치 파일과 .NET 10 데스크톱 런타임(x64)을 확인하거나 오프라인 설치 파일로 복구하세요.
-english.HelperReview=Setup stopped because an existing file, folder, service or scheduled task needs administrator review. Nothing was changed outside WinAutoTask. Details: %1
-korean.HelperReview=기존 파일, 폴더, 서비스 또는 예약 작업을 관리자가 확인해야 하므로 설치를 중단했습니다. WinAutoTask 외의 항목은 변경하지 않았습니다. 자세한 내용: %1
+english.HelperReview=Setup stopped because an existing file, folder, service or scheduled task needs administrator review. Nothing was changed outside WinAutoTask. See %1 for details.
+korean.HelperReview=기존 파일, 폴더, 서비스 또는 예약 작업을 관리자가 확인해야 하므로 설치를 중단했습니다. WinAutoTask 외의 항목은 변경하지 않았습니다. 자세한 내용은 %1에서 확인하세요.
 english.HelperElevation=This setup must run as an administrator on 64-bit Windows.
 korean.HelperElevation=이 설치 프로그램은 64비트 Windows에서 관리자 권한으로 실행해야 합니다.
-english.HelperFailed=A WinAutoTask setup step failed (code %1). Details: %2
-korean.HelperFailed=WinAutoTask 설치 단계가 실패했습니다(코드 %1). 자세한 내용: %2
-english.RuntimeMissing=WinAutoTask needs the .NET 10 Desktop Runtime (x64).%n%nDownload the official runtime from Microsoft, verify it and install it now?
-korean.RuntimeMissing=WinAutoTask를 실행하려면 .NET 10 데스크톱 런타임(x64)이 필요합니다.%n%nMicrosoft 공식 런타임을 지금 내려받아 확인한 뒤 설치할까요?
+english.HelperFailed=A WinAutoTask setup step failed (code %1). See %2 for details.
+korean.HelperFailed=WinAutoTask 설치 단계가 실패했습니다(코드 %1). 자세한 내용은 %2에서 확인하세요.
+english.ExtractFailed=Setup could not unpack its own files, so WinAutoTask was not changed. Download the installer again and retry.%n%n%1
+korean.ExtractFailed=설치 파일의 내용을 풀지 못해 WinAutoTask를 변경하지 않았습니다. 설치 파일을 다시 받아 실행하세요.%n%n%1
 #if Variant == "Lite"
+english.RuntimeMissing=WinAutoTask needs the .NET 10 Desktop Runtime (x64), and it was not found.%n%nDownload it from Microsoft, verify it and install it for all users now? Installed .NET versions stay as they are.
+korean.RuntimeMissing=WinAutoTask 실행에 필요한 .NET 10 데스크톱 런타임(x64)을 찾지 못했습니다.%n%nMicrosoft에서 내려받아 확인한 뒤 모든 사용자용으로 설치할까요? 설치된 .NET 버전은 그대로 유지됩니다.
 english.RuntimeTitle=Preparing .NET 10 Desktop Runtime (x64)
 korean.RuntimeTitle=.NET 10 데스크톱 런타임(x64) 준비
 english.RuntimeDownload=Downloading the runtime from Microsoft and checking the file.
@@ -167,15 +279,15 @@ english.RuntimeWait=This may take a few minutes. Please keep this window open.
 korean.RuntimeWait=몇 분 정도 걸릴 수 있습니다. 이 창을 닫지 말고 기다려 주세요.
 english.RuntimeConfirming=Checking that the runtime is ready…
 korean.RuntimeConfirming=런타임 설치 결과를 확인하는 중입니다…
-#endif
 english.RuntimeDeclined=The .NET 10 Desktop Runtime (x64) is required. Install it or use WinAutoTask-Offline-x64.exe, then run setup again. For an unattended download, add /DownloadRuntime=yes.
 korean.RuntimeDeclined=.NET 10 데스크톱 런타임(x64)이 필요합니다. 런타임을 설치하거나 WinAutoTask-Offline-x64.exe를 사용한 뒤 설치를 다시 실행하세요. 무인 설치에서 내려받으려면 /DownloadRuntime=yes를 추가하세요.
-english.RuntimeDownloadFailed=The .NET runtime could not be downloaded or its SHA-256 check failed: %1
-korean.RuntimeDownloadFailed=.NET 런타임을 내려받지 못했거나 SHA-256 확인에 실패했습니다: %1
+english.RuntimeDownloadFailed=The .NET runtime could not be downloaded or did not pass the SHA-256 check.%n%n%1
+korean.RuntimeDownloadFailed=.NET 런타임을 내려받지 못했거나 SHA-256 확인을 통과하지 못했습니다.%n%n%1
 english.RuntimeUntrusted=The downloaded .NET runtime installer does not have a valid Microsoft signature, so it was not started.
 korean.RuntimeUntrusted=내려받은 .NET 런타임 설치 파일에 올바른 Microsoft 서명이 없어 실행하지 않았습니다.
 english.RuntimeInstallFailed=The .NET runtime installer did not finish successfully (code %1).
 korean.RuntimeInstallFailed=.NET 런타임 설치가 정상적으로 끝나지 않았습니다(코드 %1).
+#endif
 english.InvalidOperator=Enter a valid operator account, such as PC\name or DOMAIN\name.
 korean.InvalidOperator=운영자 계정을 PC이름\계정 또는 도메인\계정 형식으로 확인하세요.
 english.InstallRolledBack=Installation failed and the previous state was restored. Automation stays paused.%n%n%1
@@ -206,8 +318,17 @@ Filename: "{app}\WinAutoTask.Desktop.exe"; Parameters: "--live"; Description: "{
 const
   HelperName = 'WinAutoTask.Setup.exe';
   ExitInstallFailed = 20;
+  UninstallKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{21742378-825D-41F1-BAB4-B2B24F490D83}_is1';
+  AppNone = 0;
+  AppShared = 1;
+  AppBundled = 2;
 #if Variant == "Lite"
   RuntimeName = 'windowsdesktop-runtime-win-x64.exe';
+  TargetRuntime = '{#RuntimeVersion}';
+  RuntimeHost = '{#RuntimeHost}';
+#else
+  BundledRuntime = '10.0.{#MinSharedPatch}';
+  BundledPatch = {#MinSharedPatch};
 #endif
 
 var
@@ -216,12 +337,27 @@ var
   FailureExitCode: Integer;
   FailureMessage: String;
   OperatorPage: TInputQueryWizardPage;
+  { Runtime check page. It exists only in interactive setup, so silent runs keep these nil. }
+  RuntimePage: TWizardPage;
+  RtCheckButton: TNewButton;
+  RtInstalledKey, RtInstalledValue, RtAppValue, RtUsesKey, RtUsesValue, RtAddsKey, RtAddsValue,
+    RtKeepsKey, RtKeepsValue, RtDownloadKey, RtDownloadValue, RtNoteKey, RtNoteValue: TNewStaticText;
+  RtKeyWidth: Integer;
+  { Result of the last local scan. RtUsable follows the variant rule in DesktopRuntimePresent. }
+  RtVersions: TArrayOfString;
+  RtTenPatch, RtCurrent: Integer;
+  RtUsable: Boolean;
+  RtCurrentName, RtCurrentOwn: String;
 #if Variant == "Offline"
-  StoragePage: TInputOptionWizardPage;
-  Storage: String;
+  StorageKey: TNewStaticText;
+  StorageCombo: TNewComboBox;
+  Storage, ReviewedStorage: String;
   Extracting: Boolean;
 #endif
 #if Variant == "Lite"
+  RtApproveBox: TNewCheckBox;
+  RtApproveHint: TNewStaticText;
+  RuntimeApproved: Boolean;
   RuntimeDownloadPage: TDownloadWizardPage;
   RuntimeProgress: TOutputMarqueeProgressWizardPage;
 #endif
@@ -277,7 +413,264 @@ begin
   if Result then Result := Kind = 1; { SidTypeUser }
 end;
 
-function DesktopRuntimePresent: Boolean; forward;
+{ Runtime detection reads local folders and the registry only. It never installs, repairs or
+  removes a runtime. A location that is not on a local drive letter is ignored so the check
+  cannot open a network connection. }
+function RuntimeRoot: String;
+var
+  Location: String;
+begin
+  Result := ExpandConstant('{commonpf64}\dotnet');
+  if not RegQueryStringValue(HKLM32, 'SOFTWARE\dotnet\Setup\InstalledVersions\x64', 'InstallLocation', Location) then
+    Exit;
+  if Location = '' then
+    Exit;
+  if Copy(Location, 2, 2) = ':\' then
+    Result := Location
+  else
+    Log('Ignored a .NET location outside local drives');
+end;
+
+function LatestPatch(const Root, Name, LibraryName: String): Integer;
+var
+  FindRec: TFindRec;
+  Patch: Integer;
+begin
+  Result := -1;
+  if FindFirst(AddBackslash(Root) + Name + '\10.0.*', FindRec) then
+  begin
+    try
+      repeat
+        Patch := StrToIntDef(Copy(FindRec.Name, 6, 32), -1);
+        if ((FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) and
+          (Patch > Result) and (FindRec.Name = '10.0.' + IntToStr(Patch)) and
+          FileExists(AddBackslash(Root) + Name + '\' + FindRec.Name + '\' + LibraryName) then
+          Result := Patch;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
+
+function RuntimeRootPresent(const Root: String): Boolean;
+var
+  Desktop, Core, Host: Integer;
+  DesktopDir, CoreDir: String;
+begin
+  Result := False;
+  if Root = '' then Exit;
+  Desktop := LatestPatch(Root, 'shared\Microsoft.WindowsDesktop.App', 'PresentationFramework.dll');
+  Core := LatestPatch(Root, 'shared\Microsoft.NETCore.App', 'coreclr.dll');
+  Host := LatestPatch(Root, 'host\fxr', 'hostfxr.dll');
+  { WindowsDesktop requires its matching .NETCore.App patch or a newer patch.
+    Do not select shared mode after an interrupted runtime removal or update. }
+  if (Desktop < 0) or (Core < Desktop) or (Host < 0) then Exit;
+#if Variant == "Offline"
+  if (Desktop < BundledPatch) or (Host < BundledPatch) then Exit;
+#endif
+  DesktopDir := AddBackslash(Root) + 'shared\Microsoft.WindowsDesktop.App\10.0.' + IntToStr(Desktop) + '\';
+  CoreDir := AddBackslash(Root) + 'shared\Microsoft.NETCore.App\10.0.' + IntToStr(Core) + '\';
+  Result := FileExists(DesktopDir + 'Microsoft.WindowsDesktop.App.runtimeconfig.json') and
+    FileExists(DesktopDir + 'Microsoft.WindowsDesktop.App.deps.json') and
+    FileExists(DesktopDir + 'System.Windows.Forms.dll') and FileExists(DesktopDir + 'PresentationCore.dll') and
+    FileExists(DesktopDir + 'WindowsBase.dll') and FileExists(CoreDir + 'hostpolicy.dll') and
+    FileExists(CoreDir + 'System.Private.CoreLib.dll') and FileExists(CoreDir + 'Microsoft.NETCore.App.deps.json');
+end;
+
+{ Lite accepts any .NET 10 patch. Offline reuses one only if it is at least the bundled patch. }
+function DesktopRuntimePresent: Boolean;
+begin
+  Result := RuntimeRootPresent(RuntimeRoot);
+end;
+
+{ Sort key for display, so 8.0.11 comes before 10.0.2. }
+function VersionKey(Value: String): String;
+var
+  I, N: Integer;
+  Part: String;
+begin
+  Result := '';
+  for I := 1 to 3 do
+  begin
+    N := 0;
+    while N < Length(Value) do
+    begin
+      if (Value[N + 1] < '0') or (Value[N + 1] > '9') then Break;
+      N := N + 1;
+    end;
+    Part := Copy(Value, 1, N);
+    Delete(Value, 1, N);
+    while Length(Part) < 10 do Part := '0' + Part;
+    Result := Result + Part;
+    if Copy(Value, 1, 1) <> '.' then Break;
+    Delete(Value, 1, 1);
+  end;
+  Result := Result + '|' + Value;
+end;
+
+procedure SortVersions(var List: TArrayOfString);
+var
+  I, J: Integer;
+  Item: String;
+begin
+  for I := 1 to GetArrayLength(List) - 1 do
+  begin
+    Item := List[I];
+    J := I - 1;
+    while J >= 0 do
+    begin
+      if VersionKey(List[J]) <= VersionKey(Item) then Break;
+      List[J + 1] := List[J];
+      J := J - 1;
+    end;
+    List[J + 1] := Item;
+  end;
+end;
+
+function AppFolder: String;
+begin
+  Result := ExpandConstant('{commonpf64}\WinAutoTask');
+end;
+
+{ Reads the runtime version recorded by the previous self-contained build, if any. }
+function BundledVersionIn(const Dir: String): String;
+var
+  Json: AnsiString;
+  Text: String;
+  P, I: Integer;
+begin
+  Result := '';
+  if not LoadStringFromFile(AddBackslash(Dir) + 'WinAutoTask.Service.runtimeconfig.json', Json) then Exit;
+  Text := String(Json);
+  P := Pos('"Microsoft.NETCore.App"', Text);
+  if P = 0 then Exit;
+  Text := Copy(Text, P, 300);
+  P := Pos('"version"', Text);
+  if P = 0 then Exit;
+  Text := Copy(Text, P + 9, 40);
+  P := Pos('"', Text);
+  if P = 0 then Exit;
+  I := P + 1;
+  while I <= Length(Text) do
+  begin
+    if ((Text[I] < '0') or (Text[I] > '9')) and (Text[I] <> '.') then Break;
+    I := I + 1;
+  end;
+  if (I > P + 1) and (Copy(Text, I, 1) = '"') then
+    Result := Copy(Text, P + 1, I - P - 1);
+end;
+
+procedure ScanCurrentApp;
+var
+  Version: String;
+begin
+  RtCurrent := AppNone;
+  RtCurrentName := 'WinAutoTask';
+  RtCurrentOwn := '';
+  if not FileExists(AddBackslash(AppFolder) + 'WinAutoTask.Service.exe') then Exit;
+  if RegQueryStringValue(HKLM64, UninstallKey, 'DisplayVersion', Version) then
+    if (Version <> '') and (Length(Version) <= 40) then
+      RtCurrentName := 'WinAutoTask ' + Version;
+  if FileExists(AddBackslash(AppFolder) + 'coreclr.dll') then
+  begin
+    RtCurrent := AppBundled;
+    RtCurrentOwn := BundledVersionIn(AppFolder);
+  end
+  else
+    RtCurrent := AppShared;
+end;
+
+{ Lists every x64 Desktop Runtime for display, including other major versions such as 8. }
+procedure ScanRuntimes;
+var
+  Root, Dir, List: String;
+  FindRec: TFindRec;
+  Count, Patch, I: Integer;
+begin
+  Root := RuntimeRoot;
+  Dir := AddBackslash(Root) + 'shared\Microsoft.WindowsDesktop.App\';
+  SetArrayLength(RtVersions, 0);
+  RtTenPatch := -1;
+  Count := 0;
+  if FindFirst(Dir + '*', FindRec) then
+  begin
+    try
+      repeat
+        if ((FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) and (Count < 64) and
+          (Copy(FindRec.Name, 1, 1) >= '0') and (Copy(FindRec.Name, 1, 1) <= '9') and
+          FileExists(Dir + FindRec.Name + '\PresentationFramework.dll') then
+        begin
+          SetArrayLength(RtVersions, Count + 1);
+          RtVersions[Count] := FindRec.Name;
+          Count := Count + 1;
+          if Copy(FindRec.Name, 1, 5) = '10.0.' then
+          begin
+            Patch := StrToIntDef(Copy(FindRec.Name, 6, 32), -1);
+            if Patch > RtTenPatch then RtTenPatch := Patch;
+          end;
+        end;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+  SortVersions(RtVersions);
+  RtUsable := RuntimeRootPresent(Root);
+  ScanCurrentApp;
+  List := '';
+  for I := 0 to Count - 1 do
+    List := List + ' ' + RtVersions[I];
+  if List = '' then List := ' none';
+  Log('Desktop Runtime x64 found:' + List + '. Usable: ' + IntToStr(Ord(RtUsable)) +
+    '. Current app runtime: ' + IntToStr(RtCurrent));
+end;
+
+function TenText: String;
+begin
+  if RtTenPatch >= 0 then
+    Result := '10.0.' + IntToStr(RtTenPatch)
+  else
+    Result := '10';
+end;
+
+function JoinVersions(OtherMajorsOnly: Boolean): String;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 0 to GetArrayLength(RtVersions) - 1 do
+  begin
+    if OtherMajorsOnly and (Copy(RtVersions[I], 1, 3) = '10.') then Continue;
+    if Result <> '' then Result := Result + ', ';
+    Result := Result + RtVersions[I];
+  end;
+end;
+
+function InstalledText: String;
+begin
+  if GetArrayLength(RtVersions) = 0 then
+    Result := CustomMessage('RtNoneFound')
+  else
+    Result := FmtMessage(CustomMessage('RtFound'), [JoinVersions(False)]);
+end;
+
+function CurrentAppText: String;
+begin
+  Result := '';
+  if RtCurrent = AppShared then
+    Result := FmtMessage(CustomMessage('RtAppShared'), [RtCurrentName])
+  else if RtCurrent = AppBundled then
+    Result := FmtMessage(CustomMessage('RtAppBundled'), [RtCurrentName, Trim('.NET ' + RtCurrentOwn)]);
+end;
+
+function AddNote(const Notes, Note: String): String;
+begin
+  if Notes = '' then
+    Result := Note
+  else
+    Result := Notes + ' ' + Note;
+end;
 
 #if Variant == "Offline"
 function SharedDir(Param: String): String;
@@ -295,30 +688,44 @@ begin
   Result := not InstallShared;
 end;
 
-function StorageMode: String;
+{ The wizard choice, or /Storage when the wizard is silent or the option was given. }
+function StorageChoice: String;
 begin
   Result := Lowercase(ExpandConstant('{param:Storage|auto}'));
-  if StoragePage <> nil then
-    case StoragePage.SelectedValueIndex of
-      0: Result := 'auto';
-      1: Result := 'lzx';
-      2: Result := 'xpress4k';
-      3: Result := 'none';
-    end;
+  if StorageCombo = nil then Exit;
+  if not StorageCombo.Enabled then Exit;
+  case StorageCombo.ItemIndex of
+    0: Result := 'auto';
+    1: Result := 'lzx';
+    2: Result := 'xpress4k';
+    3: Result := 'none';
+  end;
+end;
+
+function ResolveStorage(const Choice: String; Usable: Boolean): String;
+begin
+  Result := Choice;
   if Result = 'auto' then
   begin
-    if DesktopRuntimePresent then Result := 'shared' else Result := 'lzx';
+    if Usable then Result := 'shared' else Result := 'lzx';
   end
   else if (Result <> 'lzx') and (Result <> 'xpress4k') and (Result <> 'none') then
     Result := '';
 end;
 
-function StorageDescription: String;
+function StorageMode: String;
 begin
-  if Storage = 'shared' then Result := CustomMessage('StorageAutoShared')
-  else if Storage = 'none' then Result := CustomMessage('StorageNone')
-  else if Storage = 'xpress4k' then Result := CustomMessage('StorageXpress')
-  else Result := CustomMessage('StorageLzx');
+  Result := ResolveStorage(StorageChoice, DesktopRuntimePresent);
+end;
+
+function CompressionText(const Mode: String): String;
+begin
+  if Mode = 'xpress4k' then
+    Result := CustomMessage('RtXpress')
+  else if Mode = 'none' then
+    Result := CustomMessage('RtNoCompression')
+  else
+    Result := CustomMessage('RtLzx');
 end;
 
 function InitializeSetup: Boolean;
@@ -328,12 +735,273 @@ begin
 end;
 #endif
 
+{ Runtime check page. Each row is a short bold label followed by wrapped text. }
+function RuntimeKey(const Name: String): TNewStaticText;
+begin
+  Result := TNewStaticText.Create(RuntimePage);
+  Result.Parent := RuntimePage.Surface;
+  Result.ShowAccelChar := False;
+  Result.Font.Style := [fsBold];
+  Result.Caption := CustomMessage(Name);
+  if Result.Width + ScaleX(12) > RtKeyWidth then
+    RtKeyWidth := Result.Width + ScaleX(12);
+end;
+
+function RuntimeValue: TNewStaticText;
+begin
+  Result := TNewStaticText.Create(RuntimePage);
+  Result.Parent := RuntimePage.Surface;
+  Result.ShowAccelChar := False;
+  Result.AutoSize := False;
+  Result.WordWrap := True;
+  Result.Anchors := [akLeft, akTop, akRight];
+end;
+
+function PlaceRow(Key, Value: TNewStaticText; ALeft, AWidth, ATop, AGap: Integer): Integer;
+begin
+  Result := ATop;
+  Value.Visible := Value.Caption <> '';
+  if Key <> nil then Key.Visible := Value.Visible;
+  if not Value.Visible then Exit;
+  if Key <> nil then Key.Top := ATop;
+  Value.Left := ALeft;
+  Value.Top := ATop;
+  Value.Width := AWidth;
+  Value.AdjustHeight;
+  Result := ATop + Value.Height + AGap;
+end;
+
+function LayoutRuntimePage(Gap, GroupGap: Integer): Integer;
+var
+  X, W, Narrow, Y: Integer;
+begin
+  X := RtKeyWidth;
+  W := RuntimePage.SurfaceWidth - X;
+  RtCheckButton.Left := RuntimePage.SurfaceWidth - RtCheckButton.Width;
+  RtCheckButton.Top := 0;
+  Narrow := RtCheckButton.Left - ScaleX(8) - X;
+  Y := PlaceRow(RtInstalledKey, RtInstalledValue, X, Narrow, ScaleY(4), 0);
+  Y := PlaceRow(nil, RtAppValue, X, Narrow, Y, 0);
+  if Y < RtCheckButton.Height then Y := RtCheckButton.Height;
+  Y := Y + GroupGap;
+#if Variant == "Offline"
+  StorageCombo.Left := X;
+  StorageCombo.Top := Y;
+  StorageCombo.Width := W;
+  StorageKey.Top := Y + (StorageCombo.Height - StorageKey.Height) div 2;
+  Y := Y + StorageCombo.Height + GroupGap;
+#endif
+  Y := PlaceRow(RtUsesKey, RtUsesValue, X, W, Y, Gap);
+  Y := PlaceRow(RtAddsKey, RtAddsValue, X, W, Y, Gap);
+  Y := PlaceRow(RtKeepsKey, RtKeepsValue, X, W, Y, Gap);
+  Y := PlaceRow(RtDownloadKey, RtDownloadValue, X, W, Y, Gap);
+#if Variant == "Lite"
+  { The approval sits right under the download it approves. }
+  RtApproveBox.Visible := not RtUsable;
+  if RtApproveBox.Visible then
+  begin
+    RtApproveBox.Left := X;
+    RtApproveBox.Top := Y;
+    RtApproveBox.Width := W;
+    Y := Y + RtApproveBox.Height + Gap;
+  end;
+  Y := PlaceRow(nil, RtApproveHint, X, W, Y, Gap);
+#endif
+  Result := PlaceRow(RtNoteKey, RtNoteValue, X, W, Y, 0);
+end;
+
+procedure RefreshRuntimePage;
+var
+  Notes, Others: String;
+#if Variant == "Offline"
+  Choice, Mode: String;
+  Index: Integer;
+#endif
+begin
+  if RuntimePage = nil then Exit;
+  RtInstalledValue.Caption := InstalledText;
+  RtAppValue.Caption := CurrentAppText;
+  Others := JoinVersions(True);
+  if Others <> '' then Others := '.NET ' + Others;
+  Notes := '';
+  RtUsesValue.Caption := '';
+  if RtUsable then
+    RtUsesValue.Caption := FmtMessage(CustomMessage('RtUsesInstalled'), [TenText]);
+  RtKeepsValue.Caption := '';
+  if GetArrayLength(RtVersions) > 0 then
+    RtKeepsValue.Caption := CustomMessage('RtKeepsAll');
+#if Variant == "Lite"
+  RtDownloadValue.Caption := CustomMessage('RtDownloadNone');
+  RtApproveHint.Caption := '';
+  if RtUsable then
+  begin
+    RtAddsValue.Caption := CustomMessage('RtAddsAppOnly');
+    if RtTenPatch < StrToIntDef(Copy(TargetRuntime, 6, 8), -1) then
+      Notes := AddNote(Notes, FmtMessage(CustomMessage('RtNoteNewerPatch'), [TargetRuntime]));
+  end
+  else
+  begin
+    RtAddsValue.Caption := FmtMessage(CustomMessage('RtAddsDownload'), [TargetRuntime]);
+    RtDownloadValue.Caption := FmtMessage(CustomMessage('RtDownloadFrom'), [RuntimeHost]);
+    if not RtApproveBox.Checked then
+      RtApproveHint.Caption := CustomMessage('RtApproveHint');
+    if RtTenPatch >= 0 then
+      Notes := AddNote(Notes, CustomMessage('RtNoteIncomplete'))
+    else if Others <> '' then
+      Notes := AddNote(Notes, FmtMessage(CustomMessage('RtNoteOtherMajor'), [Others]));
+  end;
+  if RtCurrent = AppBundled then
+  begin
+    Notes := AddNote(Notes, CustomMessage('RtNoteRemovesOwn'));
+    Notes := AddNote(Notes, CustomMessage('RtNoteSpace'));
+  end;
+#else
+  { Keep the automatic entry in step with the latest scan, then describe the live choice. }
+  Index := StorageCombo.ItemIndex;
+  if RtUsable then
+    StorageCombo.Items.Strings[0] := FmtMessage(CustomMessage('StorageAutoShared'), [TenText])
+  else
+    StorageCombo.Items.Strings[0] := CustomMessage('StorageAutoLzx');
+  StorageCombo.ItemIndex := Index;
+  Choice := StorageChoice;
+  Mode := ResolveStorage(Choice, RtUsable);
+  RtDownloadValue.Caption := CustomMessage('RtDownloadOffline');
+  if Mode = 'shared' then
+  begin
+    RtAddsValue.Caption := CustomMessage('RtAddsAppOnly');
+    if RtCurrent = AppBundled then
+      Notes := AddNote(Notes, CustomMessage('RtNoteRemovesOwn'));
+  end
+  else
+  begin
+    RtUsesValue.Caption := '';
+    RtAddsValue.Caption := FmtMessage(CustomMessage('RtAddsBundled'), [BundledRuntime, CompressionText(Mode)]);
+    if RtUsable then
+      Notes := AddNote(Notes, FmtMessage(CustomMessage('RtNoteNotUsed'), [TenText]))
+    else if RtTenPatch >= BundledPatch then
+      Notes := AddNote(Notes, CustomMessage('RtNoteIncomplete'))
+    else if (RtTenPatch >= 0) and (Choice = 'auto') then
+      Notes := AddNote(Notes, FmtMessage(CustomMessage('RtNoteOlder'), [TenText, BundledRuntime]))
+    else if (RtTenPatch < 0) and (Others <> '') then
+      Notes := AddNote(Notes, FmtMessage(CustomMessage('RtNoteOtherMajor'), [Others]));
+    if Mode <> 'none' then
+      Notes := AddNote(Notes, CustomMessage('RtNoteNtfs'));
+  end;
+  if RtCurrent <> AppNone then
+    Notes := AddNote(Notes, CustomMessage('RtNoteSpace'));
+  if not StorageCombo.Enabled then
+    Notes := AddNote(Notes, CustomMessage('RtNoteFixed'));
+#endif
+  RtNoteValue.Caption := Notes;
+  if LayoutRuntimePage(ScaleY(6), ScaleY(12)) > RuntimePage.SurfaceHeight then
+    if LayoutRuntimePage(ScaleY(2), ScaleY(6)) > RuntimePage.SurfaceHeight then
+      Log('Runtime check text is taller than the page');
+end;
+
+procedure UpdateRuntimeNext;
+begin
+#if Variant == "Lite"
+  { Next stays off until .NET 10 is present or the download is allowed. }
+  if RuntimePage = nil then Exit;
+  if WizardForm.CurPageID = RuntimePage.ID then
+    WizardForm.NextButton.Enabled := RtUsable or RtApproveBox.Checked;
+#endif
+end;
+
+{ Keyboard users land on the approval when Next is unavailable. }
+procedure FocusRuntimeApproval;
+begin
+#if Variant == "Lite"
+  if WizardForm.NextButton.Enabled then Exit;
+  if RtApproveBox.Visible and RtApproveBox.CanFocus then
+    WizardForm.ActiveControl := RtApproveBox;
+#endif
+end;
+
+procedure RuntimeCheckAgainClick(Sender: TObject);
+begin
+  ScanRuntimes;
+  RefreshRuntimePage;
+  UpdateRuntimeNext;
+end;
+
+procedure RuntimeOptionChange(Sender: TObject);
+begin
+  RefreshRuntimePage;
+  UpdateRuntimeNext;
+end;
+
+procedure CreateRuntimePage;
+#if Variant == "Offline"
+var
+  Choice: String;
+#endif
+begin
+  RuntimePage := CreateCustomPage(wpLicense, CustomMessage('RtTitle'), CustomMessage('RtWhy'));
+  RtCheckButton := TNewButton.Create(RuntimePage);
+  RtCheckButton.Parent := RuntimePage.Surface;
+  RtCheckButton.Caption := CustomMessage('RtCheckAgain');
+  RtCheckButton.Width := WizardForm.CalculateButtonWidth([RtCheckButton.Caption]);
+  RtCheckButton.Height := ScaleY(23);
+  RtCheckButton.Anchors := [akTop, akRight];
+  RtCheckButton.OnClick := @RuntimeCheckAgainClick;
+  RtKeyWidth := 0;
+  RtInstalledKey := RuntimeKey('RtKeyInstalled');
+  RtInstalledValue := RuntimeValue;
+  RtAppValue := RuntimeValue;
+#if Variant == "Offline"
+  { The label is created right before the list so screen readers use it as the name. }
+  StorageKey := RuntimeKey('RtKeyStorage');
+  StorageCombo := TNewComboBox.Create(RuntimePage);
+  StorageCombo.Parent := RuntimePage.Surface;
+  StorageCombo.Style := csDropDownList;
+  StorageCombo.Anchors := [akLeft, akTop, akRight];
+  StorageCombo.Items.Add(CustomMessage('StorageAutoLzx'));
+  StorageCombo.Items.Add(CustomMessage('StorageLzx'));
+  StorageCombo.Items.Add(CustomMessage('StorageXpress'));
+  StorageCombo.Items.Add(CustomMessage('StorageNone'));
+  Choice := Lowercase(ExpandConstant('{param:Storage|}'));
+  if Choice = 'lzx' then StorageCombo.ItemIndex := 1
+  else if Choice = 'xpress4k' then StorageCombo.ItemIndex := 2
+  else if Choice = 'none' then StorageCombo.ItemIndex := 3
+  else StorageCombo.ItemIndex := 0;
+  { An explicit /Storage stays in charge. The page still explains what it means. }
+  StorageCombo.Enabled := Choice = '';
+  StorageCombo.OnChange := @RuntimeOptionChange;
+#endif
+  RtUsesKey := RuntimeKey('RtKeyUses');
+  RtUsesValue := RuntimeValue;
+  RtAddsKey := RuntimeKey('RtKeyAdds');
+  RtAddsValue := RuntimeValue;
+  RtKeepsKey := RuntimeKey('RtKeyKeeps');
+  RtKeepsValue := RuntimeValue;
+  RtDownloadKey := RuntimeKey('RtKeyDownload');
+  RtDownloadValue := RuntimeValue;
+#if Variant == "Lite"
+  RtApproveBox := TNewCheckBox.Create(RuntimePage);
+  RtApproveBox.Parent := RuntimePage.Surface;
+  RtApproveBox.Caption := FmtMessage(CustomMessage('RtApprove'), [TargetRuntime]);
+  RtApproveBox.Height := ScaleY(17);
+  RtApproveBox.Anchors := [akLeft, akTop, akRight];
+  { Interactive installs require an explicit choice. /DownloadRuntime is for silent setup. }
+  RtApproveBox.Checked := False;
+  RtApproveBox.OnClick := @RuntimeOptionChange;
+  RtApproveHint := RuntimeValue;
+#endif
+  RtNoteKey := RuntimeKey('RtKeyNote');
+  RtNoteValue := RuntimeValue;
+  if RtKeyWidth > RuntimePage.SurfaceWidth div 3 then
+    RtKeyWidth := RuntimePage.SurfaceWidth div 3;
+  ScanRuntimes;
+  RefreshRuntimePage;
+end;
+
 procedure InitializeWizard;
 var
   UserName, Domain: String;
+  AfterID: Integer;
 begin
 #if Variant == "Lite"
-  { An interactive installation can also specify /Operator. }
   if not WizardSilent then
   begin
     RuntimeDownloadPage := CreateDownloadPage(CustomMessage('RuntimeTitle'), CustomMessage('RuntimeDownload'), nil);
@@ -341,23 +1009,18 @@ begin
     RuntimeProgress := CreateOutputMarqueeProgressPage(CustomMessage('RuntimeTitle'), CustomMessage('RuntimeNext'));
   end;
 #endif
+  if not WizardSilent then
+    CreateRuntimePage;
 #if Variant == "Offline"
-  if not WizardSilent and (ExpandConstant('{param:Storage|}') = '') then
-  begin
-    StoragePage := CreateInputOptionPage(wpLicense, CustomMessage('StorageTitle'),
-      CustomMessage('StorageIntro'), CustomMessage('StorageHint'), True, False);
-    if DesktopRuntimePresent then StoragePage.Add(CustomMessage('StorageAutoShared'))
-    else StoragePage.Add(CustomMessage('StorageAutoLzx'));
-    StoragePage.Add(CustomMessage('StorageLzx'));
-    StoragePage.Add(CustomMessage('StorageXpress'));
-    StoragePage.Add(CustomMessage('StorageNone'));
-    StoragePage.SelectedValueIndex := 0;
-  end;
   Storage := StorageMode;
 #endif
+  { An interactive installation can also specify /Operator. }
   if WizardSilent or (Trim(ExpandConstant('{param:Operator|}')) <> '') then
     Exit;
-  OperatorPage := CreateInputQueryPage(wpLicense, CustomMessage('OperatorTitle'),
+  AfterID := wpLicense;
+  if RuntimePage <> nil then
+    AfterID := RuntimePage.ID;
+  OperatorPage := CreateInputQueryPage(AfterID, CustomMessage('OperatorTitle'),
     CustomMessage('OperatorIntro'), CustomMessage('OperatorHint'));
   OperatorPage.Add(CustomMessage('OperatorLabel'), False);
   UserName := SessionText(5); { WTSUserName }
@@ -376,6 +1039,20 @@ end;
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin
   Result := True;
+  if RuntimePage <> nil then
+    if CurPageID = RuntimePage.ID then
+    begin
+      { Check once more, in case .NET changed while the page was open. }
+      ScanRuntimes;
+      RefreshRuntimePage;
+#if Variant == "Lite"
+      Result := RtUsable or RtApproveBox.Checked;
+      RuntimeApproved := Result and not RtUsable;
+      UpdateRuntimeNext;
+      FocusRuntimeApproval;
+#endif
+      Exit;
+    end;
   if OperatorPage = nil then Exit;
   if CurPageID <> OperatorPage.ID then Exit;
   Result := (Pos('\', ChosenAccount) > 1) and (Pos('\', ChosenAccount) < Length(ChosenAccount))
@@ -383,6 +1060,15 @@ begin
   if Result then Result := IsUserAccount(ChosenAccount);
   if not Result then
     MsgBox(CustomMessage('InvalidOperator'), mbError, MB_OK);
+end;
+
+function BackButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := True;
+  { The runtime page may have turned Next off. Leave it usable on the previous page. }
+  if RuntimePage <> nil then
+    if CurPageID = RuntimePage.ID then
+      WizardForm.NextButton.Enabled := True;
 end;
 
 function SetupSucceeded: Boolean;
@@ -446,49 +1132,6 @@ begin
     Args := ' --operator ' + AddQuotes(Value);
 end;
 
-function HasFramework(const Root, Name, LibraryName: String): Boolean;
-var
-  FindRec: TFindRec;
-begin
-  Result := False;
-  if FindFirst(AddBackslash(Root) + Name + '\10.0.*', FindRec) then
-  begin
-    try
-      repeat
-        if ((FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) and
-#if Variant == "Offline"
-          (StrToIntDef(Copy(FindRec.Name, 6, 32), -1) >= {#MinSharedPatch}) and
-#else
-          (StrToIntDef(Copy(FindRec.Name, 6, 32), -1) >= 0) and
-#endif
-          FileExists(AddBackslash(Root) + Name + '\' + FindRec.Name + '\' + LibraryName) then
-        begin
-          Result := True;
-          Break;
-        end;
-      until not FindNext(FindRec);
-    finally
-      FindClose(FindRec);
-    end;
-  end;
-end;
-
-function RuntimeRootPresent(const Root: String): Boolean;
-begin
-  Result := (Root <> '') and HasFramework(Root, 'host\fxr', 'hostfxr.dll')
-    and HasFramework(Root, 'shared\Microsoft.NETCore.App', 'coreclr.dll')
-    and HasFramework(Root, 'shared\Microsoft.WindowsDesktop.App', 'PresentationFramework.dll');
-end;
-
-function DesktopRuntimePresent: Boolean;
-var
-  Location: String;
-begin
-  if not RegQueryStringValue(HKLM32, 'SOFTWARE\dotnet\Setup\InstalledVersions\x64', 'InstallLocation', Location)
-    or (Location = '') then Location := ExpandConstant('{commonpf64}\dotnet');
-  Result := RuntimeRootPresent(Location);
-end;
-
 #if Variant == "Lite"
 { Authenticode check with the built-in Windows PowerShell signature cmdlet. The file path is the
   fixed temporary download location and the signer must be Microsoft Corporation. }
@@ -506,6 +1149,8 @@ begin
   Log(Format('Runtime signature check result: %d', [Code]));
 end;
 
+{ Downloads only with approval. Interactive approval comes from the runtime page, or from a
+  prompt if .NET disappeared after that page. Silent approval needs /DownloadRuntime=yes. }
 function EnsureDesktopRuntime: String;
 var
   Approved: Boolean;
@@ -514,16 +1159,23 @@ var
 begin
   Result := '';
   if DesktopRuntimePresent then
+  begin
+    Log('Using the installed .NET 10 Desktop Runtime');
     Exit;
+  end;
   if WizardSilent then
     Approved := CompareText(ExpandConstant('{param:DownloadRuntime|no}'), 'yes') = 0
+  else if RuntimeApproved then
+    Approved := True
   else
     Approved := MsgBox(CustomMessage('RuntimeMissing'), mbConfirmation, MB_YESNO) = IDYES;
   if not Approved then
   begin
+    Log('Runtime download not approved');
     Result := CustomMessage('RuntimeDeclined');
     Exit;
   end;
+  Log('Runtime download approved');
   try
     if WizardSilent then
       DownloadTemporaryFile('{#RuntimeUrl}', RuntimeName, '{#LowerCase(RuntimeHash)}', nil)
@@ -600,6 +1252,7 @@ begin
     Result := CustomMessage('InvalidOperator');
     Exit;
   end;
+  ScanRuntimes;
 #if Variant == "Lite"
   Result := EnsureDesktopRuntime;
   if Result <> '' then
@@ -612,6 +1265,9 @@ begin
     Result := CustomMessage('StorageInvalid');
     Exit;
   end;
+  { Safe either way. Automatic falls back to the bundled runtime if .NET 10 went away. }
+  if (ReviewedStorage <> '') and (ReviewedStorage <> Storage) then
+    Log('Installed .NET changed after the Ready page. Storage was ' + ReviewedStorage);
   Log('WinAutoTask storage: ' + Storage);
   Extracting := True;
   try
@@ -619,7 +1275,7 @@ begin
   try
     ExtractTemporaryFiles('{app}\*');
   except
-    Result := FmtMessage(CustomMessage('HelperFailed'), ['extract', GetExceptionMessage]);
+    Result := FmtMessage(CustomMessage('ExtractFailed'), [GetExceptionMessage]);
     Exit;
   end;
 #if Variant == "Offline"
@@ -678,21 +1334,46 @@ begin
   SuppressibleMsgBox(FailureMessage, mbCriticalError, MB_OK, IDOK);
 end;
 
-procedure CurPageChanged(CurPageID: Integer);
+{ Rebuilt each time the Ready page opens, so it always matches the latest choices and scan. }
+function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,
+  MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
 var
-  Account: String;
+  Account, Plan: String;
 begin
-  if CurPageID = wpReady then
-  begin
-    Account := ChosenAccount;
-    if Account = '' then
-      Account := GetUserNameString;
-    WizardForm.ReadyMemo.Lines.Add(CustomMessage('OperatorLabel') + '  ' + Account);
-#if Variant == "Offline"
-    Storage := StorageMode;
-    WizardForm.ReadyMemo.Lines.Add(CustomMessage('StorageTitle') + '  ' + StorageDescription);
+  Account := ChosenAccount;
+  if Account = '' then
+    Account := GetUserNameString;
+  ScanRuntimes;
+#if Variant == "Lite"
+  if RtUsable then
+    Plan := FmtMessage(CustomMessage('ReadyShared'), [TenText])
+  else
+    Plan := FmtMessage(CustomMessage('ReadyDownload'), [TargetRuntime]);
+#else
+  Storage := ResolveStorage(StorageChoice, RtUsable);
+  ReviewedStorage := Storage;
+  if Storage = 'shared' then
+    Plan := FmtMessage(CustomMessage('ReadyShared'), [TenText])
+  else
+    Plan := FmtMessage(CustomMessage('ReadyBundled'), [BundledRuntime, CompressionText(Storage)]);
 #endif
-  end;
+  Result := '';
+  if MemoDirInfo <> '' then
+    Result := MemoDirInfo + NewLine + NewLine;
+  Result := Result + CustomMessage('OperatorLabel') + NewLine + Space + Account + NewLine + NewLine +
+    CustomMessage('ReadyRuntime') + NewLine + Space + Plan + NewLine + Space + CustomMessage('ReadyKeeps');
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if RuntimePage <> nil then
+    if CurPageID = RuntimePage.ID then
+    begin
+      ScanRuntimes;
+      RefreshRuntimePage;
+      UpdateRuntimeNext;
+      FocusRuntimeApproval;
+    end;
   if CurPageID <> wpFinished then
     Exit;
   if Installed then

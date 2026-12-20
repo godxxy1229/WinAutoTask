@@ -137,12 +137,31 @@ public partial class MainWindow : Window
         if (previous != index && model != null)
             Motion.Navigate(panels[index], (RadioButton)NavBar.Children[previous], (RadioButton)sender);
         if (index != 2) page = 0;
+        if (index == 3) ShowInstallation();
         if (index != 1) { Note(""); MoreActions.IsChecked = false; RuleCards.ItemsSource = null; }
         else ShowList(); // Display the last snapshot while waiting for a fresh service response.
         if (model != null) await Refresh();
     }
     void GoRules(object sender, RoutedEventArgs e) => SelectPage(1);
-    void GoHistory(object sender, RoutedEventArgs e) => SelectPage(2);
+    void GoHistory(object sender, RoutedEventArgs e)
+    {
+        if (HistoryFilter.SelectedIndex == 5) HistoryFilter.SelectedIndex = 0;
+        SelectPage(2);
+    }
+    void OpenIncidents(object sender, RoutedEventArgs e)
+    {
+        HistoryFilter.SelectedIndex = 5;
+        SelectPage(2);
+    }
+    internal void ShowIncidents(Incidents? totals)
+    {
+        List<string> counts = [];
+        if (totals is { Failed: > 0 }) counts.Add(T("실패 {0}건", totals.Failed));
+        if (totals is { Skipped: > 0 }) counts.Add(T("예기치 않은 건너뜀 {0}건", totals.Skipped));
+        if (totals is { Unknown: > 0 }) counts.Add(T("결과 미확인 {0}건", totals.Unknown));
+        IncidentLink.Visibility = VisibleIf(counts.Count > 0);
+        IncidentText.Text = counts.Count == 0 ? "" : T("최근 24시간 · {0}   ›", string.Join("  ·  ", counts));
+    }
     bool CanEdit => connected && model?.CanEdit == true && !working;
     bool CanAct => connected && model != null && !working;
     /// <summary>With no schedules the first-schedule card owns the create action, so Home hides the header copy of it.
@@ -151,6 +170,7 @@ public partial class MainWindow : Window
     {
         ScheduleTools.Visibility = VisibleIf(index == 1);
         PausedLabel.Visibility = VisibleIf(index == 1 && connected && model?.Data.Paused == true);
+        KeepPaused.Visibility = VisibleIf(connected && model is { CanEdit: true, Data: { Paused: true, Until: not null } });
         bool none = connected && model?.Data.Rules.Length == 0;
         NewRule.Visibility = VisibleIf(index == 1 || index == 0 && !none);
         bool homeStep = index == 0 && NextStepCard.Visibility == Visibility.Visible;
@@ -161,6 +181,8 @@ public partial class MainWindow : Window
     }
     void Controls()
     {
+        UpdateUndo();
+        KeepPaused.IsEnabled = CanEdit;
         Pause.IsEnabled = NewRule.IsEnabled = Actions.IsEnabled = Prefs.IsEnabled = DataActions.IsEnabled = EmptyActions.IsEnabled = CanEdit;
         // Row switches share the toolbar guard: connected, editor rights and no change in flight.
         List.Tag = CanEdit;
@@ -210,7 +232,8 @@ public partial class MainWindow : Window
         {
             if (!CanRefresh) return;
             int resultFilter = index == 2 ? HistoryFilter.SelectedIndex : 0;
-            var reply = (await Transport.Call(new(Operation.Read) { Page = page, Filter = resultFilter > 0 ? (Outcome)(resultFilter - 1) : null }, demo)).Localized();
+            var reply = (await Transport.Call(new(Operation.Read) { Page = page, AttentionOnly = resultFilter == 5,
+                Filter = resultFilter is > 0 and <= 4 ? (Outcome)(resultFilter - 1) : null }, demo)).Localized();
             if (!CanRefresh) return;
             if (reply.Error == T("권한 없음"))
             {
@@ -243,11 +266,12 @@ public partial class MainWindow : Window
             AutoStatus.SetResourceReference(ForegroundProperty, s.Data.Paused && enabled > 0 || s.ClockHold || monitorOnly || needsOperator ? "Alert" : "Ink");
             Pause.Tag = s.Data.Paused ? "\uE768" : "\uE769";
             Pause.Content = s.Data.Paused ? T("자동화 재개") : T("모두 일시 중지");
-            CountInfo.Text = s.Data.Paused ? s.Data.Until is { } end ? T("{0}까지", Ui.Local(end, "MM.dd HH:mm")) : T("직접 재개할 때까지") :
+            CountInfo.Text = vm.Timed ? vm.ResumeLabel : s.Data.Paused ? s.Data.Until is { } end ? T("{0}까지", Ui.Local(end, "MM.dd HH:mm")) : T("직접 재개할 때까지") :
                 monitorOnly ? T("모니터 예약만 실행합니다.") : T("예약 {0}건 중 {1}건 켜짐", s.Data.Rules.Length, enabled);
             var first = needsOperator ? null : vm.First;
-            NextTime.Text = s.Data.Paused || s.ClockHold || !first.HasValue ? "—" : Ui.Local(first.Value.Due, first.Value.Due.Second == 0 ? "HH:mm" : "HH:mm:ss");
-            NextName.Text = s.ClockHold ? T("시계 역행으로 실행 차단 중") : s.Data.Paused ? T("중지 중에는 실행하지 않습니다.") :
+            NextHeading.Text = vm.Timed ? T("재개 후 첫 예약") : T("다음 예약");
+            NextTime.Text = !first.HasValue ? "—" : Ui.Local(first.Value.Due, first.Value.Due.Second == 0 ? "HH:mm" : "HH:mm:ss");
+            NextName.Text = s.ClockHold ? T("시계 역행으로 실행 차단 중") : s.Data.Paused && !vm.Timed ? T("중지 중에는 실행하지 않습니다.") :
                 needsOperator ? ModeName(d!.Mode) : first is { } o ? Ui.Local(o.Due, "MM.dd (ddd)") + " · " + o.Rule.Name : enabled > 0 ? T("조건 대기 또는 일정 만료") : T("실행 예정 없음");
             var step = vm.Next;
             NextStepCard.Visibility = VisibleIf(step != null);
@@ -262,14 +286,17 @@ public partial class MainWindow : Window
             // No schedules: one first-schedule card replaces the empty summary and today cards.
             Onboarding.Visibility = VisibleIf(none && s.CanEdit);
             FirstPause.Visibility = VisibleIf(s.Data.Paused && s.Data.Until == null && !needsOperator && !s.ClockHold);
-            Summary.Visibility = TodayCard.Visibility = VisibleIf(!none);
+            Summary.Visibility = VisibleIf(!none || s.Data.Paused && s.Data.Until != null);
+            TodayCard.Visibility = VisibleIf(!none);
             RecentCard.Visibility = VisibleIf(s.History.Length > 0);
+            ShowIncidents(s.Attention);
             HeaderButtons();
             var today = vm.Today;
             HomeEmpty.Visibility = VisibleIf(today.Length == 0);
             Bind(Upcoming, today);
             Bind(Recent, vm.Recent);
             if (force || changed || Log.ItemsSource is not Entry[] old || !old.SequenceEqual(s.History)) Log.ItemsSource = s.History;
+            NoIncidents.Visibility = VisibleIf(resultFilter == 5 && page == 0 && s.History.Length == 0);
             // The service keeps at most 500 entries, 50 per page, so page 10 is the last one.
             NextPage.IsEnabled = s.History.Length >= 50 && page < 9; PageNumber.Text = T("{0} 페이지", page + 1);
             if (index == 1 || force || changed) ShowList();
@@ -285,6 +312,7 @@ public partial class MainWindow : Window
             {
                 var p = s.Data.Settings;
                 Delay.Text = p.StartWait.ToString(Ui.Culture); DoubleClick.IsChecked = p.DoubleClick; EarlyNotice.IsChecked = p.EarlyNotice; IgnoreKana.IsChecked = p.IgnoreKana;
+                RecoverMonitor.IsChecked = s.Data.RecoverMonitor;
                 configVersion = s.Data.Version;
             }
             ShowDiagnostics(s);
@@ -329,7 +357,9 @@ public partial class MainWindow : Window
         HandleValue.Text = d.Handles.ToString("N0", Ui.Culture);
         ThreadValue.Text = d.Threads.ToString("N0", Ui.Culture);
         UptimeInfo.Text = T("서비스 실행 시간   {0}", Ui.Span(d.UptimeSeconds)) + "\n" + T("Windows 실행 시간   {0}", Ui.Span(d.SystemUptimeSeconds)) + "\n" +
-            T("최근 실패   {0}건", d.RecentFailures);
+            T("최근 비정상 종료   {0}건", d.RecentFailures) +
+            (d.LastRecovery is { } service ? "\n" + T("마지막 자동 복구   {0}", Ui.Local(service, "yyyy-MM-dd HH:mm")) : "") +
+            (d.LastDisplayRecovery is { } display ? "\n" + T("마지막 모니터 복구 요청   {0}", Ui.Local(display, "yyyy-MM-dd HH:mm")) : "");
         RecoveryInfo.Text = s.ClockHold ? T("시스템 시각이 뒤로 이동해 실행을 보류했습니다. 현재 시각이 올바른 경우에만 수락하세요.") : d.Mode switch
         {
             "Recovering" => T("서비스가 자동으로 복구하는 중입니다. 잠시 후 다시 확인하세요."),
@@ -339,8 +369,9 @@ public partial class MainWindow : Window
             _ => T("복구가 필요한 문제가 없습니다.")
         };
         // Read-only users receive no backup list, so the count is shown to operators only.
-        BackupInfo.Text = (d.LastBackup is { } b ? T("마지막 백업 {0}", Ui.Local(b, "yyyy-MM-dd HH:mm")) : T("아직 백업이 없습니다. 서비스가 시작되고 약 5분 뒤에 자동으로 만듭니다.")) +
-            (s.CanEdit ? "  ·  " + T("보관 중 {0}개", d.Backups.Length) : "") +
+        BackupInfo.Text = (d.LastBackup is { } b ? T("마지막 백업 {0}", Ui.Local(b, "yyyy-MM-dd HH:mm")) +
+            (s.CanEdit ? "  ·  " + T("보관 중 {0}개", d.Backups.Length) : "") :
+            (s.CanEdit ? T("보관 중 {0}개", 0) : T("아직 백업이 없습니다.")) + "  ·  " + T("서비스 시작 약 5분 뒤에 첫 백업을 만듭니다.")) +
             (!s.CanEdit || d.CanRestore || d.Backups.Length == 0 ? "" : "  ·  " + (s.Data.Paused ? T("진행 중인 작업이 끝나면 복원할 수 있습니다.") : T("복원하려면 먼저 자동화를 일시 중지하세요.")));
         if (BackupList.ItemsSource is not string[] old || !old.SequenceEqual(d.Backups))
         {
@@ -439,11 +470,15 @@ public partial class MainWindow : Window
         AutomationProperties.SetHelpText(BulkOn, T("표시된 예약 중 꺼진 {0}건이 대상입니다.", shown.Length - on));
         AutomationProperties.SetHelpText(BulkOff, T("표시된 예약 중 켜진 {0}건이 대상입니다.", on));
         var picked = Selected;
+        SkipButton.Visibility = VisibleIf(picked is [{ Calendar: true, Enabled: true }]);
+        LastChangeLabel.Text = picked.Length == 1 && List.SelectedItem is RuleRow row
+            ? string.Join("  ·  ", new[] { row.Detail, row.LastChange }.Where(s => s.Length > 0)) : "";
+        LastChangeLabel.Visibility = VisibleIf(TableMode.IsChecked == true && LastChangeLabel.Text.Length > 0);
         SelectionGroup.Visibility = VisibleIf(picked.Length > 0 && TableMode.IsChecked == true);
         SelectionLabel.Text = T("선택 {0}건", picked.Length);
         EditButton.IsEnabled = CopyButton.IsEnabled = picked.Length == 1;
-        SelectedOn.IsEnabled = picked.Any(r => !r.Enabled);
-        SelectedOff.IsEnabled = picked.Any(r => r.Enabled);
+        SelectedOn.Visibility = VisibleIf(SelectedOn.IsEnabled = picked.Any(r => !r.Enabled));
+        SelectedOff.Visibility = VisibleIf(SelectedOff.IsEnabled = picked.Any(r => r.Enabled));
     }
     void ListSelectionChanged(object sender, SelectionChangedEventArgs e) { if (ready && !updatingRows) BulkButtons(); }
     void RowFeedback(object sender, RoutedEventArgs e)
@@ -501,21 +536,23 @@ public partial class MainWindow : Window
         {
             var entries = rows[group.Start..group.End];
             bool power = entries.Any(x => x.Rule.Power);
+            bool skipped = entries.All(x => x.Status == T("건너뜀 예정") || x.Status == T("중지"));
             int count = entries.Length;
             string label = string.Join("\n", entries.Take(5).Select(r => r.Next + "  " + r.Rule.Name +
-                (r.Rule.Name == r.Rule.Label ? "" : " · " + r.Rule.Label)));
+                (r.Rule.Name == r.Rule.Label ? "" : " · " + r.Rule.Label) + "  ·  " + r.Status));
             if (count > 5) label += "\n" + T("외 {0}건", count - 5);
             double size = count > 1 ? Math.Min(26, hitWidth - 2) : 22;
             var mark = new Border { CornerRadius = new(power ? 5 : size / 2), Width = size, Height = size,
                 BorderThickness = new(count > 1 && !power ? 0 : 2), UseLayoutRounding = false };
-            mark.SetResourceReference(BorderBrushProperty, power ? "Alert" : "Blue");
-            mark.SetResourceReference(BackgroundProperty, power ? "Hint" : count > 1 ? "Blue" : "Tint");
+            var accent = skipped ? "Muted" : power ? "Alert" : "Blue";
+            mark.SetResourceReference(BorderBrushProperty, accent);
+            mark.SetResourceReference(BackgroundProperty, power ? skipped ? "Card" : "Hint" : count > 1 ? accent : skipped ? "Card" : "Tint");
             if (!power && count == 1)
             {
                 // A font's bullet sits on its baseline. Center a geometric dot in the ring instead.
                 var dot = new System.Windows.Shapes.Ellipse { Width = 6, Height = 6,
                     HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-                dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "Blue");
+                dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, accent);
                 mark.Child = dot;
             }
             else
@@ -528,7 +565,7 @@ public partial class MainWindow : Window
                     VerticalAlignment = VerticalAlignment.Center,
                     HorizontalAlignment = HorizontalAlignment.Center
                 };
-                content.SetResourceReference(ForegroundProperty, power ? "Alert" : "Card");
+                content.SetResourceReference(ForegroundProperty, power ? accent : "Card");
                 mark.Child = content;
             }
             var button = new Button { Style = (Style)FindResource("TimelineButton"), Content = mark, Width = hitWidth,
@@ -553,7 +590,7 @@ public partial class MainWindow : Window
             first.BringIntoView();
     }
     void Filter(object sender, RoutedEventArgs e) { if (ready) ShowList(); }
-    async void HistoryFilterChanged(object sender, SelectionChangedEventArgs e) { if (ready) { page = 0; await Refresh(true); } }
+    async void HistoryFilterChanged(object sender, SelectionChangedEventArgs e) { if (ready) { page = 0; if (index == 2) await Refresh(true); } }
     async void More(object sender, RoutedEventArgs e) { page++; await Refresh(true); }
     async void Previous(object sender, RoutedEventArgs e) { page = Math.Max(0, page - 1); await Refresh(true); }
     async void RetryClick(object sender, RoutedEventArgs e)

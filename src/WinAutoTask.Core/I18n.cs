@@ -70,12 +70,9 @@ public static class I18n
 // Stable on-disk identifiers. Old 0.1 text entries remain readable.
 public static class Reasons
 {
-    static readonly Dictionary<string,string> labels=new()
+    static readonly Dictionary<string,string> labels=new(AgentMessages.Codes)
     {
-        ["panel"]=AgentMessages.Panel,["cancel"]=AgentMessages.Cancel,["paused"]=AgentMessages.Pause,
-        ["failure"]=AgentMessages.Fail,["done"]=AgentMessages.Done,["notice"]=AgentMessages.Notification,
-        ["missing"]=AgentMessages.Missing,["busy"]=AgentMessages.Busy,["permission"]=AgentMessages.Permission,
-        ["timeout"]=AgentMessages.Timeout,["submitted"]=AgentMessages.Submitted,["target"]=AgentMessages.Invalid,
+        ["skip_until"]=DateRules.Temporary,["holiday"]=DateRules.Holiday,
         ["interrupted"]="중단 후 결과 미확인",["service_gap"]="서비스 중단 중 지나감",["clock_unknown"]="시각 변경 · 결과 미확인",
         ["clock_cancel"]="시각 변경으로 취소",["edit_elapsed"]="중지 또는 설정 변경 중 경과",["changed"]="설정 변경 또는 대기",
         ["paused_change"]="변경 또는 중지됨",["clock_gap"]="서비스 또는 시계 공백",["resumed_late"]="복귀 후 만료",
