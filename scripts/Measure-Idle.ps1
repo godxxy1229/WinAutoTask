@@ -57,8 +57,9 @@ public static class WinAutoTaskIdle {
         uint code; long created, exited, kernel, user; Counters c;
         GetExitCodeProcess(h, out code);
         GetProcessTimes(h, out created, out exited, out kernel, out user);
-        c = new Counters(); K32GetProcessMemoryInfo(h, out c, (uint)Marshal.SizeOf(typeof(Counters)));
-        return new long[] { (int)code, (exited - created) / 10000, (kernel + user) / 10000, user / 10000, (long)c.peakWs.ToUInt64(), (long)c.peakPagefile.ToUInt64() };
+        bool memory = K32GetProcessMemoryInfo(h, out c, (uint)Marshal.SizeOf(typeof(Counters)));
+        return new long[] { (int)code, (exited - created) / 10000, (kernel + user) / 10000, user / 10000,
+            memory ? (long)c.peakWs.ToUInt64() : -1, memory ? (long)c.peakPagefile.ToUInt64() : -1 };
     }
 }
 '@
@@ -113,7 +114,9 @@ try{
     }
     $svcId=[int](Get-CimInstance -ClassName Win32_Service -Filter "Name='WinAutoTask'").ProcessId
     $responsiveUtc=[datetime]::UtcNow.AddSeconds(5)
-    $first=Get-WatSample 'Service' $svcId
+    $first=$null
+    $warmupSeconds=if($Restart -and $Minutes -ge 2){60}else{0}
+    $baselineAt=[datetime]::UtcNow.AddSeconds($warmupSeconds)
     $deadline=[datetime]::UtcNow.AddMinutes($Minutes)
     $nextSample=[datetime]::UtcNow
     while([datetime]::UtcNow -lt $deadline){
@@ -147,11 +150,16 @@ try{
                 [void][WinAutoTaskIdle]::CloseHandle($t.Handle)
                 $tracked.Remove($id)
                 $short.Add([pscustomobject]@{Utc=$t.Utc;Role=$t.Role;Name=$t.Name;ProcessId=$id;ParentId=$t.Parent;Exit=$done[0];WallMs=$done[1];CpuMs=$done[2];UserMs=$done[3];
-                    PeakWorkingSetMiB=[math]::Round($done[4]/1MB,2);PeakPrivateMiB=[math]::Round($done[5]/1MB,2)})
+                    PeakWorkingSetMiB=$(if($done[4] -ge 0){[math]::Round($done[4]/1MB,2)})
+                    PeakPrivateMiB=$(if($done[5] -ge 0){[math]::Round($done[5]/1MB,2)})})
             }
         }
         if([datetime]::UtcNow -ge $nextSample){
-            $s=Get-WatSample 'Service' $svcId; if($s){$samples.Add($s)}
+            $s=Get-WatSample 'Service' $svcId
+            if($s){
+                $samples.Add($s)
+                if(!$first -and [datetime]::UtcNow -ge $baselineAt){$first=$s}
+            }
             foreach($agent in @(Get-Process -Name 'WinAutoTask.Agent' -ErrorAction SilentlyContinue)){
                 $a=Get-WatSample 'Agent' $agent.Id; if($a){$samples.Add($a)}; $agent.Dispose()
             }
@@ -165,8 +173,8 @@ try{
     Get-Event -SourceIdentifier $source -ErrorAction SilentlyContinue | Remove-Event
     foreach($t in $tracked.Values){[void][WinAutoTaskIdle]::CloseHandle($t.Handle)}
 }
-$health=Read-WatCsv 'health.csv' $skipHealth
-$counters=Read-WatCsv 'service.csv' $skipService
+$health=@(Read-WatCsv 'health.csv' $skipHealth)
+$counters=@(Read-WatCsv 'service.csv' $skipService)
 foreach($name in 'health.csv','service.csv'){
     $file=Join-Path $measure $name
     if(Test-Path -LiteralPath $file){Copy-Item -LiteralPath $file -Destination (Join-Path $Output $name)}
@@ -188,7 +196,10 @@ $healthSource='self-report'
 if($healthCpu.Count -eq 0){$healthCpu=@($short | Where-Object Role -eq 'Health' | ForEach-Object {[double]$_.CpuMs}); $healthSource='process watch'}
 # Runs that overlap a requested restart may legitimately report a missed pipe call. Only settled runs count.
 $settled=$responsiveUtc
-$healthExits=@($health | Where-Object {[datetime]::Parse($_.utc,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind) -ge $settled} | ForEach-Object {[int]$_.exit}) +
+$healthExits=@($health | Where-Object {
+    $ended=[datetime]::Parse($_.utc,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind)
+    $ended.AddMilliseconds(-[double]$_.wall_ms) -ge $settled
+} | ForEach-Object {[int]$_.exit}) +
     @(if(-not $health){$short | Where-Object {$_.Role -eq 'Health' -and [datetime]::Parse($_.Utc,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind) -ge $settled} | ForEach-Object {[int]$_.Exit}})
 $reconcile=@($short | Where-Object Role -eq 'Reconcile')
 $elapsedMin=$null; $svcCpuPerMin=$null
@@ -203,6 +214,7 @@ $summary=[ordered]@{
     Os=[Environment]::OSVersion.Version.ToString(); Architecture=[Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
     Processors=[Environment]::ProcessorCount
     ServiceRestartedDuringRun=($svcId -ne $endId)
+    WarmupSeconds=$warmupSeconds
     StartToRunningMs=$runningMs; StartToResponsiveMs=$startupMs
     ServiceReadyMs=$(if($readyRow){[long]$readyRow.ready_ms}else{$null})
     ServiceCpuMsPerMinute=$svcCpuPerMin

@@ -61,7 +61,7 @@ internal sealed class StatusEvents(Action<EventLogEntryType, int, string> write,
     string settled = "normal";
     long since;
     int hidden;
-    bool failed;
+    bool failed, initialized;
     readonly Queue<long> written = new();
     internal void Sample(Func<StatusReport> read, long tick)
     {
@@ -78,6 +78,18 @@ internal sealed class StatusEvents(Action<EventLogEntryType, int, string> write,
         var key = report.Key;
         if (key != candidate) { candidate = key; since = tick; }
         if (tick - since < settleMs) return;
+        if (!initialized)
+        {
+            initialized = true;
+            // On a restart the first settled normal or intentional pause is the baseline.
+            // A startup fault or an overdue hold still deserves a warning.
+            if (report.State is OperatingState.Normal or OperatingState.Paused)
+            {
+                logged = report;
+                settled = key;
+                return;
+            }
+        }
         if (key != settled) { settled = key; hidden++; }
         if (key == logged.Key) return;
         while (written.TryPeek(out var first) && tick - first >= 3600000) written.Dequeue();

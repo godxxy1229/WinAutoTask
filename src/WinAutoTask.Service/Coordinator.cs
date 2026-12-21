@@ -443,11 +443,11 @@ public sealed partial class Coordinator : IAsyncDisposable
             {
                 queue.Dequeue(); due.Add(o); Enqueue(o.Rule, when);
             }
-            foreach (var r in State.Rules.Where(r => r.Enabled && !r.Calendar))
+            foreach (var r in State.Rules)
             {
-                long elapsed = uptime();
-                if (r.Trigger == Trigger.AfterBoot && elapsed >= r.Minutes * 60000L && afterBoot.Add(r.Id))
-                    due.Add(new(r, now.AddMilliseconds(r.Minutes * 60000L - elapsed), "boot/" + store.Boot + "/" + r.Minutes));
+                if (!r.Enabled || r.Calendar) continue;
+                if (r.Trigger == Trigger.AfterBoot && up >= r.Minutes * 60000L && afterBoot.Add(r.Id))
+                    due.Add(new(r, now.AddMilliseconds(r.Minutes * 60000L - up), "boot/" + store.Boot + "/" + r.Minutes));
                 if (r.Trigger == Trigger.Idle && Online && active is { IdleSeconds: long idle } && idle >= 0)
                 {
                     long limit = r.Minutes * 60L;

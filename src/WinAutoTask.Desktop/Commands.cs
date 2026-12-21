@@ -67,11 +67,8 @@ public partial class MainWindow
     }
     async void LeaveMonitorClick(object sender, RoutedEventArgs e)
     {
-        if (!CanEdit || model is not { Diagnostics.Mode: "MonitorOnly" } s) return;
-        var ok = new CheckBox { Content = new TextBlock { Text = T("원인을 확인했으며 모든 켜진 예약의 실행을 다시 허용합니다."), TextWrapping = TextWrapping.Wrap } };
-        if (!Dialogs.Confirm(this, T("정상 실행으로 복귀"),
-            T("모니터 전용 모드를 해제합니다. 지나간 예약은 실행하지 않습니다.\n켜진 예약 {0}건", s.Data.Rules.Count(r => r.Enabled)), ok, T("복귀"))) return;
-        await Change(new(Operation.Resume) { Version = s.Data.Version });
+        if (CanEdit && model?.Diagnostics?.Mode == "MonitorOnly")
+            await ResumeWithPreview(leavingMonitorOnly: true);
     }
     async void AcceptClockClick(object sender, RoutedEventArgs e)
     {

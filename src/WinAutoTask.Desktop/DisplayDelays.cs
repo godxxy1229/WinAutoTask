@@ -14,19 +14,19 @@ public partial class MainWindow
     /// <summary>Shows the shortcut only when a display-off run is left today or a display-off skip is running.</summary>
     void ShowDelayLink()
     {
-        if (DelayOff == null) return;
+        if (DelayOff == null || index != 0) return;
         string text = "";
         // A monitor-only recovery or a protected mode rejects display schedule edits, so the shortcut stays hidden there.
         if (CanEdit && model is { ClockHold: false } s && s.Diagnostics?.Mode is null or "Normal")
         {
             var active = DisplayDelay.Active(s.Data, s.Now);
-            var today = DisplayDelay.Today(s.Data, s.Now, TimeZoneInfo.Local);
             if (active.Length > 0)
             {
                 var end = active.Max(r => r.SkipUntil!.Value);
                 text = T("모니터 끄기 {0}까지 미룸 · 변경", Ui.Local(end, end.ToLocalTime().Date == s.Now.ToLocalTime().Date ? "HH:mm" : "MM.dd HH:mm"));
             }
-            else if (today.Length > 0) text = T("모니터 끄기 {0} · 오늘만 미루기", Ui.Local(today[0].Due, "HH:mm"));
+            else if (DisplayDelay.Today(s.Data, s.Now, TimeZoneInfo.Local) is [var first, ..])
+                text = T("모니터 끄기 {0} · 오늘만 미루기", Ui.Local(first.Due, "HH:mm"));
         }
         bool changed = DelayOffText.Text != text;
         DelayOffText.Text = text;

@@ -181,7 +181,11 @@ public sealed partial class Coordinator
             lock(gate)
             {
                 if(fault||transient)return 500;
-                if(pending.Count>0 || State.Rules.Any(r=>r.Enabled&&!r.Calendar))return 250;
+                if(pending.Count>0)return 250;
+                // A completed after-boot condition cannot change until the next boot or an edit.
+                // Keep fast checks for pending boot deadlines, idle conditions and hotkeys.
+                foreach (var r in State.Rules)
+                    if (r.Enabled && !r.Calendar && (r.Trigger != Trigger.AfterBoot || !afterBoot.Contains(r.Id))) return 250;
                 if(queue.TryPeek(out _,out var due))return (int)Math.Clamp((due-Now).TotalMilliseconds,50,1000);
                 return 1000;
             }

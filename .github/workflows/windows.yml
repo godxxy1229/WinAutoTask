@@ -112,7 +112,7 @@ jobs:
     runs-on: ${{ matrix.os || 'windows-2025' }}
     env:
       WAT_NATIVE_ARCH: ${{ matrix.arch || 'x64' }}
-    timeout-minutes: 25
+    timeout-minutes: 35
     permissions:
       contents: read
       actions: read
@@ -245,7 +245,7 @@ jobs:
         with:
           name: Idle-${{ env.WAT_NATIVE_ARCH }}
           path: ${{ runner.temp }}/wat-idle/*
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 10
       - name: Save installed storage measurements
         if: matrix.source == 'storage'

@@ -13,7 +13,7 @@ Measurement is opt-in. Nothing is recorded unless an administrator creates `%Pro
 
 The health task reads the folder on its next run. The service reads it once at start, so restart the service (`-Restart`) to collect service counters. If the folder is removed, each process stops writing after its next failed write.
 
-Overhead when disabled is one directory check per process start and a few interlocked increments per pipe connection. When enabled, the service writes at most one line per minute. Each file stops growing at 32 MiB.
+When disabled, each service or health process checks for the folder once. Pipe counters stay off. When sampling for at least two minutes after a restart, the first 60 seconds are excluded from the steady-state service CPU and handle baseline. When enabled, the service writes at most one line per minute. Each file stops growing at 32 MiB.
 
 ## Commands
 
@@ -43,6 +43,6 @@ Run from an elevated PowerShell.
 - A growing `handles` or `private_mib` trend over 72 h is the leak signal. A single sample is not.
 - Keep the 100 s failure window in mind before changing the health interval. Compare hang recovery time, hotkey latency and operator access revocation before and after any change.
 
-## Candidate idle optimization (not applied)
+## Idle behavior
 
-The health task starts a new .NET process every minute (about 1,440 per day). Most of its CPU is runtime start and JIT of product code, because the framework assemblies are already precompiled. Publishing `WinAutoTask.Service` with `PublishReadyToRun` precompiles the product assemblies and usually reduces that startup CPU without any behaviour change. Recovery logic, intervals and the failure window stay the same. The cost is a larger service folder. Decide with an A/B run of `Measure-Idle.ps1` (`HealthCpuMsP50`, `ReconcileCpuMsTotal`, installer size) on the same runner.
+Once a boot-only rule has fired, it no longer forces a 250 ms polling interval. The service returns to the normal 1 s idle limit unless another condition or deadline needs a faster check. Changing the boot delay re-arms it. Health and recovery thresholds stay unchanged. The observer can miss very short processes, so check the missed count and compare the health log. Unavailable memory samples are blank.

@@ -137,6 +137,37 @@ public sealed partial class EngineTests
         Assert.Equal(marked.LastAgentResponse, back.LastAgentResponse);
     }
     [Fact]
+    public void SpentBootTriggerDoesNotKeepHighFrequencyChecksActive()
+    {
+        var bootRule = r with { Trigger = Trigger.AfterBoot, Minutes = 540, Action = ActionKind.MonitorOn };
+        Assert.Null(Send(Operation.Save, [bootRule]).Error);
+        Assert.Null(Send(Operation.Resume).Error);
+        Assert.Equal(250, engine.DelayMilliseconds);
+        Step(1000);
+        Assert.Equal(1000, engine.DelayMilliseconds);
+        Assert.Single(Read().History);
+        Assert.Null(Send(Operation.Save, [bootRule with { Minutes = 541 }]).Error);
+        Assert.Equal(250, engine.DelayMilliseconds);
+        for (int i = 0; i < 60; i++) Step(1000);
+        Assert.Equal(2, Read().History.Length);
+        Assert.Equal(1000, engine.DelayMilliseconds);
+        Assert.Equal(0, calls);
+    }
+
+    [Fact]
+    public void PausedStartupIsQuietButInitialFaultsAreReported()
+    {
+        var ids = new List<int>();
+        var events = new StatusEvents((_, id, _) => ids.Add(id), settleMs: 0);
+        events.Observe(new(OperatingState.Paused, "Normal", "indefinite"), 0);
+        events.Observe(new(OperatingState.Paused, "Normal", "indefinite"), 60000);
+        Assert.Empty(ids);
+        events.Observe(new(OperatingState.Normal, "Normal", "none"), 61000);
+        new StatusEvents((_, id, _) => ids.Add(id), settleMs: 0)
+            .Observe(new(OperatingState.Protected, "Protected", "low-disk"), 0);
+        Assert.Equal([200, 203], ids);
+    }
+    [Fact]
     public void LowDiskIsLoggedOnceAndItsRecoveryOnce()
     {
         Ready();

@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Controls;
 using WinAutoTask.Core;
 using WinAutoTask.Windows;
 using static WinAutoTask.Core.I18n;
@@ -43,7 +44,7 @@ public partial class MainWindow
     }
 
     bool previewingResume;
-    async Task ResumeWithPreview()
+    async Task ResumeWithPreview(bool leavingMonitorOnly = false)
     {
         if (previewingResume) return;
         previewingResume = true;
@@ -51,33 +52,43 @@ public partial class MainWindow
         {
             // Another operator can edit a schedule between polls, even while it stays paused.
             await Refresh();
-            if (CanRefresh && CanEdit && model?.Data.Paused == true) await ConfirmResume();
+            if (CanRefresh && CanEdit && model is { } view &&
+                (leavingMonitorOnly ? view.Diagnostics?.Mode == "MonitorOnly" : view.Data.Paused))
+                await ConfirmResume(view);
         }
         finally { previewingResume = false; }
     }
 
-    async Task ConfirmResume()
+    async Task ConfirmResume(Snapshot view)
     {
-        var view = model;
-        for (int round = 0; round < 3 && view is { Data.Paused: true }; round++)
+        for (int round = 0; round < 3; round++)
         {
             var preview = PreviewOf(view);
             bool risky = view.Data.Rules.Any(r => r.Enabled);
-            if (!Confirm(T("자동화 재개"), ResumeMessage(view, preview, round > 0), T("재개"), risky ? DialogTone.Warning : DialogTone.Info)) return;
+            var message = ResumeMessage(view, preview, round > 0);
+            if (view.Diagnostics?.Mode == "MonitorOnly")
+            {
+                var ok = new CheckBox { Content = new TextBlock
+                    { Text = T("원인을 확인했으며 모든 켜진 예약의 실행을 다시 허용합니다."), TextWrapping = TextWrapping.Wrap } };
+                if (!Dialogs.Confirm(this, T("정상 실행으로 복귀"), message, ok, T("복귀"))) return;
+            }
+            else if (!Confirm(T("자동화 재개"), message, T("재개"), risky ? DialogTone.Warning : DialogTone.Info)) return;
             if (!CanEdit) return;
             Snapshot? fresh;
             try { fresh = (await Transport.Call(new(Operation.Read), demo)).Localized().View; }
             catch (Exception) { fresh = null; }
             if (!CanRefresh || !CanEdit) return;
             if (fresh == null) { Info(T("처리 결과를 확인하지 못했습니다. 현재 상태를 다시 확인하세요.")); return; }
-            if (!fresh.Data.Paused) { await Refresh(true); return; }
-            if (fresh.Data.Version == view.Data.Version && PreviewOf(fresh).Same(preview))
+            if (!fresh.CanEdit || !fresh.Data.Paused && fresh.Diagnostics?.Mode != "MonitorOnly")
+            { await Refresh(true); return; }
+            if (fresh.Data.Version == view.Data.Version && fresh.Diagnostics?.Mode == view.Diagnostics?.Mode &&
+                fresh.Data.Paused == view.Data.Paused && PreviewOf(fresh).Same(preview))
             {
                 await Change(new(Operation.Resume) { Version = fresh.Data.Version });
                 return;
             }
             view = fresh;
         }
-        if (view is { Data.Paused: true }) Info(T("설정이 계속 바뀌고 있습니다. 잠시 후 다시 시도하세요."));
+        Info(T("설정이 계속 바뀌고 있습니다. 잠시 후 다시 시도하세요."));
     }
 }
