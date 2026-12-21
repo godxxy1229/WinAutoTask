@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
-    [string]$Output='artifacts\beta8',
+    [string]$Output,
+    [ValidateSet('x64','arm64')][string]$Arch='x64',
     [string]$Compiler=(Join-Path $env:LOCALAPPDATA 'WinAutoTaskBuild\Inno6\ISCC.exe')
 )
 $ErrorActionPreference='Stop'
@@ -8,13 +9,16 @@ Set-StrictMode -Version Latest
 $root=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Push-Location $root
 try {
+    if(!$Output){$Output="artifacts\beta11\$Arch"}
     $target=[IO.Path]::GetFullPath((Join-Path $root $Output))
     if(!$target.StartsWith(($root+'\artifacts\'),[StringComparison]::OrdinalIgnoreCase) -or (Test-Path -LiteralPath $target)){throw 'Choose a new directory under artifacts.'}
     if(!(Test-Path -LiteralPath $Compiler)){throw 'Install Inno Setup 6 and pass -Compiler or run scripts\Get-Compiler.ps1.'}
     [xml]$props=Get-Content -LiteralPath 'Directory.Build.props' -Raw
     $version=$props.Project.PropertyGroup.Version
-    $runtimeUrl='https://builds.dotnet.microsoft.com/dotnet/WindowsDesktop/10.0.16/windowsdesktop-runtime-10.0.16-win-x64.exe'
-    $runtimeHash='CB64D47D25E65B95D9A33ACACABC8742BF432DB2CC687E0642765566FC3A3FD3'
+    $rid="win-$Arch"
+    $runtimeUrl="https://builds.dotnet.microsoft.com/dotnet/WindowsDesktop/10.0.16/windowsdesktop-runtime-10.0.16-$rid.exe"
+    $runtimeHash=if($Arch -eq 'arm64'){'CAE8E21887118A85A315B8138E5D98DBAD261B8586C264A90FFD9A4A718D0B17'}
+        else{'CB64D47D25E65B95D9A33ACACABC8742BF432DB2CC687E0642765566FC3A3FD3'}
     if($env:GITHUB_ACTIONS -eq 'true'){
         $runtime=Join-Path $env:RUNNER_TEMP 'wat-verify-desktop-runtime.exe'
         Invoke-WebRequest -Uri $runtimeUrl -OutFile $runtime
@@ -26,12 +30,11 @@ try {
         Write-Host 'PASS Lite runtime source, signature and checksum'
     }
     & "$PSScriptRoot\Check-Resources.ps1"
-    dotnet restore WinAutoTask.slnx -r win-x64 --locked-mode
+    dotnet restore WinAutoTask.slnx --locked-mode
     if($LASTEXITCODE){throw 'Restore failed'}
     dotnet build WinAutoTask.slnx -c Release --no-restore
     if($LASTEXITCODE){throw 'Build failed'}
-    dotnet test tests/WinAutoTask.Tests -c Release --no-build --logger trx --results-directory artifacts/test-results
-    if($LASTEXITCODE){throw 'Tests failed'}
+    & "$PSScriptRoot\Test-Source.ps1" -NoBuild
     $release=Join-Path $target 'release'
     New-Item -ItemType Directory -Path $release -Force | Out-Null
     foreach($variant in 'Lite','Offline'){
@@ -41,11 +44,20 @@ try {
         # A prior UI test publishes with portable symbols for the very same RID.
         # Keep both intermediates and compiled outputs separate so incremental
         # builds cannot carry a developer's PDB paths into the installer.
-        $paths=@("-p:IntermediateOutputPath=obj/Installer/$variant/", "-p:OutputPath=bin/Installer/$variant/")
+        $paths=@("-p:IntermediateOutputPath=obj/Installer/$rid/$variant/", "-p:OutputPath=bin/Installer/$rid/$variant/")
+        $published=@{}
         foreach($name in 'Service','Agent','Desktop','Setup'){
-            dotnet publish "src/WinAutoTask.$name" -r win-x64 -c Release --self-contained $sc --no-restore -o $app -p:DebugType=None -p:DebugSymbols=false @paths
+            dotnet publish "src/WinAutoTask.$name" -r $rid -c Release --self-contained $sc --no-restore -o $app -p:DebugType=None -p:DebugSymbols=false @paths
             if($LASTEXITCODE){throw "$variant $name publish failed"}
+            foreach($dll in Get-ChildItem -LiteralPath $app -Filter '*.dll' -Recurse -File){
+                $hash=(Get-FileHash -LiteralPath $dll.FullName).Hash
+                if($published.ContainsKey($dll.FullName) -and $published[$dll.FullName] -ne $hash){
+                    throw "$name replaced $($dll.Name) with a different binary"
+                }
+                $published[$dll.FullName]=$hash
+            }
         }
+        & "$PSScriptRoot\Check-Native.ps1" -Folder $app -Arch $Arch
         foreach($part in 'Agent','Service','Desktop','Setup'){
             if(!(Test-Path -LiteralPath (Join-Path $app "WinAutoTask.$part.exe"))){throw "Missing $part"}
         }
@@ -78,17 +90,17 @@ try {
             $ver=((Get-Content (Join-Path $app 'WinAutoTask.Service.runtimeconfig.json') -Raw|ConvertFrom-Json).runtimeOptions.includedFrameworks|Where-Object name -eq Microsoft.NETCore.App).version
             if($ver -notmatch '^10\.0\.(\d+)$'){throw "Unexpected bundled runtime $ver"}
             $minPatch=[int]$Matches[1]
-            Copy-Item -LiteralPath (Join-Path $packages "microsoft.netcore.app.runtime.win-x64\$ver\THIRD-PARTY-NOTICES.TXT") -Destination (Join-Path $app 'DOTNET-NOTICES.txt')
+            Copy-Item -LiteralPath (Join-Path $packages "microsoft.netcore.app.runtime.$rid\$ver\THIRD-PARTY-NOTICES.TXT") -Destination (Join-Path $app 'DOTNET-NOTICES.txt')
         }
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot Demo.cmd) -Destination (Split-Path $app)
         Get-ChildItem -LiteralPath $app -Recurse -File | Sort-Object FullName | ForEach-Object {
             (Get-FileHash -LiteralPath $_.FullName).Hash+'  '+$_.FullName.Substring($app.Length+1)
         } | Set-Content -Encoding ascii -LiteralPath (Join-Path (Split-Path $app) 'SHA256SUMS')
-        & $Compiler '/Qp' "/DAppSource=$app" "/DSharedSource=$target\Lite\app" "/DMinSharedPatch=$minPatch" "/DOutputRoot=$release" "/DVariant=$variant" "/DRuntimeUrl=$runtimeUrl" "/DRuntimeHash=$runtimeHash" "/DAppVersion=$version" "$root\installer\WinAutoTask.iss"
+        & $Compiler '/Qp' "/DTargetArch=$Arch" "/DAppSource=$app" "/DSharedSource=$target\Lite\app" "/DMinSharedPatch=$minPatch" "/DOutputRoot=$release" "/DVariant=$variant" "/DRuntimeUrl=$runtimeUrl" "/DRuntimeHash=$runtimeHash" "/DAppVersion=$version" "$root\installer\WinAutoTask.iss"
         if($LASTEXITCODE){throw "$variant installer build failed"}
     }
-    $light=Get-Item -LiteralPath (Join-Path $release 'WinAutoTask-Setup-x64.exe')
-    $offline=Get-Item -LiteralPath (Join-Path $release 'WinAutoTask-Offline-x64.exe')
+    $light=Get-Item -LiteralPath (Join-Path $release "WinAutoTask-Setup-$Arch.exe")
+    $offline=Get-Item -LiteralPath (Join-Path $release "WinAutoTask-Offline-$Arch.exe")
     if($light.Length -gt 20000000 -or $offline.Length -le $light.Length){throw 'Installer size gate failed'}
     @($light,$offline) | ForEach-Object {(Get-FileHash -LiteralPath $_.FullName).Hash+'  '+$_.Name} |
         Set-Content -LiteralPath (Join-Path $release 'SHA256SUMS') -Encoding ascii

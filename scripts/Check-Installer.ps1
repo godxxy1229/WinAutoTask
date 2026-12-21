@@ -2,7 +2,8 @@
 #Requires -RunAsAdministrator
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Release,[ValidateSet('Setup','Offline')][string]$First='Offline',
-    [string]$Previous,[ValidateSet('0.2.0-beta.1','0.2.0-beta.2','0.2.0-beta.3','0.2.0-beta.4','0.2.0-beta.5')][string]$PreviousVersion,
+    [string]$Previous,[ValidateSet('0.2.0-beta.1','0.2.0-beta.2','0.2.0-beta.3','0.2.0-beta.4','0.2.0-beta.5','0.2.0-beta.8')][string]$PreviousVersion,
+    [ValidateSet('x64','arm64')][string]$Arch='x64',
     [switch]$CompareStorage,[switch]$AutoUpgrade)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
@@ -10,18 +11,22 @@ if($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted
 $folder=Join-Path $env:ProgramFiles WinAutoTask
 $data=Join-Path $env:ProgramData 'WinAutoTask\Data'
 if((Test-Path $folder) -or (Test-Path $data) -or (Get-Service -Name WinAutoTask -ErrorAction SilentlyContinue)){throw 'Expected clean VM'}
+if ($env:RUNNER_ARCH -ne $Arch -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $Arch) {throw 'Expected native installer runner'}
+$required=@("WinAutoTask-Setup-$Arch.exe","WinAutoTask-Offline-$Arch.exe")
 foreach($line in Get-Content -LiteralPath (Join-Path $Release 'SHA256SUMS')){
     $hash,$name=$line -split '  ',2
-    if($name -notin 'WinAutoTask-Setup-x64.exe','WinAutoTask-Offline-x64.exe' -or
+    if($name -notin $required -or
         (Get-FileHash -LiteralPath (Join-Path $Release $name)).Hash -ne $hash){throw 'Release file mismatch'}
+    $required=@($required | Where-Object {$_ -ne $name})
 }
+if($required.Count){throw 'Incomplete release manifest'}
 
 . "$PSScriptRoot\ScheduleFixture.ps1" -Installed
 function Invoke-InstallerCheck([string]$Flavor,[string]$Storage='lzx',[string]$Expected=$Storage) {
     $legacy=$Flavor -eq 'previous'
     $file=if($legacy){(Resolve-Path -LiteralPath $Previous).Path}
-        else{(Resolve-Path -LiteralPath (Join-Path $Release "WinAutoTask-$Flavor-x64.exe")).Path}
-    $version=if($legacy){$PreviousVersion}else{'0.2.0-beta.8'}
+        else{(Resolve-Path -LiteralPath (Join-Path $Release "WinAutoTask-$Flavor-$Arch.exe")).Path}
+    $version=if($legacy){$PreviousVersion}else{'0.2.0-beta.11'}
     if((Get-Item $file).VersionInfo.ProductVersion.Trim() -ne $version){throw "Wrong installer version, expected $version"}
     $log=Join-Path $env:RUNNER_TEMP "installer-$Flavor.log"
     Write-Host "Starting $Flavor installation"
@@ -42,6 +47,7 @@ function Invoke-InstallerCheck([string]$Flavor,[string]$Storage='lzx',[string]$E
     if($health.State -notin 'Ready','Running'){throw "Unexpected health check state: $($health.State)"}
     if((Get-Item (Join-Path $folder 'WinAutoTask.Service.dll')).VersionInfo.ProductVersion.Split('+')[0].Trim() -ne $version){throw "Wrong installed version, expected $version"}
     if($legacy){Write-Host "PASS installed prior version $version";return}
+    & "$PSScriptRoot\Check-Native.ps1" -Folder $folder -Arch $Arch
     if($Flavor -eq 'Setup'){$Expected='shared'}
     Test-InstalledStorage $folder $Expected
     $status=& (Join-Path $folder 'WinAutoTask.Service.exe') --check
@@ -68,7 +74,7 @@ if ($Previous) {
     else{ Invoke-InstallerCheck $First }
     Confirm-Fixture
     Test-OperationsFixture -Create
-    Write-Output "PASS cross-version upgrade $PreviousVersion to beta.8 ($First)"
+    Write-Output "PASS cross-version upgrade $PreviousVersion to beta.11 ($First)"
     Unregister-TestInstallation
     return
 }

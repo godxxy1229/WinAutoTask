@@ -43,9 +43,17 @@ jobs:
           ./scripts/Test-Source.ps1
   package:
     needs: test
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    runs-on: windows-2025
-    timeout-minutes: 25
+    if: github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, arch: x64 }
+          - { os: windows-11-arm, arch: arm64 }
+    runs-on: ${{ matrix.os }}
+    env:
+      WAT_NATIVE_ARCH: ${{ matrix.arch }}
+    timeout-minutes: 35
     permissions:
       contents: read
     steps:
@@ -59,24 +67,40 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/Get-Compiler.ps1
-          ./scripts/Test-RuntimeCheck.ps1
-          ./scripts/Build.ps1
+          ./scripts/Test-RuntimeCheck.ps1 -Arch $env:WAT_NATIVE_ARCH
+          ./scripts/Build.ps1 -Arch $env:WAT_NATIVE_ARCH
       - name: Test both languages and transport
         shell: pwsh
         run: |
-          ./scripts/Test-Package.ps1
-          ./scripts/Test-Transport.ps1 -AppDirectory artifacts/beta8/Offline/app -TraceGc
-          ./scripts/Test-Transport.ps1 -AppDirectory artifacts/beta8/Offline/app -TraceGc -TestGen0MiB 10
-          ./scripts/Test-Transport.ps1 -AppDirectory artifacts/beta8/Offline/app -TraceGc -Schedules 9
+          ./scripts/Test-Package.ps1 -Arch $env:WAT_NATIVE_ARCH
+          $app="artifacts/beta11/$env:WAT_NATIVE_ARCH/Offline/app"
+          ./scripts/Test-Transport.ps1 -AppDirectory $app -TraceGc
+          ./scripts/Test-Transport.ps1 -AppDirectory $app -TraceGc -TestGen0MiB 10
+          ./scripts/Test-Transport.ps1 -AppDirectory $app -TraceGc -Schedules 9
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        if: matrix.arch == 'arm64'
+        with:
+          ref: 0771706dddf70d5269e53ba9f687a8a5506a94e9
+          path: baseline
+          persist-credentials: false
+      - name: Migrate an isolated beta.8 x64 database into the native Arm64 service
+        if: matrix.arch == 'arm64'
+        shell: pwsh
+        run: |
+          dotnet publish baseline/src/WinAutoTask.Service -r win-x64 -c Release --self-contained true -p:RestoreLockedMode=true -o artifacts/old-service
+          if ($LASTEXITCODE) {exit 1}
+          ./scripts/Test-SandboxUpgrade.ps1 -PreviousApp artifacts/old-service -CurrentApp artifacts/beta11/arm64/Offline/app
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: Windows-x64
-          path: artifacts/beta8/release/*
+          name: Windows-${{ matrix.arch }}
+          path: artifacts/beta11/${{ matrix.arch }}/release/*
           if-no-files-found: error
           retention-days: 10
   install:
     needs: package
-    runs-on: windows-2025
+    runs-on: ${{ matrix.os || 'windows-2025' }}
+    env:
+      WAT_NATIVE_ARCH: ${{ matrix.arch || 'x64' }}
     timeout-minutes: 25
     permissions:
       contents: read
@@ -87,6 +111,10 @@ jobs:
         include:
           - { first: Setup, source: clean }
           - { first: Offline, source: clean }
+          - { first: Setup, source: clean, os: windows-11-arm, arch: arm64 }
+          - { first: Offline, source: clean, os: windows-11-arm, arch: arm64 }
+          - { first: Setup, source: beta.8 }
+          - { first: Offline, source: beta.8 }
           - { first: Setup, source: beta.1 }
           - { first: Offline, source: beta.2 }
           - { first: Setup, source: beta.3 }
@@ -110,7 +138,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh run download $env:GITHUB_RUN_ID --name Windows-x64 --dir candidate
+        run: gh run download $env:GITHUB_RUN_ID --name "Windows-$env:WAT_NATIVE_ARCH" --dir candidate
       - name: Resolve upgrade baseline
         id: baseline
         if: startsWith(matrix.source, 'beta.')
@@ -127,6 +155,7 @@ jobs:
             'beta.3' = 'c31cd207d4c560f5fe2721d6bbb1ed5118dc5cec'
             'beta.4' = 'f5f72ee75c68023e6296059a597d2b621f182e12'
             'beta.5' = 'ed68903bafa034839bf716d667d600d0e0aa9dab'
+            'beta.8' = '0771706dddf70d5269e53ba9f687a8a5506a94e9'
           }
           $source = $env:SOURCE
           if (!$revisions.ContainsKey($source)) { throw 'Unknown upgrade source' }
@@ -140,6 +169,10 @@ jobs:
             return
           }
           $hashes = @{
+            'beta.8' = @{
+              Setup = '2fcea97d02e9f8708679c16c264cedb9485e79ad04ae2a276c1ccd0a5a92b0e2'
+              Offline = '56f040a9db43440d3f3fbd499d4b37aa3822db96647b82dfdddbb5ecbee2c0a8'
+            }
             'beta.1' = @{ Offline = '2527651143d2bafba4d562a922a9f78663e327a65ccbaf98341778726fe14c30' }
             'beta.3' = @{
               Setup = 'af693f92778c2384b6a6d80db37a6dab3b9583a09c8d5d47c1c57db921e5aa3e'
@@ -179,7 +212,7 @@ jobs:
           STORAGE: ${{ matrix.storage }}
           BASELINE: ${{ steps.baseline.outputs.installer }}
         run: |
-          $options = @{ Release = 'candidate'; First = $env:FIRST }
+          $options = @{ Release = 'candidate'; First = $env:FIRST; Arch = $env:WAT_NATIVE_ARCH }
           if ($env:STORAGE -eq 'auto') { $options.AutoUpgrade = $true }
           if ($env:SOURCE -eq 'storage') {
               $options.CompareStorage = $true
@@ -199,6 +232,10 @@ jobs:
           retention-days: 30
   provenance:
     needs: install
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      matrix:
+        arch: [x64, arm64]
     runs-on: windows-2025
     timeout-minutes: 10
     permissions:
@@ -210,7 +247,7 @@ jobs:
       - name: Download tested files
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh run download $env:GITHUB_RUN_ID --repo $env:GITHUB_REPOSITORY --name Windows-x64 --dir candidate
+        run: gh run download $env:GITHUB_RUN_ID --repo $env:GITHUB_REPOSITORY --name Windows-${{ matrix.arch }} --dir candidate
       - name: Attest tested installers
         uses: actions/attest-build-provenance@43d14bc2b83dec42d39ecae14e916627a18bb661 # v3
         with:

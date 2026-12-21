@@ -1,5 +1,6 @@
 [CmdletBinding()]
-param([string]$Compiler=(Join-Path $env:LOCALAPPDATA 'WinAutoTaskBuild\Inno6\ISCC.exe'))
+param([string]$Compiler=(Join-Path $env:LOCALAPPDATA 'WinAutoTaskBuild\Inno6\ISCC.exe'),
+    [ValidateSet('x64','arm64')][string]$Arch='x64')
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 
@@ -145,7 +146,7 @@ end;
 $script=Join-Path $out 'page.iss'
 Set-Content -LiteralPath $script -Value $test -Encoding utf8BOM
 foreach($flavor in 'Lite','Offline'){
-    & $Compiler '/Q' "/O$out" "/F$flavor" "/DVariant=$flavor" $script
+    & $Compiler '/Q' "/O$out" "/F$flavor" "/DVariant=$flavor" "/DTargetArch=$Arch" $script
     if($LASTEXITCODE){throw "Failed to compile $flavor page"}
     foreach($lang in 'korean','english'){
         $log=Join-Path $out "$flavor-$lang.log"

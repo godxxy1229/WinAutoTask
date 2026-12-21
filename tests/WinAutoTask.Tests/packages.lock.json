@@ -436,6 +436,7 @@
       "winautotask.setup": {
         "type": "Project",
         "dependencies": {
+          "System.Diagnostics.EventLog": "[10.0.16, )",
           "TaskScheduler": "[2.12.2, )"
         }
       },

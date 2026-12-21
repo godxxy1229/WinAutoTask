@@ -6,6 +6,8 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="TaskScheduler" Version="2.12.2" />
+    <!-- Setup shares the service folder. Align TaskScheduler's transitive dependency. -->
+    <PackageReference Include="System.Diagnostics.EventLog" Version="10.0.16" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="WinAutoTask.Tests" />

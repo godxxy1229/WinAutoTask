@@ -1,5 +1,6 @@
 [CmdletBinding()]
-param([string]$Output='artifacts\beta8')
+param([string]$Output,[ValidateSet('x64','arm64')][string]$Arch='x64')
+if(!$Output){$Output="artifacts\beta11\$Arch"}
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 $prev=$env:WAT_TEST_LANGUAGE
@@ -8,7 +9,9 @@ try {
     $target=(Resolve-Path -LiteralPath $Output).Path
     $out=Join-Path (Get-Location) ('artifacts\smoke-'+[guid]::NewGuid().ToString('N'))
     $harness=Join-Path $out 'runner'
-    dotnet publish tests/WinAutoTask.UiChecks -c Release -r win-x64 --self-contained true -p:RestoreLockedMode=true -o $harness
+    dotnet restore tests/WinAutoTask.UiChecks --locked-mode
+    if($LASTEXITCODE){throw 'UI harness restore failed'}
+    dotnet publish tests/WinAutoTask.UiChecks -c Release -r win-$Arch --self-contained true --no-restore -o $harness
     if($LASTEXITCODE){throw 'UI harness publish failed'}
     foreach($flavor in 'Lite','Offline'){
         $app=Join-Path $target "$flavor\app"

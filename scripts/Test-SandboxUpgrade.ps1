@@ -4,7 +4,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$PreviousApp,
-    [string]$CurrentApp='artifacts\beta8\Offline\app'
+    [string]$CurrentApp='artifacts\beta11\x64\Offline\app',
+    [ValidateSet('0.2.0-beta.5','0.2.0-beta.8')][string]$PreviousVersion='0.2.0-beta.8'
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -47,20 +48,20 @@ $artifacts = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\artifacts')
 $name = 'upgrade-test-' + $profileId.ToString('N')
 $tempRoot = New-Item -ItemType Directory -Path (Join-Path $artifacts $name)
 try {
-    Invoke-TestEngine $PreviousApp '0.2.0-beta.5' {
+    Invoke-TestEngine $PreviousApp $PreviousVersion {
         New-Fixture
         $null = Invoke-ScheduleRequest @{Op='Backup'}
     }
-    Invoke-TestEngine $CurrentApp '0.2.0-beta.8' {
+    Invoke-TestEngine $CurrentApp '0.2.0-beta.11' {
         Confirm-Fixture
         Restore-TestSnapshot
-        Write-Output 'PASS beta.5 profile opened and beta.5 snapshot restored on beta.8'
+        Write-Output "PASS $PreviousVersion profile opened and snapshot restored on beta.11"
         Test-OperationsFixture -Create
     }
-    Invoke-TestEngine $CurrentApp '0.2.0-beta.8' {
+    Invoke-TestEngine $CurrentApp '0.2.0-beta.11' {
         Test-OperationsFixture
         Restore-TestSnapshot
-        Write-Output 'PASS beta.8 restart, migration and pre-replacement restore'
+        Write-Output 'PASS beta.11 restart, migration and pre-replacement restore'
     }
 } finally {
     $path = (Resolve-Path -LiteralPath $tempRoot.FullName).Path

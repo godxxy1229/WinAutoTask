@@ -1,7 +1,7 @@
 ﻿; WinAutoTask machine-wide installer (Inno Setup 6.4 or later).
 ; Compile with:
 ;   ISCC /DAppSource=<absolute app folder> /DOutputRoot=<absolute output folder> /DVariant=Lite|Offline
-;        /DRuntimeUrl=<official .NET 10 Desktop Runtime x64 URL> /DRuntimeHash=<sha256> /DAppVersion=0.2.0-beta.8 WinAutoTask.iss
+;        /DRuntimeUrl=<official .NET 10 Desktop Runtime URL> /DTargetArch=<x64|arm64> /DRuntimeHash=<sha256> /DAppVersion=0.2.0-beta.11 WinAutoTask.iss
 ; RuntimeUrl and RuntimeHash are required only for the Lite variant.
 ; Offline also requires /DSharedSource=<Lite app folder> /DMinSharedPatch=<bundled patch>.
 ; The interactive runtime check reads only local folders and the registry. Setup downloads nothing
@@ -9,6 +9,16 @@
 
 #if Ver < EncodeVer(6, 4, 0)
   #error Inno Setup 6.4 or later is required.
+#endif
+#ifndef TargetArch
+  #error Pass /DTargetArch=x64 or /DTargetArch=arm64
+#endif
+#if TargetArch == "arm64"
+  #define AllowedOS "arm64"
+#elif TargetArch == "x64"
+  #define AllowedOS "x64os"
+#else
+  #error Unrecognized target architecture
 #endif
 #ifndef AppSource
   #error Define AppSource as the absolute folder that contains the published application.
@@ -20,7 +30,7 @@
   #define Variant "Lite"
 #endif
 #ifndef AppVersion
-  #define AppVersion "0.2.0-beta.8"
+  #define AppVersion "0.2.0-beta.11"
 #endif
 #if Variant == "Lite"
   #ifndef RuntimeUrl
@@ -37,8 +47,8 @@
   #endif
   ; Display only. Falls back to the major version if the URL has an unexpected shape.
   #define RuntimeTail Copy(RuntimeUrl, Pos("windowsdesktop-runtime-", RuntimeUrl) + 23)
-  #if Pos("windowsdesktop-runtime-10.0.", RuntimeUrl) > 0 && Pos("-win-x64", RuntimeTail) > 6
-    #define RuntimeVersion Copy(RuntimeTail, 1, Pos("-win-x64", RuntimeTail) - 1)
+  #if Pos("windowsdesktop-runtime-10.0.", RuntimeUrl) > 0 && Pos("-win-" + TargetArch, RuntimeTail) > 6
+    #define RuntimeVersion Copy(RuntimeTail, 1, Pos("-win-" + TargetArch, RuntimeTail) - 1)
   #else
     #define RuntimeVersion "10"
   #endif
@@ -48,7 +58,7 @@
   #else
     #define RuntimeHost RuntimeHostTail
   #endif
-  #define OutputName "WinAutoTask-Setup-x64"
+  #define OutputName "WinAutoTask-Setup-" + TargetArch
 #elif Variant == "Offline"
   #ifndef SharedSource
     #error The Offline variant requires SharedSource.
@@ -62,7 +72,7 @@
   #if !FileExists(AddBackslash(SharedSource) + "WinAutoTask.Setup.exe") || FileExists(AddBackslash(SharedSource) + "coreclr.dll")
     #error SharedSource must contain the framework-dependent app.
   #endif
-  #define OutputName "WinAutoTask-Offline-x64"
+  #define OutputName "WinAutoTask-Offline-" + TargetArch
 #else
   #error Variant must be Lite or Offline.
 #endif
@@ -110,9 +120,13 @@ DisableDirPage=yes
 UsePreviousAppDir=no
 DisableProgramGroupPage=yes
 AlwaysShowDirOnReadyPage=yes
-ArchitecturesAllowed=x64os
-ArchitecturesInstallIn64BitMode=x64os
+ArchitecturesAllowed={#AllowedOS}
+ArchitecturesInstallIn64BitMode={#AllowedOS}
+#if TargetArch == "arm64"
+MinVersion=10.0.22000
+#else
 MinVersion=10.0.17763
+#endif
 PrivilegesRequired=admin
 OutputDir={#OutputRoot}
 OutputBaseFilename={#OutputName}
@@ -138,8 +152,8 @@ Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"
 ; as "Installed", "Uses", "Adds", "Keeps", "Download" and "Note".
 english.RtTitle=Runtime check
 korean.RtTitle=런타임 확인
-english.RtWhy=WinAutoTask is built on .NET 10, so it needs the .NET 10 Desktop Runtime (x64).
-korean.RtWhy=WinAutoTask는 .NET 10 기반이므로 .NET 10 데스크톱 런타임(x64)이 필요합니다.
+english.RtWhy=WinAutoTask is built on .NET 10, so it needs the .NET 10 Desktop Runtime ({#TargetArch}).
+korean.RtWhy=WinAutoTask는 .NET 10 기반이므로 .NET 10 데스크톱 런타임({#TargetArch})이 필요합니다.
 english.RtCheckAgain=Check again
 korean.RtCheckAgain=다시 확인
 english.RtKeyInstalled=Installed
@@ -154,10 +168,10 @@ english.RtKeyDownload=Download
 korean.RtKeyDownload=다운로드
 english.RtKeyNote=Note
 korean.RtKeyNote=참고
-english.RtFound=.NET Desktop Runtime %1 (x64)
-korean.RtFound=.NET 데스크톱 런타임 %1 (x64)
-english.RtNoneFound=No .NET Desktop Runtime (x64)
-korean.RtNoneFound=.NET 데스크톱 런타임(x64) 없음
+english.RtFound=.NET Desktop Runtime %1 ({#TargetArch})
+korean.RtFound=.NET 데스크톱 런타임 %1 ({#TargetArch})
+english.RtNoneFound=No .NET Desktop Runtime ({#TargetArch})
+korean.RtNoneFound=.NET 데스크톱 런타임({#TargetArch}) 없음
 english.RtAppShared=%1 using installed .NET
 korean.RtAppShared=%1, 설치된 .NET 사용
 english.RtAppBundled=%1 with its own %2
@@ -185,14 +199,14 @@ korean.ReadyKeeps=설치된 .NET 버전은 그대로 유지
 #if Variant == "Lite"
 english.RtDownloadNone=None
 korean.RtDownloadNone=없음
-english.RtAddsDownload=.NET 10 Desktop Runtime %1 (x64) for all users. It stays if WinAutoTask is removed.
-korean.RtAddsDownload=모든 사용자용 .NET 10 데스크톱 런타임 %1 (x64). WinAutoTask를 제거해도 남습니다.
+english.RtAddsDownload=.NET 10 Desktop Runtime %1 ({#TargetArch}) for all users. It stays if WinAutoTask is removed.
+korean.RtAddsDownload=모든 사용자용 .NET 10 데스크톱 런타임 %1 ({#TargetArch}). WinAutoTask를 제거해도 남습니다.
 english.RtDownloadFrom=From %1 only after you allow it. Setup checks the SHA-256 hash and Microsoft signature.
 korean.RtDownloadFrom=허용한 경우에만 %1에서 내려받고 SHA-256 해시와 Microsoft 서명을 확인합니다.
 english.RtApprove=Download and install .NET %1 from Microsoft
 korean.RtApprove=Microsoft에서 .NET %1 버전을 내려받아 설치
-english.RtApproveHint=Allow the download to continue, or use WinAutoTask-Offline-x64.exe.
-korean.RtApproveHint=계속하려면 다운로드를 허용하거나 WinAutoTask-Offline-x64.exe를 사용하세요.
+english.RtApproveHint=Allow the download to continue, or use WinAutoTask-Offline-{#TargetArch}.exe.
+korean.RtApproveHint=계속하려면 다운로드를 허용하거나 WinAutoTask-Offline-{#TargetArch}.exe를 사용하세요.
 english.RtNoteNewerPatch=Microsoft has released a newer patch, .NET %1.
 korean.RtNoteNewerPatch=Microsoft에서 더 최신 패치인 .NET %1 버전을 배포했습니다.
 english.ReadyDownload=Download .NET %1 from Microsoft and install it for all users
@@ -250,8 +264,8 @@ english.OperatorHint=Check the signed-in account below. To choose another user, 
 korean.OperatorHint=아래 계정이 예약을 관리할 사용자인지 확인하세요. 다른 사용자는 PC이름\계정 또는 도메인\계정으로 입력하세요. 프로그램 실행과 PC 종료를 예약할 수 있으므로 신뢰하는 사용자만 지정하세요. 기존 운영자 권한은 유지됩니다.
 english.RollbackFailed=Installation and automatic rollback failed. Check the service, tasks and backup before retrying.%n%n%1
 korean.RollbackFailed=설치와 자동 복원에 실패했습니다. 다시 시도하기 전에 서비스, 작업 및 백업을 확인하세요.%n%n%1
-english.HelperMissing=The setup helper could not start. Check the installation files and .NET 10 Desktop Runtime (x64), or repair with the Offline installer.
-korean.HelperMissing=설치 도우미를 시작하지 못했습니다. 설치 파일과 .NET 10 데스크톱 런타임(x64)을 확인하거나 오프라인 설치 파일로 복구하세요.
+english.HelperMissing=The setup helper could not start. Check the installation files and .NET 10 Desktop Runtime ({#TargetArch}), or repair with the Offline installer.
+korean.HelperMissing=설치 도우미를 시작하지 못했습니다. 설치 파일과 .NET 10 데스크톱 런타임({#TargetArch})을 확인하거나 오프라인 설치 파일로 복구하세요.
 english.HelperReview=Setup stopped because an existing file, folder, service or scheduled task needs administrator review. Nothing was changed outside WinAutoTask. See %1 for details.
 korean.HelperReview=기존 파일, 폴더, 서비스 또는 예약 작업을 관리자가 확인해야 하므로 설치를 중단했습니다. WinAutoTask 외의 항목은 변경하지 않았습니다. 자세한 내용은 %1에서 확인하세요.
 english.HelperElevation=This setup must run as an administrator on 64-bit Windows.
@@ -261,10 +275,10 @@ korean.HelperFailed=WinAutoTask 설치 단계가 실패했습니다(코드 %1). 
 english.ExtractFailed=Setup could not unpack its own files, so WinAutoTask was not changed. Download the installer again and retry.%n%n%1
 korean.ExtractFailed=설치 파일의 내용을 풀지 못해 WinAutoTask를 변경하지 않았습니다. 설치 파일을 다시 받아 실행하세요.%n%n%1
 #if Variant == "Lite"
-english.RuntimeMissing=WinAutoTask needs the .NET 10 Desktop Runtime (x64), and it was not found.%n%nDownload it from Microsoft, verify it and install it for all users now? Installed .NET versions stay as they are.
-korean.RuntimeMissing=WinAutoTask 실행에 필요한 .NET 10 데스크톱 런타임(x64)을 찾지 못했습니다.%n%nMicrosoft에서 내려받아 확인한 뒤 모든 사용자용으로 설치할까요? 설치된 .NET 버전은 그대로 유지됩니다.
-english.RuntimeTitle=Preparing .NET 10 Desktop Runtime (x64)
-korean.RuntimeTitle=.NET 10 데스크톱 런타임(x64) 준비
+english.RuntimeMissing=WinAutoTask needs the .NET 10 Desktop Runtime ({#TargetArch}), and it was not found.%n%nDownload it from Microsoft, verify it and install it for all users now? Installed .NET versions stay as they are.
+korean.RuntimeMissing=WinAutoTask 실행에 필요한 .NET 10 데스크톱 런타임({#TargetArch})을 찾지 못했습니다.%n%nMicrosoft에서 내려받아 확인한 뒤 모든 사용자용으로 설치할까요? 설치된 .NET 버전은 그대로 유지됩니다.
+english.RuntimeTitle=Preparing .NET 10 Desktop Runtime ({#TargetArch})
+korean.RuntimeTitle=.NET 10 데스크톱 런타임({#TargetArch}) 준비
 english.RuntimeDownload=Downloading the runtime from Microsoft and checking the file.
 korean.RuntimeDownload=Microsoft에서 런타임을 내려받고 파일을 확인합니다.
 english.RuntimeCanceled=Download canceled. Select Install to try again.
@@ -273,14 +287,14 @@ english.RuntimeNext=WinAutoTask setup will continue automatically.
 korean.RuntimeNext=이 단계가 끝나면 WinAutoTask 설치가 자동으로 이어집니다.
 english.RuntimeChecking=Verifying the Microsoft signature…
 korean.RuntimeChecking=Microsoft 디지털 서명을 확인하는 중입니다…
-english.RuntimeInstalling=Installing .NET 10 Desktop Runtime (x64)…
-korean.RuntimeInstalling=.NET 10 데스크톱 런타임(x64)을 설치하는 중입니다…
+english.RuntimeInstalling=Installing .NET 10 Desktop Runtime ({#TargetArch})…
+korean.RuntimeInstalling=.NET 10 데스크톱 런타임({#TargetArch})을 설치하는 중입니다…
 english.RuntimeWait=This may take a few minutes. Please keep this window open.
 korean.RuntimeWait=몇 분 정도 걸릴 수 있습니다. 이 창을 닫지 말고 기다려 주세요.
 english.RuntimeConfirming=Checking that the runtime is ready…
 korean.RuntimeConfirming=런타임 설치 결과를 확인하는 중입니다…
-english.RuntimeDeclined=The .NET 10 Desktop Runtime (x64) is required. Install it or use WinAutoTask-Offline-x64.exe, then run setup again. For an unattended download, add /DownloadRuntime=yes.
-korean.RuntimeDeclined=.NET 10 데스크톱 런타임(x64)이 필요합니다. 런타임을 설치하거나 WinAutoTask-Offline-x64.exe를 사용한 뒤 설치를 다시 실행하세요. 무인 설치에서 내려받으려면 /DownloadRuntime=yes를 추가하세요.
+english.RuntimeDeclined=The .NET 10 Desktop Runtime ({#TargetArch}) is required. Install it or use WinAutoTask-Offline-{#TargetArch}.exe, then run setup again. For an unattended download, add /DownloadRuntime=yes.
+korean.RuntimeDeclined=.NET 10 데스크톱 런타임({#TargetArch})이 필요합니다. 런타임을 설치하거나 WinAutoTask-Offline-{#TargetArch}.exe를 사용한 뒤 설치를 다시 실행하세요. 무인 설치에서 내려받으려면 /DownloadRuntime=yes를 추가하세요.
 english.RuntimeDownloadFailed=The .NET runtime could not be downloaded or did not pass the SHA-256 check.%n%n%1
 korean.RuntimeDownloadFailed=.NET 런타임을 내려받지 못했거나 SHA-256 확인을 통과하지 못했습니다.%n%n%1
 english.RuntimeUntrusted=The downloaded .NET runtime installer does not have a valid Microsoft signature, so it was not started.
@@ -323,7 +337,7 @@ const
   AppShared = 1;
   AppBundled = 2;
 #if Variant == "Lite"
-  RuntimeName = 'windowsdesktop-runtime-win-x64.exe';
+  RuntimeName = 'windowsdesktop-runtime-win-{#TargetArch}.exe';
   TargetRuntime = '{#RuntimeVersion}';
   RuntimeHost = '{#RuntimeHost}';
 #else
@@ -421,7 +435,7 @@ var
   Location: String;
 begin
   Result := ExpandConstant('{commonpf64}\dotnet');
-  if not RegQueryStringValue(HKLM32, 'SOFTWARE\dotnet\Setup\InstalledVersions\x64', 'InstallLocation', Location) then
+  if not RegQueryStringValue(HKLM32, 'SOFTWARE\dotnet\Setup\InstalledVersions\{#TargetArch}', 'InstallLocation', Location) then
     Exit;
   if Location = '' then
     Exit;
@@ -581,7 +595,7 @@ begin
     RtCurrent := AppShared;
 end;
 
-{ Lists every x64 Desktop Runtime for display, including other major versions such as 8. }
+{ Lists every native Desktop Runtime for display, including other major versions such as 8. }
 procedure ScanRuntimes;
 var
   Root, Dir, List: String;
@@ -622,7 +636,7 @@ begin
   for I := 0 to Count - 1 do
     List := List + ' ' + RtVersions[I];
   if List = '' then List := ' none';
-  Log('Desktop Runtime x64 found:' + List + '. Usable: ' + IntToStr(Ord(RtUsable)) +
+  Log('Desktop Runtime {#TargetArch} found:' + List + '. Usable: ' + IntToStr(Ord(RtUsable)) +
     '. Current app runtime: ' + IntToStr(RtCurrent));
 end;
 
