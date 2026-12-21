@@ -45,6 +45,9 @@ public sealed record Schedule
     public string? CalendarDates { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DateTimeOffset? SkipUntil { get; init; }
+    // A physical screen ID from DisplayTargets for monitor actions. Null keeps the all-screen command and the format-1 layout.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Display { get; init; }
     [JsonIgnore] public bool Calendar => Trigger is Trigger.Weekly or Trigger.EveryNDays or Trigger.Once;
     [JsonIgnore]
     public bool Power => Action is ActionKind.Shutdown or ActionKind.Restart or ActionKind.LogOff
@@ -140,7 +143,11 @@ public sealed record Diagnostics(string Mode, string Detail, long UptimeSeconds,
     DateTimeOffset? LastRecovery = null, DateTimeOffset? LastDisplayRecovery = null);
 public sealed record Snapshot(State Data, DateTimeOffset Started, DateTimeOffset Now, bool Demo, bool CanEdit,
     bool AgentOnline, string[] Issues, Entry[] History, string DisplayId, int ExternalCount, string? AgentError, bool ClockHold = false, Diagnostics? Diagnostics = null,
-    Incidents? Attention = null, LastEdit[]? Edits = null);
+    Incidents? Attention = null, LastEdit[]? Edits = null,
+    // Requested end of a timed pause that is overdue because the tray has not confirmed the paused generation.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? ResumeWaitingSince = null,
+    // Last tray check-in seen by this service instance.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? LastAgentResponse = null);
 public sealed record Request(Operation Op)
 {
     public Guid RequestId { get; init; } = Guid.NewGuid();

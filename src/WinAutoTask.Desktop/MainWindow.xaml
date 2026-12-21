@@ -281,15 +281,25 @@
      </StackPanel>
      <WrapPanel VerticalAlignment="Center">
       <TextBlock x:Name="PageTitle" Text="{l:T 홈}" FontWeight="SemiBold" FontSize="24" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level1"/>
-      <TextBlock x:Name="PausedLabel" Visibility="Collapsed" FontWeight="SemiBold" Margin="10,4,0,0" VerticalAlignment="Center" Foreground="{DynamicResource Alert}" Text="{l:T '일시 중지'}" AutomationProperties.LiveSetting="Polite"/>
      </WrapPanel>
     </DockPanel>
+    <!-- One line, only when something changes what runs. The same text on every page and at every width. -->
+    <Border x:Name="StateLine" Visibility="Collapsed" Background="{DynamicResource Hint}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="6"
+     Padding="12,6" Margin="0,-6,0,12" HorizontalAlignment="Left" Focusable="True" FocusVisualStyle="{StaticResource KeyboardRing}"
+     AutomationProperties.LiveSetting="Polite" AutomationProperties.ItemType="{l:T '자동화 상태'}">
+     <DockPanel>
+      <TextBlock x:Name="StateGlyph" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE7BA;" FontSize="14" Foreground="{DynamicResource Alert}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+      <TextBlock x:Name="StateText" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+     </DockPanel>
+    </Border>
     <Border x:Name="Warning" Background="{DynamicResource Hint}" CornerRadius="8" Padding="16,12" Margin="0,0,0,12" Visibility="Collapsed">
      <DockPanel>
       <Button DockPanel.Dock="Right" x:Name="Retry" Content="{l:T '다시 확인'}" Click="RetryClick" Margin="10,0,0,0"/>
       <TextBlock x:Name="WarningText" AutomationProperties.LiveSetting="Assertive" TextWrapping="Wrap" VerticalAlignment="Center"/>
      </DockPanel>
     </Border>
+    <!-- Reserved for the automatic resume hold. Filled by UpdateResumeHold. -->
+    <TextBlock x:Name="ResumeHold" Visibility="Collapsed" TextWrapping="Wrap" Margin="0,0,0,12" AutomationProperties.LiveSetting="Polite"/>
     <StackPanel x:Name="Home">
      <!-- One next step at most: tray, permission, paused with schedules on, or every schedule off. -->
      <Border x:Name="NextStepCard" Style="{StaticResource Panel}" Margin="0,0,0,16" Visibility="Collapsed" AutomationProperties.Name="{l:T '다음 단계'}">
@@ -345,6 +355,11 @@
         <TextBlock x:Name="NextHeading" Style="{StaticResource Sub}" Text="{l:T '다음 예약'}"/>
         <TextBlock x:Name="NextTime" Text="—" FontSize="23" Foreground="{DynamicResource Blue}" FontWeight="SemiBold" Margin="0,5,0,3"/>
         <TextBlock x:Name="NextName" Style="{StaticResource Sub}"/>
+        <!-- Working late: postpone only today's display-off runs. Hidden when none is left today. -->
+        <Button x:Name="DelayOff" Visibility="Collapsed" HorizontalAlignment="Left" Foreground="{DynamicResource Blue}"
+         Padding="6,4" Margin="-6,4,0,0" Background="Transparent" BorderThickness="0" Click="DelayOffClick">
+         <TextBlock x:Name="DelayOffText" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+        </Button>
        </StackPanel>
       </Border>
      </UniformGrid>
@@ -392,6 +407,7 @@
        <Button x:Name="EditButton" Content="{l:T 편집}" Click="EditClick" Margin="2" ToolTip="{l:T '선택한 예약 한 건을 편집합니다.'}"/>
        <Button x:Name="CopyButton" Content="{l:T 복제}" Click="CopyClick" Margin="2" ToolTip="{l:T '선택한 예약을 꺼진 사본으로 복제합니다.'}"/>
        <Button x:Name="SkipButton" Content="{l:T '건너뛰기'}" Click="ListSkip" Margin="2"/>
+       <Button x:Name="DayOffButton" Content="{l:T '휴무일 지정'}" Click="DayOffClick" Loaded="DayOffLoaded" Margin="2" Visibility="Collapsed" ToolTip="{l:T '선택한 예약에 같은 휴무일을 한 번에 지정합니다.'}"/>
        <Button x:Name="SelectedOn" Content="{l:T 켜기}" Click="SelectedOnClick" Margin="2" ToolTip="{l:T '선택한 예약 중 꺼진 예약을 켭니다.'}"/>
        <Button x:Name="SelectedOff" Content="{l:T 끄기}" Click="SelectedOffClick" Margin="2" ToolTip="{l:T '선택한 예약 중 켜진 예약을 끕니다.'}"/>
        <Button x:Name="DeleteButton" Content="{l:T 삭제}" Click="DeleteClick" Margin="2" ToolTip="{l:T '선택한 예약을 삭제합니다.'}"/>
@@ -479,14 +495,19 @@
        <TextBlock x:Name="ConfigInfo" Style="{StaticResource Sub}" Margin="0,8,0,14"/>
         <TextBlock x:Name="InstallInfo" Style="{StaticResource Sub}" Margin="0,-6,0,14" TextWrapping="Wrap"/>
        <StackPanel x:Name="Prefs">
-        <WrapPanel><TextBlock Text="{l:T '시작 대기 (초)'}" VerticalAlignment="Center" Margin="0,0,16,0"/><TextBox x:Name="Delay" Width="98" AutomationProperties.Name="{l:T '시작 대기 (초)'}"/></WrapPanel>
+        <WrapPanel><TextBlock Text="{l:T '시작 대기 (초)'}" VerticalAlignment="Center" Margin="0,0,16,0"/><TextBox x:Name="Delay" Width="98" TextChanged="DelayEdited" AutomationProperties.Name="{l:T '시작 대기 (초)'}"/></WrapPanel>
         <TextBlock Style="{StaticResource Sub}" Margin="0,4,0,10" Text="{l:T '서비스가 시작된 뒤 이 시간 안에 예정된 시각 예약은 건너뜁니다.'}"/>
-        <CheckBox x:Name="DoubleClick" Content="{l:T '트레이 더블클릭으로 일시 중지 또는 재개 확인'}"/>
-        <CheckBox x:Name="EarlyNotice" Content="{l:T '종료·재시작 10분 전 알림'}"/>
-        <CheckBox x:Name="IgnoreKana" Content="{l:T '단축키에서 한영 전환 키 제외'}"/>
-        <CheckBox x:Name="RecoverMonitor"><TextBlock TextWrapping="Wrap" Text="{l:T 'PC 부팅·절전 복귀 시 모니터 상태 복구'}"/></CheckBox>
+        <CheckBox x:Name="DoubleClick" Click="SettingsEdited" Content="{l:T '트레이 더블클릭으로 일시 중지 또는 재개 확인'}"/>
+        <CheckBox x:Name="EarlyNotice" Click="SettingsEdited" Content="{l:T '종료·재시작 10분 전 알림'}"/>
+        <CheckBox x:Name="IgnoreKana" Click="SettingsEdited" Content="{l:T '단축키에서 한영 전환 키 제외'}"/>
+        <CheckBox x:Name="RecoverMonitor" Click="SettingsEdited"><TextBlock TextWrapping="Wrap" Text="{l:T 'PC 부팅·절전 복귀 시 모니터 상태 복구'}"/></CheckBox>
         <TextBlock Style="{StaticResource Sub}" Margin="30,2,0,6" TextWrapping="Wrap" Text="{l:T '설정·재개 이후 최근 24시간의 마지막 반복 예약에 맞춥니다. 입력이 감지되거나 확인되지 않으면 화면을 끄지 않습니다.'}"/>
-        <Button x:Name="SavePrefs" Content="{l:T '설정 저장'}" HorizontalAlignment="Left" Margin="0,10,0,0" Click="SaveSettings"/>
+        <TextBlock x:Name="DraftNote" Visibility="Collapsed" TextWrapping="Wrap" Margin="0,10,0,0" FontWeight="SemiBold" Foreground="{DynamicResource Blue}" AutomationProperties.LiveSetting="Polite"/>
+        <WrapPanel Margin="0,6,0,0">
+         <Button x:Name="SavePrefs" Content="{l:T '설정 저장'}" Style="{DynamicResource AccentButtonStyle}" MinHeight="36" Padding="14,6" Margin="0,4,8,4" IsEnabled="False" Click="SaveSettings"/>
+         <Button x:Name="DiscardPrefs" Content="{l:T '변경 취소'}" Margin="0,4,8,4" Visibility="Collapsed" Click="DiscardSettings"/>
+         <Button x:Name="TakeLatest" Content="{l:T '최신 값 불러오기'}" Margin="0,4,8,4" Visibility="Collapsed" Click="TakeLatestSettings"/>
+        </WrapPanel>
        </StackPanel>
       </StackPanel>
      </Border>
@@ -538,6 +559,8 @@
         </Border>
        </UniformGrid>
        <TextBlock x:Name="UptimeInfo" Style="{StaticResource Sub}" Margin="0,14,0,0" LineHeight="23"/>
+       <TextBlock x:Name="PlatformInfo" Style="{StaticResource Sub}" Margin="0,8,0,0" TextWrapping="Wrap"
+                  LineHeight="23" IsVisibleChanged="ShowPlatformInfo"/>
       </StackPanel>
      </Border>
      <Border x:Name="RecoveryCard" Style="{StaticResource Panel}" Margin="0,14,0,0">

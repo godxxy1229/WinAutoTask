@@ -34,14 +34,14 @@ public partial class MainWindow
         {
             var reply = (await Transport.Call(request with { Version = request.Version < 0 ? viewVersion : request.Version }, demo, 12000)).Localized();
             if (reply.Error != null) Info(reply.Error);
-            else { ok = true; configVersion = -1; }
+            else ok = true;
         }
         catch (Exception) { Info(T("처리 결과를 확인하지 못했습니다. 현재 상태를 다시 확인하세요.")); }
         finally { working = false; await Refresh(true); Controls(); }
         return ok;
     }
     void InstallHelp(object sender, RoutedEventArgs e) => Info(
-        T("모의 예약과 실제 서비스는 분리됩니다.\n\n실제 사용은 WinAutoTask-Setup-x64.exe 또는 오프라인 설치 파일을 실행하세요. 설치가 끝나면 시작 메뉴에서 WinAutoTask를 여세요.\n\n모의 설정을 옮기려면 설정에서 JSON으로 내보낸 뒤 실제 모드에서 가져오세요."), T("설치 안내"));
+        T("모의 예약과 실제 서비스는 분리됩니다.\n\n실제 사용은 이 PC의 아키텍처(x64 또는 Arm64)에 맞는 WinAutoTask 설치 파일이나 오프라인 설치 파일을 실행하세요. 설치가 끝나면 시작 메뉴에서 WinAutoTask를 여세요.\n\n모의 설정을 옮기려면 설정에서 JSON으로 내보낸 뒤 실제 모드에서 가져오세요."), T("설치 안내"));
     async void KeepPausedClick(object sender, RoutedEventArgs e)
     {
         if (!CanEdit || model?.Data is not { Paused: true, Until: { } whenDue } current) return;
@@ -55,13 +55,8 @@ public partial class MainWindow
         var s = model.Data;
         if (s.Paused)
         {
-            // Resuming with no schedule turned on is allowed. The text says exactly what will happen.
-            int on = s.Rules.Count(r => r.Enabled);
-            if (Confirm(T("자동화 재개"),
-                on > 0 ? T("켜진 예약 {0}건의 실행을 다시 허용합니다.\n지나간 예약은 실행하지 않습니다.", on)
-                       : T("켜진 예약이 없으므로 재개해도 지금 실행되는 작업은 없습니다.\n나중에 켠 예약은 켠 시점부터 적용됩니다."),
-                T("재개"), on > 0 ? DialogTone.Warning : DialogTone.Info))
-                await Change(new(Operation.Resume) { Version = s.Version });
+            // Resuming with no schedule turned on is allowed. The preview says exactly what will happen next.
+            await ResumeWithPreview();
             return;
         }
         var box = new ComboBox { ItemsSource = new[] { T("직접 재개할 때까지"), T("1시간"), T("오늘까지") }, SelectedIndex = 0 };
@@ -142,6 +137,9 @@ public partial class MainWindow
             original.Rules.Select(r => r.Id == edited.Id ? edited : r).ToArray();
         if (await Change(new(Operation.Save) { Rules = next, Version = original.Version }))
         {
+            // Saved first. If the approval fails, the schedule is held and still never controls other screens.
+            if (dialog.ApproveScreen is { } screen && model != null)
+                await Change(new(Operation.VerifyDisplay) { DisplayId = DisplayTargets.Approval(screen), Version = model.Data.Version });
             if (original.Rules.Length == 0 && original.Paused)
             {
                 ResetScheduleFilters();
@@ -331,12 +329,6 @@ public partial class MainWindow
                 else NewRule.Focus();
             }
         }
-    }
-    async void SaveSettings(object sender, RoutedEventArgs e)
-    {
-        if (!int.TryParse(Delay.Text, out var seconds)) { Info(T("시작 대기는 초 단위 정수를 입력하세요.")); return; }
-        if (await Change(new(Operation.Settings) { Version = configVersion, RecoverMonitor = RecoverMonitor.IsChecked == true,
-            Settings = new(seconds, DoubleClick.IsChecked == true, EarlyNotice.IsChecked == true, IgnoreKana.IsChecked == true) })) Info(T("설정을 저장했습니다."));
     }
     async void VerifyDisplay(object sender, RoutedEventArgs e)
     {

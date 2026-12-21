@@ -21,8 +21,9 @@ internal static class Program
             try { return (await Transport.Call(new(Operation.Health))).Error == null ? 0 : 2; }
             catch { return 2; }
         }
-        if (args is ["--check"])
+        if (args is ["--check"] or ["--check", "--strict"])
         {
+            bool strict = args.Length == 2;
             try
             {
                 var response = await Transport.Call(new(Operation.Read));
@@ -31,14 +32,26 @@ internal static class Program
                     Console.Error.WriteLine("WinAutoTask: request rejected");
                     return 3;
                 }
+                if (strict)
+                {
+                    var (code, line) = StatusRules.Strict(view);
+                    Console.WriteLine(line);
+                    return code;
+                }
                 Console.WriteLine($"connected=true operator={view.CanEdit} paused={view.Data.Paused} agent={view.AgentOnline} mode={view.Diagnostics?.Mode}");
                 return 0;
             }
-            catch (Exception e) { Console.Error.WriteLine("WinAutoTask: " + e.GetType().Name); return 2; }
+            catch (Exception e)
+            {
+                if (strict) Console.WriteLine("state=disconnected");
+                Console.Error.WriteLine("WinAutoTask: " + e.GetType().Name);
+                return 2;
+            }
         }
-        if (args is ["--display", string mode, string key] && mode is "on" or "off")
+        if (args is ["--display", string mode, string key, .. var screen] && screen.Length <= 1 && mode is "on" or "off")
         {
             if (!WindowsIdentity.GetCurrent().IsSystem) return 3;
+            if (screen is [var target]) return Screens.VerifiedTarget(key, target, mode == "on");
             return Screens.VerifiedPower(key, mode == "on") ? 0 : 2;
         }
         if (!demo && (!WindowsServiceHelpers.IsWindowsService() || !WindowsIdentity.GetCurrent().IsSystem))
@@ -98,9 +111,10 @@ internal sealed class Worker(bool demo, IHostApplicationLifetime lifetime) : Bac
                 Environment.GetEnvironmentVariable("WAT_TEST_GC") == "1" && Console.IsOutputRedirected
                 ? SandboxMemory.Start() : null;
             var server = new PipeHost(engine, demo);
+            var events = demo ? null : new StatusEvents(StatusEvents.WriteSystem);
             using var cancel = CancellationTokenSource.CreateLinkedTokenSource(stopping);
             var listener = server.Listen(cancel.Token);
-            long last = Environment.TickCount64;
+            long last = Environment.TickCount64, sampled = 0;
             try
             {
                 while (!stopping.IsCancellationRequested)
@@ -117,6 +131,7 @@ internal sealed class Worker(bool demo, IHostApplicationLifetime lifetime) : Bac
                         last = now;
                     }
                     engine.SafeTick();
+                    if (events != null && now - sampled >= 1000) { sampled = now; events.Sample(engine.Status, now); }
                     await Task.Delay(engine.DelayMilliseconds, stopping);
                 }
             }
@@ -163,6 +178,7 @@ internal static class SystemActions
             case ActionKind.MonitorOn or ActionKind.MonitorOff when hardware != null:
                 start.FileName = Environment.ProcessPath!;
                 start.ArgumentList.Add("--display"); start.ArgumentList.Add(r.Action == ActionKind.MonitorOn ? "on" : "off"); start.ArgumentList.Add(hardware);
+                if (r.Display != null) start.ArgumentList.Add(r.Display);
                 break;
             case ActionKind.SyncTime:
                 start.FileName = Path.Combine(Environment.SystemDirectory, "w32tm.exe"); start.ArgumentList.Add("/resync"); break;
@@ -176,6 +192,7 @@ internal static class SystemActions
         if (p == null) return Result.Fail("시스템 도구 실행 실패");
         try { await p.WaitForExitAsync(ct); }
         catch (OperationCanceledException) { if ((r.Monitor || r.Action==ActionKind.SyncTime) && !p.HasExited) p.Kill(); return Result.Unknown("시스템 응답 없음"); }
+        if (r.Monitor && r.Display != null && p.ExitCode == 4) return Result.Skip(AgentMessages.ScreenMissing);
         if (p.ExitCode != 0) return Result.Fail("시스템 도구 오류 " + p.ExitCode);
         return r.Monitor ? Result.Unknown(AgentMessages.Panel) : r.Power ? Result.Unknown("전원 요청 전달") : Result.Ok("시간 서비스 응답");
     }

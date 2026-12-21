@@ -22,6 +22,7 @@ public sealed partial class Coordinator
         var rule = o.Rule;
         if(!Eligible(rule)){store.Finish(o,Result.Skip("복구 후 모니터 예약만 실행"),Now);return;}
         if(pending.Count>=256){store.Finish(o,Result.Skip("동시 실행 한도"),Now);return;}
+        if (!ScreenApproved(rule)) { store.Finish(o, Result.Skip(AgentMessages.ScreenApproval), Now); return; }
         if (demo) { store.Finish(o, Result.Ok("모의 실행 · 장치 제어 없음"), Now); return; }
         if (rule.Action == ActionKind.Wake)
         {
@@ -81,6 +82,7 @@ public sealed partial class Coordinator
             { Complete(id, Result.Skip("중지 또는 유휴 조건 변경")); continue; }
             if (j.NoInputSince is long boundary && (!Online || !IdleForRecovery(active!, boundary)))
             { Complete(id, Result.Skip(AgentMessages.KeepDisplay)); continue; }
+            if (!ScreenApproved(r)) { Complete(id, Result.Skip(AgentMessages.ScreenApproval)); continue; }
             var due = j.Prompt ? j.Target.AddSeconds(-60) : j.Target;
             if (now < due) continue;
             if (Planner.TooLate(due, now)) { Complete(id, Result.Skip("실행 시각 경과")); continue; }
@@ -159,6 +161,7 @@ public sealed partial class Coordinator
                 if (now < due || Planner.TooLate(due, now)) continue;
                 var r = j.O.Rule;
                 if (!j.Prompt && (r.Power && r.Action != ActionKind.LogOff || r.Action == ActionKind.SyncTime)) continue;
+                if (!ScreenApproved(r)) { Complete(id, Result.Skip(AgentMessages.ScreenApproval)); continue; }
                 if (j.NoInputSince is long boundary && !IdleForRecovery(s, boundary))
                 {
                     // Dictionary.Remove does not invalidate a .NET 10 enumerator.

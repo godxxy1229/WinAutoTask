@@ -14,6 +14,9 @@ public static class AgentMessages
         NoAudio = "오디오 출력 사용 불가", SoundOff = "음소거 또는 볼륨 0 상태로 재생", VolumeMuted = "볼륨 적용됨 · 음소거 유지",
         VolumeUnconfirmed = "볼륨 적용 미확인", Running = "실행 중 확인", Exited = "실행 후 곧 종료됨", ExitError = "실행 후 곧 오류로 종료",
         LaunchUnverified = "실행 요청 전달 · 상태 미확인", KeepDisplay = "사용 중이거나 입력 상태를 확인할 수 없어 화면 끄기 생략";
+    // 0.2.0-beta.9. A schedule for one screen is held, never widened to every screen.
+    public const string ScreenApproval = "지정 화면 승인 필요 · 실행 보류", ScreenMissing = "지정 화면을 확인할 수 없어 실행 보류",
+        ScreenNoReply = "지정 화면이 전원 명령에 응답하지 않음";
 
     // Stable storage code for every agent reason. Reasons in I18n.cs starts from this table.
     public static readonly FrozenDictionary<string, string> Codes = new Dictionary<string, string>
@@ -23,7 +26,8 @@ public static class AgentMessages
         ["notice_shown"] = NoticeShown, ["notice_queued"] = NoticeQueued, ["notice_failed"] = NoticeFailed, ["no_audio"] = NoAudio,
         ["sound_off"] = SoundOff, ["volume_muted"] = VolumeMuted, ["volume_unconfirmed"] = VolumeUnconfirmed,
         ["running"] = Running, ["exited"] = Exited, ["exit_error"] = ExitError, ["launch_unverified"] = LaunchUnverified,
-        ["keep_display"] = KeepDisplay
+        ["keep_display"] = KeepDisplay, ["screen_approval"] = ScreenApproval, ["screen_missing"] = ScreenMissing,
+        ["screen_no_reply"] = ScreenNoReply
     }.ToFrozenDictionary(StringComparer.Ordinal);
     // The service accepts only these texts from a Report.
     public static readonly FrozenSet<string> All = Codes.Values.ToFrozenSet(StringComparer.Ordinal);

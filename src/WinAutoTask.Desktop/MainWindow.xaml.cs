@@ -44,6 +44,7 @@ public partial class MainWindow : Window
         SizeChanged += (_, _) => Layout();
         Loaded += LoadedUi;
         Closed += (_, _) => { ready = false; timer.Stop(); };
+        Closing += ClosingWithDraft;
         // A minimized window polls every 30 s. Restoring it refreshes at once.
         timer.Tick += async (_, _) =>
         {
@@ -75,6 +76,7 @@ public partial class MainWindow : Window
             nav.Content = small ? "" : nav.ToolTip;
             AutomationProperties.SetName(nav, nav.ToolTip.ToString()!);
         }
+        MarkSettingsNav();
         Summary.Columns = ActualWidth < 790 ? 1 : 3;
         Metrics.Columns = ActualWidth < 790 ? 2 : 4;
     }
@@ -169,7 +171,6 @@ public partial class MainWindow : Window
     void HeaderButtons()
     {
         ScheduleTools.Visibility = VisibleIf(index == 1);
-        PausedLabel.Visibility = VisibleIf(index == 1 && connected && model?.Data.Paused == true);
         KeepPaused.Visibility = VisibleIf(connected && model is { CanEdit: true, Data: { Paused: true, Until: not null } });
         bool none = connected && model?.Data.Rules.Length == 0;
         NewRule.Visibility = VisibleIf(index == 1 || index == 0 && !none);
@@ -195,6 +196,7 @@ public partial class MainWindow : Window
         RestoreButton.IsEnabled = CanAct && model?.Diagnostics?.CanRestore == true && BackupList.SelectedItem is string;
         BackupList.IsEnabled = model?.Diagnostics?.Backups.Length > 0;
         LanguageBox.IsEnabled = !working;
+        ShowDraftState();
     }
     void SetConnected(bool online, string? text = null, bool connecting = false)
     {
@@ -216,12 +218,14 @@ public partial class MainWindow : Window
             List.IsEnabled = Log.IsEnabled = false;
             ModeText.Text = T("연결 끊김"); ModeBadge.SetResourceReference(Border.BackgroundProperty, "Hint");
             ModeText.SetResourceReference(TextBlock.ForegroundProperty, "Alert");
+            UpdateResumeHold(null);
         }
         else List.IsEnabled = Log.IsEnabled = true;
         HeaderButtons();
         Warning.Visibility = VisibleIf(message.Length > 0);
         WarningText.Text = message;
         if (change && UIElementAutomationPeer.FromElement(WarningText) is { } peer) peer.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+        UpdateStateLine();
     }
     bool CanRefresh => ready && !reopening && !Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished;
     async Task Refresh(bool force = false)
@@ -239,6 +243,7 @@ public partial class MainWindow : Window
             {
                 SetConnected(false, T("서비스가 요청을 거부했습니다. 서비스와 앱이 같은 버전인지 확인한 뒤 다시 확인을 누르세요."));
                 ServiceStatus.Text = RailStatus.Text = ModeText.Text = T("권한 없음");
+                UpdateStateLine();
                 return;
             }
             if (reply.Error is { } reason) { SetConnected(false, reason); return; }
@@ -248,6 +253,7 @@ public partial class MainWindow : Window
             var d = s.Diagnostics;
             // The banner carries real faults only. Tray and permission states become the Home next step.
             SetConnected(true, string.Join("\n", vm.Warnings));
+            UpdateResumeHold(s);
             ServiceStatus.Text = demo ? T("모의 엔진") : T("연결됨");
             ServiceStatus.SetResourceReference(ForegroundProperty, "Good");
             // Normal reconciliation belongs in the fixed rail, not above the grid.
@@ -266,7 +272,8 @@ public partial class MainWindow : Window
             AutoStatus.SetResourceReference(ForegroundProperty, s.Data.Paused && enabled > 0 || s.ClockHold || monitorOnly || needsOperator ? "Alert" : "Ink");
             Pause.Tag = s.Data.Paused ? "\uE768" : "\uE769";
             Pause.Content = s.Data.Paused ? T("자동화 재개") : T("모두 일시 중지");
-            CountInfo.Text = vm.Timed ? vm.ResumeLabel : s.Data.Paused ? s.Data.Until is { } end ? T("{0}까지", Ui.Local(end, "MM.dd HH:mm")) : T("직접 재개할 때까지") :
+            CountInfo.Text = vm.Timed ? vm.ResumeLabel : s.Data.Paused ? s.ResumeWaitingSince != null ? T("자동 재개 보류") :
+                s.Data.Until is { } end ? T("{0}까지", Ui.Local(end, "MM.dd HH:mm")) : T("직접 재개할 때까지") :
                 monitorOnly ? T("모니터 예약만 실행합니다.") : T("예약 {0}건 중 {1}건 켜짐", s.Data.Rules.Length, enabled);
             var first = needsOperator ? null : vm.First;
             NextHeading.Text = vm.Timed ? T("재개 후 첫 예약") : T("다음 예약");
@@ -308,13 +315,8 @@ public partial class MainWindow : Window
                 T("로그인 후   화면 전원 요청 지원 · 실제 패널 상태는 별도 확인") + "\n" +
                 T("로그인 전 · 잠금   {0}", demo ? T("모의 모드에서 사용 안 함") : verified ? T("현장 왕복 시험 확인됨") :
                     s.DisplayId.Length == 0 ? T("서비스에서 장비를 찾지 못함") : T("확인 안 됨 · 무인 실행 차단"));
-            if (configVersion < 0 || index != 3 || force && configVersion == s.Data.Version)
-            {
-                var p = s.Data.Settings;
-                Delay.Text = p.StartWait.ToString(Ui.Culture); DoubleClick.IsChecked = p.DoubleClick; EarlyNotice.IsChecked = p.EarlyNotice; IgnoreKana.IsChecked = p.IgnoreKana;
-                RecoverMonitor.IsChecked = s.Data.RecoverMonitor;
-                configVersion = s.Data.Version;
-            }
+            // A clean settings page follows the service. A draft survives page changes, refreshes and failed saves.
+            SyncSettings(s);
             ShowDiagnostics(s);
             viewVersion = s.Data.Version;
             Controls();
@@ -635,10 +637,19 @@ public partial class MainWindow : Window
         await Task.Delay(2000);
         if (CanRefresh) await Refresh(true);
     }
-    void LanguageChanged(object sender, SelectionChangedEventArgs e)
+    async void LanguageChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!ready || reopening || LanguageBox.SelectedItem is not ComboBoxItem { Tag: string value } || value == I18n.Language) return;
-        if (OwnedWindows.Count > 0 || working) { LanguageBox.SelectedIndex = I18n.Language switch { "ko" => 1, "en" => 2, _ => 0 }; return; }
+        int current = I18n.Language switch { "ko" => 1, "en" => 2, _ => 0 };
+        if (OwnedWindows.Count > 0 || working) { LanguageBox.SelectedIndex = current; return; }
+        if (SettingsDirty)
+        {
+            // The window is rebuilt for a new language, so an unsaved draft is saved or discarded first.
+            int wanted = LanguageBox.SelectedIndex;
+            LanguageBox.SelectedIndex = current;
+            if (await LeaveSettings() && !SettingsDirty) LanguageBox.SelectedIndex = wanted;
+            return;
+        }
         try { SetLanguage(value); }
         catch (Exception) { Info(T("언어 설정을 저장하지 못했습니다.")); return; }
         Reopen(3);

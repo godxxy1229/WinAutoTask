@@ -467,6 +467,32 @@ begin
   end;
 end;
 
+{ An x64 desktop runtime can coexist with Arm64. Check the native host as well
+  as the architecture-specific registry location before selecting shared mode. }
+function NativeHost(const Path: String): Boolean;
+var
+  Image: AnsiString;
+  Offset, Machine: Integer;
+  Size: Int64;
+begin
+  Result := False;
+  if not FileSize64(Path, Size) then Exit;
+  if (Size < 70) or (Size > 8388608) then Exit;
+  if not LoadStringFromFile(Path, Image) then Exit;
+  if Length(Image) < 70 then Exit;
+  if (Ord(Image[1]) <> 77) or (Ord(Image[2]) <> 90) or (Ord(Image[64]) <> 0) then Exit;
+  Offset := Ord(Image[61]) + 256 * Ord(Image[62]) + 65536 * Ord(Image[63]);
+  if (Offset < 64) or (Offset > Length(Image) - 6) then Exit;
+  if (Ord(Image[Offset+1]) <> 80) or (Ord(Image[Offset+2]) <> 69) or
+     (Ord(Image[Offset+3]) <> 0) or (Ord(Image[Offset+4]) <> 0) then Exit;
+  Machine := Ord(Image[Offset+5]) + 256 * Ord(Image[Offset+6]);
+#if TargetArch == "arm64"
+  Result := Machine = $AA64;
+#else
+  Result := Machine = $8664;
+#endif
+end;
+
 function RuntimeRootPresent(const Root: String): Boolean;
 var
   Desktop, Core, Host: Integer;
@@ -480,6 +506,7 @@ begin
   { WindowsDesktop requires its matching .NETCore.App patch or a newer patch.
     Do not select shared mode after an interrupted runtime removal or update. }
   if (Desktop < 0) or (Core < Desktop) or (Host < 0) then Exit;
+  if not NativeHost(AddBackslash(Root) + 'host\fxr\10.0.' + IntToStr(Host) + '\hostfxr.dll') then Exit;
 #if Variant == "Offline"
   if (Desktop < BundledPatch) or (Host < BundledPatch) then Exit;
 #endif

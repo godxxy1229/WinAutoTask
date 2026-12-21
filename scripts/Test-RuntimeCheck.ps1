@@ -29,6 +29,14 @@ function New-TestFramework([string]$CaseName,[string]$Version,[string]$CoreVersi
         New-Item -ItemType Directory -Path $dir -Force | Out-Null
         foreach($file in $entry.Value){
             if($Partial -and $file -eq 'System.Windows.Forms.dll'){continue}
+            if($file -eq 'hostfxr.dll' -and $CaseName -ne 'truncated'){
+                $bytes=[byte[]]::new(80)
+                $bytes[0]=77; $bytes[1]=90; $bytes[60]=64
+                $bytes[64]=80; $bytes[65]=69; $bytes[68]=0x64
+                $bytes[69]=if(($Arch -eq 'arm64') -xor ($CaseName -eq 'otherarch')){0xAA}else{0x86}
+                [IO.File]::WriteAllBytes((Join-Path $dir $file),$bytes)
+                continue
+            }
             [IO.File]::WriteAllText((Join-Path $dir $file),'fixture')
         }
     }
@@ -41,6 +49,8 @@ New-TestFramework incomplete 10.0.16 -Partial
 New-TestFramework mismatch 10.0.16 10.0.2
 New-TestFramework newer 10.0.17 10.0.18
 New-TestFramework preview '10.0.17-preview'
+New-TestFramework otherarch 10.0.16
+New-TestFramework truncated 10.0.16
 $test=@'
 #define RuntimeVersion "10.0.16"
 #define RuntimeHost "builds.dotnet.microsoft.com"
@@ -134,6 +144,8 @@ begin
   Check('incomplete', False);
   Check('mismatch', False);
   Check('preview', False);
+  Check('otherarch', False);
+  Check('truncated', False);
 #if Variant == "Lite"
   Check('older', True);
 #else
@@ -158,7 +170,7 @@ foreach($flavor in 'Lite','Offline'){
                 if(Test-Path -LiteralPath $log){Get-Content -LiteralPath $log -Tail 14}
                 throw "$flavor $lang preflight test failed"
             }
-            Write-Output "PASS $flavor $lang preflight, 8 runtime fixtures and page sizing"
+            Write-Output "PASS $Arch $flavor $lang preflight, 10 runtime fixtures and page sizing"
         }finally{$p.Dispose()}
     }
 }

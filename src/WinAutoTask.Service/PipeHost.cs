@@ -87,6 +87,7 @@ internal sealed class PipeHost(Coordinator coordinator, bool demo)
     {
         using var drain = new CancellationTokenSource();
         int failures = 0, consecutive = 0;
+        if (!demo && createPipe == null) Measurement.Ready();
         try
         {
             while (!ct.IsCancellationRequested)
@@ -105,6 +106,7 @@ internal sealed class PipeHost(Coordinator coordinator, bool demo)
                     pipe?.Dispose();
                     slots.Release();
                     var kind = PipeFaults.Classify(e);
+                    Measurement.AcceptFault();
                     failures = Math.Min(failures + 1, PipeFaults.MaxConsecutiveFailures);
                     consecutive = PipeFaults.CountFailures(consecutive,kind);
                     if (failures == 1 || consecutive == PipeFaults.MaxConsecutiveFailures) Audit.Log("Pipe accept " + kind + " n=" + failures);
@@ -115,6 +117,7 @@ internal sealed class PipeHost(Coordinator coordinator, bool demo)
                     continue;
                 }
                 failures = consecutive = 0;
+                Measurement.Accepted();
                 var connected = pipe;
                 var work = Task.Run(() => Serve(connected, drain.Token));
                 lock (track) inflight.Add(work);
@@ -132,6 +135,7 @@ internal sealed class PipeHost(Coordinator coordinator, bool demo)
                 catch (TimeoutException) { Audit.Log("Pipe drain timeout n=" + remaining.Count(t => !t.IsCompleted)); }
                 catch (Exception) { }
             }
+            Measurement.Stopped();
         }
     }
     async Task Serve(NamedPipeServerStream pipe, CancellationToken drain)
@@ -166,9 +170,11 @@ internal sealed class PipeHost(Coordinator coordinator, bool demo)
                 result = new("저장소 오류 · 복구 상태를 확인하세요.");
             }
             await Transport.WriteAsync(pipe, result, deadline.Token);
+            Measurement.Served();
         }
         catch (Exception e)
         {
+            Measurement.RequestFault();
             switch (PipeFaults.Classify(e))
             {
                 case PipeFault.Storage or PipeFault.Busy when e is SqliteException s: coordinator.StorageError(s); break;
@@ -181,6 +187,7 @@ internal sealed class PipeHost(Coordinator coordinator, bool demo)
         {
             try { pipe.Dispose(); } catch (IOException) { }
             slots.Release();
+            Measurement.Closed();
         }
     }
     static async Task Reply(NamedPipeServerStream pipe, string error, CancellationToken ct)

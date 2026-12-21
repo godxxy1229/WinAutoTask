@@ -304,6 +304,8 @@ internal static class SessionActions
                         return Result.Skip(KeepDisplay);
                 }
                 ct.ThrowIfCancellationRequested();
+                // One chosen screen goes through DDC/CI only. A screen that cannot be identified is held, never broadcast.
+                if (r.Display is { } screen) return Screens.Target(screen, r.Action == ActionKind.MonitorOn);
                 return Screens.Request(r.Action == ActionKind.MonitorOn);
             case ActionKind.Keys or ActionKind.Click: return await InputAction(r, ct);
             case ActionKind.CloseApp or ActionKind.RestartApp or ActionKind.Launch: return await ApplicationAction(r, deadline, ct);

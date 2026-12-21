@@ -301,7 +301,7 @@ partial class Program
             ((RadioButton)w.FindName("CardsMode")).IsChecked = true;
             search.Clear();
             var cards = (ItemsControl)w.FindName("RuleCards");
-            if (!Visible(w, "PausedLabel")) throw new Exception("Cards do not indicate that the service is paused");
+        if (!Visible(w, "StateLine")) throw new Exception("Cards do not indicate that the service is paused");
             var originalCards = cards.Items.Cast<RuleRow>().ToArray();
             var quick = Child<ScheduleSwitch>(CardFor(cards, reminder.Id))!;
             quick.BringIntoView();
@@ -683,6 +683,7 @@ partial class Program
         await CheckImport((await Send(new(Operation.Read))).View!.Data);
         await CheckTimeline(w, Send);
         await CheckOperations(w, Send);
+        await CheckDraftResumeAndState(w, Send);
         w.Width = 680; w.NavigateTo(0);
         await Task.Delay(400); Capture(w, "compact");
         await Send(new(Operation.Pause) { Version = (await Send(new(Operation.Read))).View!.Data.Version });

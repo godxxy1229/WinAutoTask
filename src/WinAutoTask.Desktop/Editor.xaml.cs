@@ -8,6 +8,7 @@ using Microsoft.Win32;
 using Validation = WinAutoTask.Core.Validation;
 using WinAutoTask.Core;
 using Trigger = WinAutoTask.Core.Trigger;
+using Screens = WinAutoTask.Windows.Screens;
 using static WinAutoTask.Core.I18n;
 
 namespace WinAutoTask.Desktop;
@@ -21,6 +22,10 @@ public partial class Editor : Window
     readonly CheckBox[] checks = new CheckBox[7];
     bool updating = true;
     public Schedule? Saved { get; private set; }
+    /// <summary>A screen the operator approved while saving. The caller records it after the schedule is saved.</summary>
+    public string? ApproveScreen { get; private set; }
+    sealed record ScreenOption(string? Id, string Text) { public override string ToString() => Text; }
+    Screens.ScreenChoice[] screens = [];
     static Visibility V(bool yes) => yes ? Visibility.Visible : Visibility.Collapsed;
     ActionKind Action => (ActionKind)Kind.SelectedIndex;
     Trigger Condition => (Trigger)Repeat.SelectedIndex;
@@ -65,6 +70,7 @@ public partial class Editor : Window
         }
         InitDates();
         InitExtra();
+        InitScreens();
         Kind.SelectionChanged += (_, _) =>
         {
             updating = true;
@@ -75,6 +81,7 @@ public partial class Editor : Window
             Update();
         };
         Repeat.SelectionChanged += (_, _) => { InitExtra(); Update(); };
+        ScreenTarget.SelectionChanged += (_, _) => Update();
         foreach (var box in new[] { RuleName, Value, ExtraValue }) box.TextChanged += (_, _) => Update();
         foreach (var box in checks.Concat([Admin, Warn, Force, EnabledBox, Consent]))
         {
@@ -163,6 +170,26 @@ public partial class Editor : Window
         _ => source.Minutes.ToString(Ui.Culture)
     };
     bool FileKind => Action is ActionKind.Sound or ActionKind.Launch or ActionKind.CloseApp or ActionKind.RestartApp;
+    bool MonitorKind => Action is ActionKind.MonitorOn or ActionKind.MonitorOff;
+    /// <summary>Lists screens once when the editor opens. Reading EDID sends nothing to a screen.</summary>
+    void InitScreens()
+    {
+        screens = Screens.Choices();
+        var options = new List<ScreenOption> { new(null, T("모든 화면 (기본)")) };
+        options.AddRange(screens.Select(s => new ScreenOption(s.Id, ScreenText(s))));
+        // A saved screen that is not connected stays selected. It is never replaced by every screen.
+        if (source.Display is { } saved && options.All(o => o.Id != saved)) options.Add(new(saved, T("저장된 화면 · 지금 연결되지 않음")));
+        ScreenTarget.ItemsSource = options;
+        ScreenTarget.SelectedItem = options.First(o => o.Id == source.Display);
+        ScreenTarget.IsEnabled = options.Count > 1;
+    }
+    string ScreenText(Screens.ScreenChoice s)
+    {
+        string name = s.Model.Length > 0 ? s.Model : T("이름 없는 화면");
+        if (s.Primary) name = T("{0} · 주 화면", name);
+        return T("{0} · {1}×{2} · 위치 {3}, {4}", name, s.Width, s.Height, s.Left, s.Top) + "  ·  " +
+            (DisplayTargets.Approved(state.VerifiedDisplays, s.Id) ? T("승인됨") : T("승인 필요"));
+    }
     /// <summary>The draft as it would be saved. Calendar rules are dropped for non-calendar triggers.</summary>
     internal Schedule Read()
     {
@@ -188,7 +215,8 @@ public partial class Editor : Window
             Force = Force.Visibility == Visibility.Visible && Force.IsChecked == true,
             Dates = calendar ? DatesText() : "",
             OnlyDates = calendar && OnlyMode.IsChecked == true,
-            SkipUntil = calendar ? source.SkipUntil : null
+            SkipUntil = calendar ? source.SkipUntil : null,
+            Display = MonitorKind ? ScreenTarget.SelectedItem is ScreenOption screen ? screen.Id : source.Display : null
         };
     }
     /// <summary>Schedules that need explicit confirmation before they run. Includes everything Core will not quick-enable.</summary>
@@ -212,6 +240,7 @@ public partial class Editor : Window
             Parameter.Visibility = V(ParamLabel.Text != ""); Browse.Visibility = V(FileKind);
             Admin.Visibility = V(Action is ActionKind.Launch or ActionKind.RestartApp);
             Force.Visibility = V(Action is ActionKind.CloseApp or ActionKind.RestartApp);
+            ScreenPanel.Visibility = V(MonitorKind);
             Weekly.Visibility = V(Condition == Trigger.Weekly);
             TimeFields.Visibility = CalendarDate.Visibility = V(Condition is Trigger.Weekly or Trigger.Once or Trigger.EveryNDays);
             ExtraLabel.Text = Condition switch { Trigger.Hotkey => T("단축키   예) Ctrl+Alt+M"), Trigger.EveryNDays => T("반복 간격 (일)"), _ => T("경과 시간 (분)") };
@@ -223,7 +252,14 @@ public partial class Editor : Window
             Warn.Visibility = V(r.Power);
             Consent.Visibility = V(r.Enabled && Risk(r));
             if (!accept) Consent.IsChecked = false;
-            Help.Text = r.Monitor ? T("모든 모니터에 적용 · 잠금·로그인 전에는 검증된 장비만 제어합니다.") :
+            ScreenHint.Text = r.Display == null ? "" : screens.All(s => s.Id != r.Display) ?
+                T("이 화면이 지금 연결되어 있지 않습니다. 연결되지 않은 동안 이 예약은 건너뜁니다.") :
+                DisplayTargets.Approved(state.VerifiedDisplays, r.Display) ? T("이 PC에서 승인된 화면입니다.") :
+                T("저장할 때 이 PC에서 직접 확인한 결과를 승인해야 실행됩니다.");
+            ScreenHint.Visibility = V(ScreenHint.Text.Length > 0);
+            Help.Text = r.Monitor ? r.Display != null ?
+                T("선택한 화면에만 DDC/CI 명령을 보냅니다. 화면을 확인할 수 없으면 실행을 보류하며 모든 화면으로 대체하지 않습니다.") :
+                T("모든 모니터에 적용 · 잠금·로그인 전에는 검증된 장비만 제어합니다.") :
                 r.Power ? (r.Warn ? T("예약 시각에 경고를 시작합니다. 60초 후 실행하며 1회 연기할 수 있습니다.") : T("취소 창 없이 실행합니다. 저장하지 않은 작업이 손실될 수 있습니다.")) :
                 r.Action == ActionKind.Wake ? T("PC 깨우기와 화면 켜기는 별도입니다.") : r.Action is ActionKind.Click or ActionKind.Keys ? T("현재 활성 화면에 전달됩니다. 잠금 상태에서는 건너뜁니다.") : "";
             Help.Visibility = V(Help.Text.Length > 0);
@@ -291,6 +327,18 @@ public partial class Editor : Window
         Save.Focus();
         Update(true);
         if (!Save.IsEnabled || Read() != r) return;
+        // A connected screen chosen for the first time needs the operator's own test on this PC. Declining keeps the editor open.
+        if (r.Display is { } screen && screens.FirstOrDefault(s => s.Id == screen) is { } choice &&
+            !DisplayTargets.Approved(state.VerifiedDisplays, screen))
+        {
+            var ok = new CheckBox { Content = new TextBlock { Text = T("이 PC에서 선택한 화면만 꺼지고 다시 켜지는 것을 직접 확인했습니다."), TextWrapping = TextWrapping.Wrap } };
+            if (!Dialogs.Confirm(this, T("지정 화면 제어 승인"),
+                T("{0}\n\n이 승인은 직접 시험한 결과를 기록하며 자동으로 검증하지 않습니다.\n선택한 화면에만 DDC/CI D6 모드 04와 01을 보냅니다. 일부 화면은 꺼진 뒤 원격으로 켤 수 없습니다.\n다른 화면이 함께 꺼지면 승인하지 마세요.", ScreenText(choice)),
+                ok, T("승인"))) return;
+            Update(true);
+            if (!Save.IsEnabled || Read() != r) return;
+            ApproveScreen = screen;
+        }
         // Real schedules with a risky action use the danger style. Demo schedules only warn.
         if (r.Enabled && Risk(r))
         {

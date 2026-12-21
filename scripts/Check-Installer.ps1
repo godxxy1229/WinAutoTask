@@ -108,5 +108,14 @@ Invoke-InstallerCheck $First
 Confirm-Fixture
 Test-OperationsFixture
 if(!(Test-Path $sentinel)){throw 'Reinstall lost user data'}
+if($First -eq 'Setup'){
+    $check=& (Join-Path $folder 'WinAutoTask.Service.exe') --check --strict
+    if($LASTEXITCODE -ne 4 -or $check -notmatch '^state=paused mode=Normal '){throw "Unexpected strict state: $check"}
+    Write-Host "PASS planned pause reported, $check"
+    & "$PSScriptRoot\Measure-Idle.ps1" -Minutes 3 -Restart -Smoke -Profile paused -Output (Join-Path $env:RUNNER_TEMP 'wat-idle')
+    if($LASTEXITCODE){throw 'Idle measurement failed'}
+    Confirm-Fixture
+    Test-OperationsFixture
+}
 Unregister-TestInstallation
 Write-Output 'PASS upgrade, preserved data, uninstall and reinstall'

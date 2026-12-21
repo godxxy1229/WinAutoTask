@@ -222,6 +222,14 @@ jobs:
               $options.Previous = $env:BASELINE
           }
           ./scripts/Check-Installer.ps1 @options
+      - name: Save idle cost measurements
+        if: always() && matrix.source == 'clean' && matrix.first == 'Setup'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Idle-${{ env.WAT_NATIVE_ARCH }}
+          path: ${{ runner.temp }}/wat-idle/*
+          if-no-files-found: error
+          retention-days: 10
       - name: Save installed storage measurements
         if: matrix.source == 'storage'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

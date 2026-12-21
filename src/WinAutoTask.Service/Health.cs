@@ -77,6 +77,13 @@ internal static class Health
 
     public static async Task<int> Check()
     {
+        int code = await CheckOnce();
+        Measurement.HealthExit(code);
+        return code;
+    }
+
+    static async Task<int> CheckOnce()
+    {
         using (var id = WindowsIdentity.GetCurrent())
             if (!id.IsSystem) return 4;
         if (!HealthPolicy.SamePath(Self, Transport.Sibling("Service"))) return 4;

@@ -96,6 +96,7 @@ public static class Validation
         if (r.Action == ActionKind.Wake && !r.Calendar) return I18n.T("깨우기는 날짜와 시각이 필요합니다.");
         if (r.Elevated && r.Action is not (ActionKind.Launch or ActionKind.RestartApp)) return I18n.T("이 작업은 승격할 수 없습니다.");
         if (r.Force && r.Action is not (ActionKind.CloseApp or ActionKind.RestartApp)) return I18n.T("종료 대상이 없습니다.");
+        if (r.Display != null && (!r.Monitor || !DisplayTargets.Valid(r.Display))) return I18n.T("화면 지정은 모니터 예약에서만 사용할 수 있습니다.");
         var v = r.Value;
         switch (r.Action)
         {

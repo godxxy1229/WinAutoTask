@@ -36,6 +36,7 @@ try {
     if($LASTEXITCODE){throw 'Build failed'}
     & "$PSScriptRoot\Test-Source.ps1" -NoBuild
     $release=Join-Path $target 'release'
+    $packages=if($env:NUGET_PACKAGES){$env:NUGET_PACKAGES}else{Join-Path $env:USERPROFILE '.nuget\packages'}
     New-Item -ItemType Directory -Path $release -Force | Out-Null
     foreach($variant in 'Lite','Offline'){
         $minPatch=0
@@ -49,10 +50,32 @@ try {
         foreach($name in 'Service','Agent','Desktop','Setup'){
             dotnet publish "src/WinAutoTask.$name" -r $rid -c Release --self-contained $sc --no-restore -o $app -p:DebugType=None -p:DebugSymbols=false @paths
             if($LASTEXITCODE){throw "$variant $name publish failed"}
+            if($variant -eq 'Offline' -and $name -eq 'Service'){
+                $ver=((Get-Content (Join-Path $app 'WinAutoTask.Service.runtimeconfig.json') -Raw|ConvertFrom-Json).runtimeOptions.includedFrameworks|Where-Object name -eq Microsoft.NETCore.App).version
+                if($ver -notmatch '^10\.0\.(\d+)$'){throw "Unexpected bundled runtime $ver"}
+                $minPatch=[int]$Matches[1]
+                $desktopPack=Join-Path $packages "microsoft.windowsdesktop.app.runtime.$rid\$ver\runtimes\$rid\lib\net10.0"
+                $corePack=Join-Path $packages "microsoft.netcore.app.runtime.$rid\$ver\runtimes\$rid\lib\net10.0"
+            }
             foreach($dll in Get-ChildItem -LiteralPath $app -Filter '*.dll' -Recurse -File){
                 $hash=(Get-FileHash -LiteralPath $dll.FullName).Hash
                 if($published.ContainsKey($dll.FullName) -and $published[$dll.FullName] -ne $hash){
-                    throw "$name replaced $($dll.Name) with a different binary"
+                    # WPF and WinForms carry implementations of Core facades. Always keep the
+                    # native Desktop pack implementation, regardless of project publish order.
+                    if($variant -ne 'Offline' -or $dll.DirectoryName -ne $app -or $dll.Name -notin
+                       'Microsoft.VisualBasic.dll','System.Drawing.dll','WindowsBase.dll',
+                       'System.Diagnostics.EventLog.dll','System.Diagnostics.EventLog.Messages.dll'){
+                        throw "$name replaced $($dll.Name) with a different binary"
+                    }
+                    $desktopDll=Join-Path $desktopPack $dll.Name
+                    $other=if($dll.Name -like 'System.Diagnostics.EventLog*'){
+                        Join-Path $packages "system.diagnostics.eventlog\$ver\runtimes\win\lib\net10.0\$($dll.Name)"
+                    }else{Join-Path $corePack $dll.Name}
+                    $desktopHash=(Get-FileHash -LiteralPath $desktopDll).Hash
+                    $allowed=@($desktopHash,(Get-FileHash -LiteralPath $other).Hash)
+                    if($hash -notin $allowed -or $published[$dll.FullName] -notin $allowed){throw "Unknown $($dll.Name) payload"}
+                    if($hash -ne $desktopHash){Copy-Item -LiteralPath $desktopDll -Destination $dll.FullName}
+                    $hash=$desktopHash
                 }
                 $published[$dll.FullName]=$hash
             }
@@ -86,10 +109,6 @@ try {
             }
         }
         if($variant -eq 'Offline'){
-            $packages=if($env:NUGET_PACKAGES){$env:NUGET_PACKAGES}else{Join-Path $env:USERPROFILE '.nuget\packages'}
-            $ver=((Get-Content (Join-Path $app 'WinAutoTask.Service.runtimeconfig.json') -Raw|ConvertFrom-Json).runtimeOptions.includedFrameworks|Where-Object name -eq Microsoft.NETCore.App).version
-            if($ver -notmatch '^10\.0\.(\d+)$'){throw "Unexpected bundled runtime $ver"}
-            $minPatch=[int]$Matches[1]
             Copy-Item -LiteralPath (Join-Path $packages "microsoft.netcore.app.runtime.$rid\$ver\THIRD-PARTY-NOTICES.TXT") -Destination (Join-Path $app 'DOTNET-NOTICES.txt')
         }
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot Demo.cmd) -Destination (Split-Path $app)

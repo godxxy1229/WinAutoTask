@@ -617,7 +617,7 @@
   <data name="기존 설정 가져오기" xml:space="preserve"><value>Import existing settings</value></data>
   <data name="기존 TXT나 JSON에서 가져온 예약은 검토 후 직접 켤 수 있습니다." xml:space="preserve"><value>Schedules imported from TXT or JSON stay off until you review and enable them.</value></data>
   <data name="서비스가 요청을 거부했습니다. 서비스와 앱이 같은 버전인지 확인한 뒤 다시 확인을 누르세요." xml:space="preserve"><value>The service rejected the request. Make sure the app and the service are the same version, then select Check again.</value></data>
-  <data name="모의 예약과 실제 서비스는 분리됩니다.&#xA;&#xA;실제 사용은 WinAutoTask-Setup-x64.exe 또는 오프라인 설치 파일을 실행하세요. 설치가 끝나면 시작 메뉴에서 WinAutoTask를 여세요.&#xA;&#xA;모의 설정을 옮기려면 설정에서 JSON으로 내보낸 뒤 실제 모드에서 가져오세요." xml:space="preserve"><value>Demo schedules are kept separate from the real service.&#xA;&#xA;Run WinAutoTask-Setup-x64.exe or the offline installer. When setup finishes, open WinAutoTask from Start.&#xA;&#xA;To move demo settings, export them as JSON in Settings and import the file in real mode.</value></data>
+  <data name="모의 예약과 실제 서비스는 분리됩니다.&#xA;&#xA;실제 사용은 이 PC의 아키텍처(x64 또는 Arm64)에 맞는 WinAutoTask 설치 파일이나 오프라인 설치 파일을 실행하세요. 설치가 끝나면 시작 메뉴에서 WinAutoTask를 여세요.&#xA;&#xA;모의 설정을 옮기려면 설정에서 JSON으로 내보낸 뒤 실제 모드에서 가져오세요." xml:space="preserve"><value>Demo schedules are kept separate from the real service.&#xA;&#xA;Run the WinAutoTask installer or the offline installer that matches this PC's architecture (x64 or Arm64). When setup finishes, open WinAutoTask from Start.&#xA;&#xA;To move demo settings, export them as JSON in Settings and import the file in real mode.</value></data>
   <data name="저장한 예약은 ‘자동화 재개’를 눌러야 실행됩니다." xml:space="preserve"><value>Saved schedules will wait until you select Resume automation.</value></data>
   <data name="원본에서 켜짐" xml:space="preserve"><value>On in original file</value></data>
   <data name="원본에서 꺼짐" xml:space="preserve"><value>Off in original file</value></data>
@@ -839,4 +839,96 @@
   <data name="{0} 자동 재개를 취소하고 직접 재개할 때까지 중지합니다." xml:space="preserve"><value>Automation will stay paused until you resume it, even after {0}.</value></data>
   <data name="서비스 시작 약 5분 뒤에 첫 백업을 만듭니다." xml:space="preserve"><value>The first backup is scheduled about 5 minutes after the service starts.</value></data>
   <data name="홈에서 ‘자동 재개 취소’를 누른 뒤 파일을 다시 가져오세요." xml:space="preserve"><value>Select ‘Cancel auto-resume’ on Home, then import the file again.</value></data>
+  <data name="날짜와 시각으로 실행하는 예약만 휴무일을 지정할 수 있습니다." xml:space="preserve"><value>Days off apply only to schedules that run at a date and time.</value></data>
+  <data name="실행할 날짜가 남지 않습니다. 개별 편집에서 확인하세요." xml:space="preserve"><value>No run date would be left. Review this schedule in the editor.</value></data>
+  <data name="지정한 날에만 실행하는 예약에서 {0}일을 뺍니다." xml:space="preserve"><value>Removes {0} run dates from a schedule that runs only on listed dates.</value></data>
+  <data name="남은 실행이 없어집니다." xml:space="preserve"><value>No future run would be left.</value></data>
+  <data name="선택한 날짜 기반 예약 {0}건이 대상입니다." xml:space="preserve"><value>Applies to {0} selected date-based schedules.</value></data>
+  <data name="휴무일 지정" xml:space="preserve"><value>Set days off</value></data>
+  <data name="선택한 예약 {0}건에 같은 휴무일을 지정합니다. 켜짐 상태는 바뀌지 않습니다." xml:space="preserve"><value>Sets the same days off for {0} selected schedules. Whether each schedule is on or off stays the same.</value></data>
+  <data name="예약 {0}건에 휴무일을 지정했습니다." xml:space="preserve"><value>Days off set for {0} schedules.</value></data>
+  <data name="휴무일" xml:space="preserve"><value>Day off</value></data>
+  <data name="마지막 휴무일" xml:space="preserve"><value>Last day off</value></data>
+  <data name="연휴는 마지막 날까지 입력하세요. 하루만 쉬면 비워 두세요." xml:space="preserve"><value>For several days in a row, enter the last day too. Leave it empty for a single day.</value></data>
+  <data name="휴무일을 선택하세요." xml:space="preserve"><value>Select a day off.</value></data>
+  <data name="검토 필요 {0}건도 적용" xml:space="preserve"><value>Also apply {0} that need review</value></data>
+  <data name="예약 {0}건이 바뀝니다." xml:space="preserve"><value>{0} schedules will change.</value></data>
+  <data name="바뀌는 예약이 없습니다." xml:space="preserve"><value>No schedule changes.</value></data>
+  <data name="추가 {0}건" xml:space="preserve"><value>{0} added</value></data>
+  <data name="이미 제외 {0}건" xml:space="preserve"><value>{0} already skipped</value></data>
+  <data name="실행일 아님 {0}건" xml:space="preserve"><value>{0} not a run day</value></data>
+  <data name="지정한 날에만 실행 {0}건" xml:space="preserve"><value>{0} listed dates only</value></data>
+  <data name="검토 필요 {0}건" xml:space="preserve"><value>{0} need review</value></data>
+  <data name="적용 불가 {0}건" xml:space="preserve"><value>{0} not applicable</value></data>
+  <data name="{0}일" xml:space="preserve"><value>{0} days</value></data>
+  <data name="{0}일 추가" xml:space="preserve"><value>{0} days added</value></data>
+  <data name="지정한 날에만 실행 · 변경 없음" xml:space="preserve"><value>Listed dates only · No change</value></data>
+  <data name="이미 제외됨" xml:space="preserve"><value>Already skipped</value></data>
+  <data name="실행하지 않는 날" xml:space="preserve"><value>Not a run day</value></data>
+  <data name="모니터 끄기 {0}까지 미룸 · 변경" xml:space="preserve"><value>Displays off postponed until {0} · Change</value></data>
+  <data name="모니터 끄기 {0} · 오늘만 미루기" xml:space="preserve"><value>Displays off at {0} · Postpone for today</value></data>
+  <data name="모니터 끄기 미루기" xml:space="preserve"><value>Postpone turning displays off</value></data>
+  <data name="선택한 시각까지 모니터 끄기만 건너뜁니다." xml:space="preserve"><value>Only display-off runs are skipped until the selected time.</value></data>
+  <data name="종료 시각" xml:space="preserve"><value>End time</value></data>
+  <data name="종료 시각까지 미루기" xml:space="preserve"><value>Postpone until the end time</value></data>
+  <data name="미루기 취소 · 다음 예약부터 다시 끕니다" xml:space="preserve"><value>Cancel postponement · Turn displays off again from the next run</value></data>
+  <data name="모니터 켜기와 다른 예약은 그대로 실행합니다. 종료 시각에 따로 끄지 않습니다." xml:space="preserve"><value>Turning displays on and other schedules still run. Displays are not turned off at the end time.</value></data>
+  <data name="모니터 끄기 예약 {0}건의 건너뛰기를 취소합니다. 지난 예약은 실행하지 않습니다." xml:space="preserve"><value>Cancels the skip on {0} display-off schedules. Past runs do not run.</value></data>
+  <data name="{0}까지 건너뛸 모니터 끄기가 없습니다." xml:space="preserve"><value>No display-off run to skip until {0}.</value></data>
+  <data name="{0}까지 모니터 끄기 {1}회를 건너뜁니다." xml:space="preserve"><value>Skips {1} display-off runs until {0}.</value></data>
+  <data name="다음 모니터 끄기 · {0} · {1}" xml:space="preserve"><value>Next display-off run · {0} · {1}</value></data>
+  <data name="이후 예정된 모니터 끄기가 없습니다." xml:space="preserve"><value>No later display-off run is scheduled.</value></data>
+  <data name="선택한 예약에 같은 휴무일을 한 번에 지정합니다." xml:space="preserve"><value>Sets the same days off for the selected schedules at once.</value></data>
+  <data name="화면 지정은 모니터 예약에서만 사용할 수 있습니다." xml:space="preserve"><value>A specific screen can only be set for display schedules.</value></data>
+  <data name="지정 화면 승인 필요 · 실행 보류" xml:space="preserve"><value>Selected screen not approved on this PC · held</value></data>
+  <data name="지정 화면을 확인할 수 없어 실행 보류" xml:space="preserve"><value>Selected screen could not be identified · held</value></data>
+  <data name="지정 화면이 전원 명령에 응답하지 않음" xml:space="preserve"><value>Selected screen did not respond to the power command</value></data>
+  <data name="승인할 수 있는 화면 수를 넘었습니다." xml:space="preserve"><value>Too many approved screens.</value></data>
+  <data name="대상 화면" xml:space="preserve"><value>Target screen</value></data>
+  <data name="모든 화면 (기본)" xml:space="preserve"><value>All screens (default)</value></data>
+  <data name="저장된 화면 · 지금 연결되지 않음" xml:space="preserve"><value>Saved screen · not connected now</value></data>
+  <data name="이름 없는 화면" xml:space="preserve"><value>Unnamed screen</value></data>
+  <data name="{0} · 주 화면" xml:space="preserve"><value>{0} · main display</value></data>
+  <data name="{0} · {1}×{2} · 위치 {3}, {4}" xml:space="preserve"><value>{0} · {1}×{2} · at {3}, {4}</value></data>
+  <data name="승인됨" xml:space="preserve"><value>Approved</value></data>
+  <data name="승인 필요" xml:space="preserve"><value>Approval needed</value></data>
+  <data name="이 화면이 지금 연결되어 있지 않습니다. 연결되지 않은 동안 이 예약은 건너뜁니다." xml:space="preserve"><value>This screen is not connected now. The schedule is skipped while it stays disconnected.</value></data>
+  <data name="이 PC에서 승인된 화면입니다." xml:space="preserve"><value>This screen is approved on this PC.</value></data>
+  <data name="저장할 때 이 PC에서 직접 확인한 결과를 승인해야 실행됩니다." xml:space="preserve"><value>Runs only after you approve your own test on this PC when saving.</value></data>
+  <data name="선택한 화면에만 DDC/CI 명령을 보냅니다. 화면을 확인할 수 없으면 실행을 보류하며 모든 화면으로 대체하지 않습니다." xml:space="preserve"><value>Sends DDC/CI commands to the selected screen only. If the screen cannot be identified, the schedule is held and never switches to all screens.</value></data>
+  <data name="이 PC에서 선택한 화면만 꺼지고 다시 켜지는 것을 직접 확인했습니다." xml:space="preserve"><value>I checked on this PC that only the selected screen turns off and back on.</value></data>
+  <data name="지정 화면 제어 승인" xml:space="preserve"><value>Approve selected screen control</value></data>
+  <data name="{0}&#xA;&#xA;이 승인은 직접 시험한 결과를 기록하며 자동으로 검증하지 않습니다.&#xA;선택한 화면에만 DDC/CI D6 모드 04와 01을 보냅니다. 일부 화면은 꺼진 뒤 원격으로 켤 수 없습니다.&#xA;다른 화면이 함께 꺼지면 승인하지 마세요." xml:space="preserve"><value>{0}&#xA;&#xA;This approval records your own test result. It is not verified automatically.&#xA;Only the selected screen receives DDC/CI D6 modes 04 and 01. Some screens cannot be turned back on remotely once off.&#xA;Do not approve if another screen turns off as well.</value></data>
+  <data name="자동 재개 보류" xml:space="preserve"><value>Automatic resume on hold</value></data>
+  <data name="{0}부터 트레이의 중지 확인을 기다리고 있습니다. 이 PC에서 트레이를 실행하세요." xml:space="preserve"><value>Waiting since {0} for the tray to confirm the pause. Start the tray at this PC.</value></data>
+  <data name="마지막 트레이 응답 {0}" xml:space="preserve"><value>Last tray response {0}</value></data>
+  <data name="Windows 빌드 {0} · OS {1} · 앱 {2}" xml:space="preserve"><value>Windows build {0} · OS {1} · App {2}</value></data>
+  <data name="전원 기능 미확인" xml:space="preserve"><value>Power capabilities unknown</value></data>
+  <data name="Windows 전원 기능" xml:space="preserve"><value>Windows power capabilities</value></data>
+  <data name="깨우기 타이머" xml:space="preserve"><value>Wake timer</value></data>
+  <data name="실제 깨우기 동작은 장비에서 확인하세요." xml:space="preserve"><value>Check wake behavior on the device.</value></data>
+  <data name="로컬 콘솔" xml:space="preserve"><value>Local console</value></data>
+  <data name="원격 또는 비활성 세션 · 콘솔 전용 작업 제한" xml:space="preserve"><value>Remote or inactive session · console actions restricted</value></data>
+  <data name="자동화 상태" xml:space="preserve"><value>Automation status</value></data>
+  <data name="변경 취소" xml:space="preserve"><value>Discard changes</value></data>
+  <data name="최신 값 불러오기" xml:space="preserve"><value>Load latest values</value></data>
+  <data name="확인하는 동안 시각이나 설정이 바뀌어 다시 계산했습니다." xml:space="preserve"><value>The time or settings changed while this was open, so the preview was recalculated.</value></data>
+  <data name="다음 {0}  {1}" xml:space="preserve"><value>Next {0}  {1}</value></data>
+  <data name="시각이 정해진 다음 실행이 없습니다." xml:space="preserve"><value>No upcoming run has a set time.</value></data>
+  <data name="10분 안의 전원 작업 {0}건" xml:space="preserve"><value>Power actions within 10 minutes: {0}</value></data>
+  <data name="{0} {1} 예정" xml:space="preserve"><value>{0} {1} scheduled</value></data>
+  <data name="조건 예약 {0}건은 조건이 충족되면 실행되므로 시각을 미리 표시하지 않습니다." xml:space="preserve"><value>{0} condition-based schedules run when their condition is met, so no time is shown.</value></data>
+  <data name="설정이 계속 바뀌고 있습니다. 잠시 후 다시 시도하세요." xml:space="preserve"><value>Settings keep changing. Try again in a moment.</value></data>
+  <data name="모니터 상태 복구" xml:space="preserve"><value>Monitor state recovery</value></data>
+  <data name="다른 곳에서 먼저 저장한 값과 겹칩니다 · {0}" xml:space="preserve"><value>Also changed and saved elsewhere · {0}</value></data>
+  <data name="덮어쓰지 않도록 저장을 막았습니다. 최신 값을 불러온 뒤 다시 변경하세요." xml:space="preserve"><value>Saving is blocked so the other change is not overwritten. Load the latest values, then change them again.</value></data>
+  <data name="저장하지 않은 변경 {0}건 · {1}" xml:space="preserve"><value>Unsaved changes: {0} · {1}</value></data>
+  <data name="{0} · 저장하지 않은 변경 있음" xml:space="preserve"><value>{0} · unsaved changes</value></data>
+  <data name="다른 곳에서 먼저 저장한 설정과 겹칩니다. 최신 값을 불러온 뒤 다시 저장하세요." xml:space="preserve"><value>These settings were also changed and saved elsewhere. Load the latest values, then save again.</value></data>
+  <data name="저장하지 않은 설정" xml:space="preserve"><value>Unsaved settings</value></data>
+  <data name="저장하지 않으면 이 변경은 사라집니다." xml:space="preserve"><value>If you don't save, these changes are lost.</value></data>
+  <data name="저장 안 함" xml:space="preserve"><value>Don't save</value></data>
+  <data name="자동화 상태를 확인할 수 없음" xml:space="preserve"><value>automation state unknown</value></data>
+  <data name="중지 중 · {0}까지" xml:space="preserve"><value>Paused · until {0}</value></data>
+  <data name="중지 중 · 직접 재개할 때까지" xml:space="preserve"><value>Paused · until resumed manually</value></data>
 </root>

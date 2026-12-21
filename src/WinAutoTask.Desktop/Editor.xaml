@@ -275,6 +275,11 @@
        <TextBox x:Name="Value" MaxLength="512" AutomationProperties.LabeledBy="{Binding ElementName=ParamLabel}"/>
       </DockPanel>
      </StackPanel>
+     <StackPanel x:Name="ScreenPanel" Margin="0,12,0,0" Visibility="Collapsed">
+      <TextBlock x:Name="ScreenLabel" Text="{l:T '대상 화면'}" Style="{StaticResource Label}"/>
+      <ComboBox x:Name="ScreenTarget" AutomationProperties.LabeledBy="{Binding ElementName=ScreenLabel}"/>
+      <TextBlock x:Name="ScreenHint" Style="{StaticResource Sub}" TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed"/>
+     </StackPanel>
      <CheckBox x:Name="Admin" Content="{l:T '사용자에게 관리자 권한 요청'}" Margin="0,8,0,0"/>
      <CheckBox x:Name="Force" Content="{l:T '정상 종료 실패 시 해당 앱 강제 종료 허용'}" Margin="0,8,0,0"/>
      <CheckBox x:Name="Warn" Margin="0,8,0,0"><TextBlock TextWrapping="Wrap" Text="{l:T '실행 전 취소 기회 제공 (60초) · 알림 불가 시 건너뜀'}"/></CheckBox>

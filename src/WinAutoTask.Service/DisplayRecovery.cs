@@ -66,4 +66,8 @@ public sealed partial class Coordinator
 
     bool IdleForRecovery(Session session, long boundary) =>
         !session.Locked && uint.TryParse(session.InputEpoch, out var input) && AgentMessages.IdleSince(uptime(), boundary, input);
+
+    // A schedule for one screen runs only after a local approval of that screen. Checked at start and before each dispatch,
+    // so a revoked approval holds work that is already queued.
+    bool ScreenApproved(Schedule rule) => !rule.Monitor || rule.Display == null || DisplayTargets.Approved(State.VerifiedDisplays, rule.Display);
 }

@@ -220,14 +220,22 @@ public sealed partial class Coordinator
             lastBackup=snapshots.Length==0?null:File.GetLastWriteTimeUtc(Path.Combine(store.Root,snapshots[0]));
             nextScan=tick+10000;
         }
-        var mode=store.Unavailable && transient?"Recovering":store.Unavailable || highWater!=null || store.Uncertain?"NeedsOperator":
-            lowDisk||fault?"Protected":transient?"Recovering":restricted&&!State.Paused?"MonitorOnly":"Normal";
-        var detail=lowDisk?"디스크 여유 공간 부족":store.Unavailable && transient?"저장소 응답 대기":store.Unavailable?"저장소를 열 수 없습니다. 백업을 확인하세요.":
-            highWater!=null?"시계 역행 · 기존 시각까지 대기":store.Uncertain?"중지 기록 불일치 · 운영자 확인 필요":
-            fault?"저장소 이상 · 전체 실행 차단":transient?"저장소 응답 대기":mode=="MonitorOnly"?"복구 후 모니터 예약만 실행":"";
+        var (mode,detail,_)=Condition();
         return new(mode,detail,(tick-initialTick)/1000,uptime()/1000,cpuPercent,privateBytes,handles,threads,lastBackup,
             op?snapshots:[],recentFailures,op && (State.Paused||fault) && !lowDisk && !transient && pending.Count==0 && !backupReserved && backup is not {IsCompleted:false},
             store.LastRecovery, store.LastDisplayRecovery);
+    }
+    // Shared by diagnostics, --check --strict and the event log. Reason is a fixed token.
+    (string Mode,string Detail,string Reason) Condition()
+    {
+        var mode=store.Unavailable && transient?"Recovering":store.Unavailable || highWater!=null || store.Uncertain?"NeedsOperator":
+            lowDisk||fault?"Protected":transient?"Recovering":restricted&&!State.Paused?"MonitorOnly":"Normal";
+        var (detail,reason)=lowDisk?("디스크 여유 공간 부족","low-disk"):store.Unavailable && transient?("저장소 응답 대기","storage-wait"):
+            store.Unavailable?("저장소를 열 수 없습니다. 백업을 확인하세요.","storage-unavailable"):
+            highWater!=null?("시계 역행 · 기존 시각까지 대기","clock-rollback"):store.Uncertain?("중지 기록 불일치 · 운영자 확인 필요","pause-record"):
+            fault?("저장소 이상 · 전체 실행 차단","storage-fault"):transient?("저장소 응답 대기","storage-wait"):
+            mode=="MonitorOnly"?("복구 후 모니터 예약만 실행","monitor-only"):("","none");
+        return (mode,detail,reason);
     }
     Response Restore(Request request)
     {

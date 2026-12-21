@@ -25,6 +25,10 @@ public partial class MainWindow
             (step.Version != model.Data.Version || step.Expires < Environment.TickCount64)) undo = null;
         UndoButton.Visibility = VisibleIf(undo != null);
         UndoButton.IsEnabled = CanEdit;
+        // Controls() runs this after every refresh, connection change and save. The Home delay link and the
+        // day-off button follow the same state without another call in the shared window code.
+        ShowDelayLink();
+        ShowDayOffButton();
     }
     async void UndoClick(object sender, RoutedEventArgs e)
     {

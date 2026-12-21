@@ -1,0 +1,68 @@
+using System.Windows;
+using WinAutoTask.Core;
+using WinAutoTask.Windows;
+using static WinAutoTask.Core.I18n;
+namespace WinAutoTask.Desktop;
+
+/// <summary>
+/// Direct resume from the header, the Home card or the tray. The confirmation shows the first run after resuming and,
+/// separately, any power action due within ten minutes. After the user confirms, the service is read again. If the
+/// settings version or the preview changed while the dialog was open, the preview is recalculated and shown again.
+/// Cancel has focus first. Nothing runs from the preview.
+/// </summary>
+public partial class MainWindow
+{
+    static ResumePreview PreviewOf(Snapshot view) => ResumePreview.Create(view.Data.Rules, view.Now, TimeZoneInfo.Local,
+        view.Started.AddSeconds(view.Data.Settings.StartWait));
+
+    internal static string ResumeMessage(Snapshot view, ResumePreview preview, bool recalculated)
+    {
+        int on = view.Data.Rules.Count(r => r.Enabled);
+        var today = view.Now.ToLocalTime().Date;
+        string When(Occurrence o) => Ui.Local(o.Due, (o.Due.ToLocalTime().Date == today ? "" : "MM.dd (ddd) ") + (o.Due.Second == 0 ? "HH:mm" : "HH:mm:ss"));
+        static string What(Occurrence o) => o.Rule.Label + (o.Rule.Name.Trim() == o.Rule.Label ? "" : " · " + o.Rule.Name);
+        List<string> lines = [];
+        if (recalculated) lines.Add(T("확인하는 동안 시각이나 설정이 바뀌어 다시 계산했습니다.") + "\n");
+        if (on == 0)
+        {
+            lines.Add(T("켜진 예약이 없으므로 재개해도 지금 실행되는 작업은 없습니다.\n나중에 켠 예약은 켠 시점부터 적용됩니다."));
+            return string.Join("\n", lines);
+        }
+        lines.Add(T("켜진 예약 {0}건의 실행을 다시 허용합니다.\n지나간 예약은 실행하지 않습니다.", on));
+        lines.Add("");
+        lines.Add(preview.First is { } first ? T("다음 {0}  {1}", When(first), What(first)) : T("시각이 정해진 다음 실행이 없습니다."));
+        if (preview.Power.Length > 0)
+        {
+            lines.Add("");
+            lines.Add(T("10분 안의 전원 작업 {0}건", preview.Power.Length));
+            lines.AddRange(preview.Power.Take(5).Select(o => "·  " + T("{0} {1} 예정", When(o), What(o))));
+            if (preview.Power.Length > 5) lines.Add(T("외 {0}건", preview.Power.Length - 5));
+        }
+        if (preview.Conditional > 0) lines.Add(T("조건 예약 {0}건은 조건이 충족되면 실행되므로 시각을 미리 표시하지 않습니다.", preview.Conditional));
+        return string.Join("\n", lines);
+    }
+
+    async Task ResumeWithPreview()
+    {
+        var view = model;
+        for (int round = 0; round < 3 && view is { Data.Paused: true }; round++)
+        {
+            var preview = PreviewOf(view);
+            bool risky = view.Data.Rules.Any(r => r.Enabled);
+            if (!Confirm(T("자동화 재개"), ResumeMessage(view, preview, round > 0), T("재개"), risky ? DialogTone.Warning : DialogTone.Info)) return;
+            if (!CanEdit) return;
+            Snapshot? fresh;
+            try { fresh = (await Transport.Call(new(Operation.Read), demo)).Localized().View; }
+            catch (Exception) { fresh = null; }
+            if (fresh == null) { Info(T("처리 결과를 확인하지 못했습니다. 현재 상태를 다시 확인하세요.")); return; }
+            if (!fresh.Data.Paused) { await Refresh(true); return; }
+            if (fresh.Data.Version == view.Data.Version && PreviewOf(fresh).Same(preview))
+            {
+                await Change(new(Operation.Resume) { Version = fresh.Data.Version });
+                return;
+            }
+            view = fresh;
+        }
+        if (view is { Data.Paused: true }) Info(T("설정이 계속 바뀌고 있습니다. 잠시 후 다시 시도하세요."));
+    }
+}

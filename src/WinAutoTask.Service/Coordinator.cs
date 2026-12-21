@@ -223,7 +223,8 @@ public sealed partial class Coordinator : IAsyncDisposable
                 return new(View: new(state, started, now, demo, peer.Operator, Online,
                     peer.Operator ? Issues() : Issues().Length > 0 ? ["운영자 확인 필요"] : [],
                     fault||transient?[]:store.History(req.Page, req.Filter, now, req.AttentionOnly), peer.Operator ? hardware ?? "" : "", registration.Count, active?.HotkeyError, highWater != null, Metrics(peer.Operator),
-                    fault || transient ? null : store.Attention(now), fault || transient || !peer.Operator ? null : store.Edits(now)));
+                    fault || transient ? null : store.Attention(now), fault || transient || !peer.Operator ? null : store.Edits(now),
+                    ResumeWaitingSince: ResumeWaiting(now), LastAgentResponse: lastAgent == default ? null : lastAgent));
             }
             if (req.Op is Operation.Pulse or Operation.Report or Operation.Confirm)
             {
@@ -309,9 +310,13 @@ public sealed partial class Coordinator : IAsyncDisposable
                 break;
             case Operation.Backup: return "백업 상태 확인 필요";
             case Operation.Reconcile: Reconcile(); return null;
+            // Records an operator's local test of one screen. Topology approval and its revocation below still apply.
+            case Operation.VerifyDisplay when DisplayTargets.FromApproval(req.DisplayId) is { } screen:
+                if (DisplayTargets.Approve(State.VerifiedDisplays, screen) is not { } approved) return "승인할 수 있는 화면 수를 넘었습니다.";
+                next = State with { VerifiedDisplays = approved }; break;
             case Operation.VerifyDisplay:
                 if (demo || string.IsNullOrEmpty(hardware) || req.DisplayId != hardware) return "장비 정보를 확인할 수 없습니다.";
-                next = State with { VerifiedDisplays = [hardware] }; break;
+                next = State with { VerifiedDisplays = [hardware, .. DisplayTargets.Approvals(State.VerifiedDisplays)] }; break;
             case Operation.RevokeDisplay: next = State with { VerifiedDisplays = [] }; break;
             default: return "지원하지 않는 요청입니다.";
         }
@@ -416,7 +421,7 @@ public sealed partial class Coordinator : IAsyncDisposable
             ObserveRollback(now);
             if (highWater is { } mark && now >= mark) { highWater = null; cursor = now; Rebuild(); Reconcile(); }
             if (highWater == null && State.Paused && State.Until <= now && !store.Uncertain &&
-                registration.Errors.Length == 0 && !pending.Values.Any(j => j.Canceled) && (agentGeneration < 0 || agentGeneration == State.Generation))
+                registration.Errors.Length == 0 && !pending.Values.Any(j => j.Canceled) && !AwaitingAgent)
                 Change(new(Operation.Resume), now);
             var previousTick = cursor;
             bool gap = discontinuity && now > cursor;

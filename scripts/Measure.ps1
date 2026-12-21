@@ -3,7 +3,10 @@ param(
     [ValidateRange(1,8760)][int]$Hours=72,
     [ValidateRange(1,3600)][int]$IntervalSeconds=60,
     [string]$Output=(Join-Path (Get-Location) ('WinAutoTask-' + (Get-Date -Format yyyyMMdd-HHmmss) + '.csv')),
-    [switch]$Once
+    [switch]$Once,
+    # Optional short run and profile label for comparing idle profiles (O2). Measure-Idle.ps1 adds short-lived processes.
+    [ValidateRange(0,525600)][int]$Minutes=0,
+    [ValidatePattern('^[A-Za-z0-9._-]{0,40}$')][string]$Profile=''
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
@@ -74,11 +77,12 @@ do {
                 Threads=$threads
                 GDIObjects=$gdi
                 UserObjects=$userObjects
+                Profile=$Profile
             } | Export-Csv -LiteralPath $Output @csvOptions -Append -Encoding UTF8
         }
     }
     $prior=$current
-    if($Once -or $timer.Elapsed.TotalHours -ge $Hours){break}
+    if($Once -or ($Minutes -gt 0 -and $timer.Elapsed.TotalMinutes -ge $Minutes) -or ($Minutes -eq 0 -and $timer.Elapsed.TotalHours -ge $Hours)){break}
     Start-Sleep -Seconds $IntervalSeconds
 }while($true)
 Write-Output $Output
