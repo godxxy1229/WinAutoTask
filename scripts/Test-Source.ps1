@@ -4,9 +4,9 @@ param([switch]$NoBuild)
 $ErrorActionPreference='Stop'
 $results = Join-Path $PSScriptRoot '../artifacts/test-results'
 function Invoke-SourceTests([string]$Suite, [int]$Minimum) {
-    $options = if ($NoBuild) { @('--no-build') } else { @('--no-restore') }
+    $option = if ($NoBuild) { '--no-build' } else { '--no-restore' }
     $log = "$Suite-$([guid]::NewGuid().ToString('N')).trx"
-    dotnet test "$PSScriptRoot/../tests/$Suite" -c Release @options --logger "trx;LogFileName=$log" --results-directory $results
+    dotnet test "$PSScriptRoot/../tests/$Suite" -c Release $option --logger "trx;LogFileName=$log" --results-directory $results
     if ($LASTEXITCODE) { throw "Tests failed in $Suite" }
     [xml]$trx=Get-Content -Raw -LiteralPath (Join-Path $results $log)
     $counts=$trx.TestRun.ResultSummary.Counters
