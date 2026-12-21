@@ -1,7 +1,7 @@
 name: Windows release checks
 on:
   push:
-    branches: [main]
+    branches: [main, 'feature/beta11-arm64-reliability']
   pull_request:
   workflow_dispatch:
 
@@ -10,7 +10,16 @@ permissions:
 
 jobs:
   test:
-    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04-arm, arch: arm64 }
+          - { os: windows-11-arm, arch: arm64 }
+          - { os: windows-2025, arch: x64 }
+    runs-on: ${{ matrix.os }}
+    env:
+      WAT_NATIVE_ARCH: ${{ matrix.arch }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -22,10 +31,16 @@ jobs:
       - name: Test source
         shell: pwsh
         run: |
-          ./scripts/Check-Resources.ps1
-          dotnet restore WinAutoTask.slnx -r win-x64 --locked-mode
+          if ($env:RUNNER_ARCH -ne $env:WAT_NATIVE_ARCH) {throw 'Runner architecture mismatch'}
+          dotnet --info
+          if ($IsWindows) {
+            ./scripts/Check-Resources.ps1
+            dotnet restore WinAutoTask.slnx --locked-mode
+          } else {
+            dotnet restore tests/WinAutoTask.Core.Tests --locked-mode
+          }
           if ($LASTEXITCODE) {exit 1}
-          dotnet test tests/WinAutoTask.Tests -c Release --no-restore
+          ./scripts/Test-Source.ps1
   package:
     needs: test
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'

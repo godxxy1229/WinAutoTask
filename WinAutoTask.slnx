@@ -6,5 +6,6 @@
   <Project Path="src/WinAutoTask.Agent/WinAutoTask.Agent.csproj" />
   <Project Path="src/WinAutoTask.Desktop/WinAutoTask.Desktop.csproj" />
   <Project Path="tests/WinAutoTask.Tests/WinAutoTask.Tests.csproj" />
+  <Project Path="tests/WinAutoTask.Core.Tests/WinAutoTask.Core.Tests.csproj" />
   <Project Path="tests/WinAutoTask.UiChecks/WinAutoTask.UiChecks.csproj" />
 </Solution>

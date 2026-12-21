@@ -5,6 +5,7 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../WinAutoTask.Core.Tests/NativeHostTests.cs" Link="NativeHostTests.cs" />
     <ProjectReference Include="../../src/WinAutoTask.Core/WinAutoTask.Core.csproj" />
     <ProjectReference Include="../../src/WinAutoTask.Windows/WinAutoTask.Windows.csproj" />
     <ProjectReference Include="../../src/WinAutoTask.Service/WinAutoTask.Service.csproj" />
