@@ -8,7 +8,7 @@ Measurement is opt-in. Nothing is recorded unless an administrator creates `%Pro
 | --- | --- | --- |
 | Health task (every minute) | `measure\health.csv` | Exit code, wall time, CPU time, peak working set, handles. One row per run, written just before exit. |
 | Service | `measure\service.csv` | Startup to listener ready, CPU, private memory, handles, threads, GC counts, pipe connections accepted, served and failed, peak concurrent connections. At most one row per minute, plus rows at start and stop. |
-| `scripts/Measure-Idle.ps1` | `short-lived.csv` | Every short-lived WinAutoTask process (health, reconcile helper, display helper) with exact CPU and peak memory, read from a process handle held until exit. |
+| `scripts/Measure-Idle.ps1` | `short-lived.csv` | CPU and peak memory of observed processes (health, reconcile helper, display helper). The observer opens a handle on arrival of the start event and reads it after exit. |
 | `scripts/Measure.ps1` | CSV | Long-running service, agent and desktop samples for 24 h, 72 h and 30 day trends. |
 
 The health task reads the folder on its next run. The service reads it once at start, so restart the service (`-Restart`) to collect service counters. If the folder is removed, each process stops writing after its next failed write.
@@ -39,6 +39,7 @@ Run from an elevated PowerShell.
 
 - `summary.json` holds the run summary and any smoke failures.
 - Daily health cost ≈ `HealthCpuMsP50 × 1440`. Compare profiles on the same hardware.
+- `ShortLivedCpuMsObserved` totals only observed processes. A nonzero `ShortLivedMissed` means some samples were lost. Prefer self-reported health costs in `health.csv` and avoid counting them twice.
 - Pipe counters are cumulative since service start. `accepted − served − request_faults` equals rejected peers plus connections still active.
 - A growing `handles` or `private_mib` trend over 72 h is the leak signal. A single sample is not.
 - Keep the 100 s failure window in mind before changing the health interval. Compare hang recovery time, hotkey latency and operator access revocation before and after any change.
