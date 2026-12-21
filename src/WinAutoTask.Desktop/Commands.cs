@@ -330,11 +330,19 @@ public partial class MainWindow
             }
         }
     }
+    async void ClearScreenApprovals(object sender, RoutedEventArgs e)
+    {
+        if (!CanEdit || model is not { } s || !DisplayTargets.Approvals(s.Data.VerifiedDisplays).Any()) return;
+        if (!Confirm(T("화면별 승인 해제"), T("선택한 화면만 제어하는 예약은 다시 승인할 때까지 실행되지 않습니다. 전체 장비 검증 기록은 유지됩니다."), T("검증 해제"))) return;
+        await Change(new(Operation.RevokeDisplay) { DisplayId = DisplayTargets.ClearScreens, Version = s.Data.Version });
+    }
     async void VerifyDisplay(object sender, RoutedEventArgs e)
     {
         if (!CanEdit || model == null || demo || model.DisplayId == "") return;
         var s = model;
         bool revoke = s.Data.VerifiedDisplays.Contains(s.DisplayId);
+        if (revoke && DisplayTargets.Approvals(s.Data.VerifiedDisplays).Any() &&
+            !Confirm(T("검증 해제"), T("무인 제어와 화면별 승인을 모두 해제합니다."), T("검증 해제"))) return;
         if (!revoke)
         {
             var ok = new CheckBox { Content = new TextBlock { Text = T("로그인 전 및 잠금 중 모든 화면에서 왕복 시험을 마쳤습니다."), TextWrapping = TextWrapping.Wrap } };

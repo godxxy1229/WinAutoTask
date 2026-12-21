@@ -11,23 +11,25 @@ Schedule display power, programs and reminders on Windows. The service keeps tra
 
 ## Choose an installer
 
-This source tree and guide cover **0.2.0-beta.8**. Check which version is available under [Releases](https://github.com/godxxy1229/WinAutoTask/releases) and download one installer.
+This source tree targets **0.2.0-beta.11**. Check **Settings → System → About → System type** and choose one matching installer from the [published releases](https://github.com/godxxy1229/WinAutoTask/releases).
 
-| Windows x64 | Installer |
-| --- | --- |
-| **Standard** · Asks before adding the x64 .NET 10 Desktop Runtime if needed. Keeps .NET 8 installed. | `WinAutoTask-Setup-x64.exe` |
-| **Offline** · [Automatic storage](docs/guide.md#installation-storage) reuses an existing runtime or bundles one with LZX compression | `WinAutoTask-Offline-x64.exe` |
+| Installer | Windows x64 | Windows 11 Arm64 preview |
+| --- | --- | --- |
+| Standard | `WinAutoTask-Setup-x64.exe` | `WinAutoTask-Setup-arm64.exe` |
+| Offline | `WinAutoTask-Offline-x64.exe` | `WinAutoTask-Offline-arm64.exe` |
+
+Standard asks before adding the matching .NET 10 Desktop Runtime and keeps .NET 8. Offline reuses a compatible runtime or [compresses a private copy](docs/guide.md#installation-storage).
 
 ## Create your first schedule
 
 1. Double-click the installer and approve the administrator prompt. Choose the Windows user who will manage schedules as the **operator account**. That user can edit without signing out or restarting.
 2. Select **Create schedule** on the [Home screen](docs/images/start-en.png). Choose an action and time, [preview the next three runs](docs/images/editor-en.png) and save.
-3. Automation starts **paused**. Turn on only the schedules you want, select **Resume automation** and check the count in the [confirmation dialog](docs/images/resume-en.png).
+3. Automation starts **paused**. Turn on only the schedules you want, select **Resume automation** and check the next run and upcoming power actions in the [confirmation dialog](docs/images/resume-en.png).
 
 Select a [schedule card](docs/images/schedules-en.png) to edit it. Use [list view](docs/images/selection-en.png) for multiple selections or **⋯** at the top to [preview an import](docs/images/import-en.png) or export JSON.
 
-- **Working late today?** Use **⋯ → Skip today or until…** on a card to [skip several display-off schedules together](docs/images/skip-en.png).
-- **Closed for a holiday?** Set [dates to skip or include](docs/images/editor-dates-en.png) in the editor.
+- **Working late today?** Use [Postpone for today](docs/images/delay-en.png) on Home to skip display-off runs until a chosen time.
+- **Closed for a holiday?** Select schedules in list view and [set days off together](docs/images/day-off-en.png).
 - **Setting up another PC?** Import JSON to [compare schedules](docs/images/match-en.png). Review [replacement and recovery](docs/guide.md#replacing-the-schedule-list) before applying changes.
 
 > This is an unsigned beta. Test it on a spare PC. Never use it for medical equipment, patient monitoring, life support or other safety-critical systems.

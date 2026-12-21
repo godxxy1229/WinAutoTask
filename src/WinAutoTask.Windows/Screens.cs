@@ -90,13 +90,13 @@ public static class Screens
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetMonitorInfoW(nint mon, ref MonitorInfo info);
     sealed record Seen(nint Monitor, string? Id, bool Single, string Model, MonitorInfo Info);
     public sealed record ScreenChoice(string Id, string Model, int Width, int Height, int Left, int Top, bool Primary);
-    public enum TargetOutcome { Sent, Missing, NoReply }
+    public enum TargetOutcome { Sent, Missing, NoReply, Canceled }
 
     // Reads the desktop layout and EDID from the registry. Sends nothing to a screen. Null when the layout cannot be read.
     static List<Seen>? Survey()
     {
         var monitors = new List<nint>();
-        EnumDisplayMonitors(0, 0, (m, _, _, _) => { monitors.Add(m); return monitors.Count <= DisplayTargets.MaxScreens; }, 0);
+        if (!EnumDisplayMonitors(0, 0, (m, _, _, _) => { monitors.Add(m); return monitors.Count <= DisplayTargets.MaxScreens; }, 0)) return null;
         if (monitors.Count is 0 or > DisplayTargets.MaxScreens) return null;
         List<Seen> seen = [];
         foreach (nint m in monitors)
@@ -105,8 +105,11 @@ public static class Screens
             if (!GetMonitorInfoW(m, ref info) || string.IsNullOrEmpty(info.Device)) return null;
             List<DisplayDevice> attached = [];
             var d = new DisplayDevice { Size = Marshal.SizeOf<DisplayDevice>() };
-            for (int j = 0; j < 8 && EnumDisplayDevices(info.Device, j, ref d, 1); j++)
+            for (int j = 0; EnumDisplayDevices(info.Device, j, ref d, 1); j++)
+            {
+                if (j >= DisplayTargets.MaxScreens) return null;
                 if ((d.Flags & 1) != 0) attached.Add(d);
+            }
             bool single = attached.Count == 1 && GetNumberOfPhysicalMonitorsFromHMONITOR(m, out uint count) && count == 1;
             byte[]? edid = attached.Count == 1 ? Edid(attached[0].DeviceId) : null;
             string model = (edid == null ? null : DisplayTargets.Descriptor(edid, 0xFC)) ?? (attached.Count == 1 ? attached[0].Description ?? "" : "");
@@ -146,7 +149,7 @@ public static class Screens
         }
         catch (Exception e) when (e is ExternalException or DllNotFoundException or EntryPointNotFoundException) { return []; }
     }
-    public static TargetOutcome TargetPower(string target, bool on)
+    static TargetOutcome TargetPower(string target, bool on, Func<bool>? canSend = null)
     {
         if (Locate(target) is not { } monitor) return TargetOutcome.Missing;
         var one = new Physical[1];
@@ -157,15 +160,17 @@ public static class Screens
             if (!on && !GetVCPFeatureAndVCPFeatureReply(one[0].Handle, 0xd6, out _, out _, out _)) return TargetOutcome.NoReply;
             // DDC/CI is slow. Match again so a screen plugged into the same output meanwhile never receives the command.
             if (Locate(target) != monitor) return TargetOutcome.Missing;
+            if (canSend != null && !canSend()) return TargetOutcome.Canceled;
             return SetVCPFeature(one[0].Handle, 0xd6, on ? 1u : 4u) ? TargetOutcome.Sent : TargetOutcome.NoReply;
         }
         finally { DestroyPhysicalMonitor(one[0].Handle); }
     }
     // Tray agent. A sent command is still unconfirmed because the screen may ignore it.
-    public static Result Target(string target, bool on) => TargetPower(target, on) switch
+    public static Result Target(string target, bool on, Func<bool> canSend) => TargetPower(target, on, canSend) switch
     {
         TargetOutcome.Sent => Result.Unknown(AgentMessages.Panel),
         TargetOutcome.Missing => Result.Skip(AgentMessages.ScreenMissing),
+        TargetOutcome.Canceled => Result.Skip(AgentMessages.KeepDisplay),
         _ => Result.Fail(AgentMessages.ScreenNoReply)
     };
     // Service child. Same topology check as VerifiedPower, then one screen only. Exit code 4 means the screen was not found.

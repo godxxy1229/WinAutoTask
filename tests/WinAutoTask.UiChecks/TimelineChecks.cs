@@ -38,7 +38,9 @@ partial class Program
             if (simultaneous.Count != 1 || simultaneous[0].End != 256) throw new Exception("Simultaneous count truncated");
         }
         // Use real sandbox data. Keep 21:00 and 21:25 together even if tests run in between.
-        int hour = DateTime.Now.Hour == 21 ? 22 : 21;
+        // Moving forward to 22:00 would also group midnight at 540 DIP (107.5 minutes
+        // from the pair's centre). Use an earlier slot so this is always a two-item test.
+        int hour = DateTime.Now.Hour is 20 or 21 ? 19 : 21;
         Schedule Display(int h, int m, bool on = false)
         {
             var action = on ? ActionKind.MonitorOn : ActionKind.MonitorOff;

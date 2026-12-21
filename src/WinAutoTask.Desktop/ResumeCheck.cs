@@ -42,7 +42,21 @@ public partial class MainWindow
         return string.Join("\n", lines);
     }
 
+    bool previewingResume;
     async Task ResumeWithPreview()
+    {
+        if (previewingResume) return;
+        previewingResume = true;
+        try
+        {
+            // Another operator can edit a schedule between polls, even while it stays paused.
+            await Refresh();
+            if (CanRefresh && CanEdit && model?.Data.Paused == true) await ConfirmResume();
+        }
+        finally { previewingResume = false; }
+    }
+
+    async Task ConfirmResume()
     {
         var view = model;
         for (int round = 0; round < 3 && view is { Data.Paused: true }; round++)
@@ -54,6 +68,7 @@ public partial class MainWindow
             Snapshot? fresh;
             try { fresh = (await Transport.Call(new(Operation.Read), demo)).Localized().View; }
             catch (Exception) { fresh = null; }
+            if (!CanRefresh || !CanEdit) return;
             if (fresh == null) { Info(T("처리 결과를 확인하지 못했습니다. 현재 상태를 다시 확인하세요.")); return; }
             if (!fresh.Data.Paused) { await Refresh(true); return; }
             if (fresh.Data.Version == view.Data.Version && PreviewOf(fresh).Same(preview))

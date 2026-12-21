@@ -20,7 +20,7 @@ internal static class SessionActions
     [DllImport("user32.dll")] static extern bool ExitWindowsEx(uint flags, uint reason);
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] static extern uint SendInput(uint count, Input[] input, int size);
-    // Win-x64 INPUT layout. Mouse and keyboard events share a union beginning at byte 8.
+    // Windows x64 and Arm64 INPUT layout. Both unions begin at byte 8.
     [StructLayout(LayoutKind.Explicit, Size = 40)]
     struct Input
     {
@@ -305,7 +305,23 @@ internal static class SessionActions
                 }
                 ct.ThrowIfCancellationRequested();
                 // One chosen screen goes through DDC/CI only. A screen that cannot be identified is held, never broadcast.
-                if (r.Display is { } screen) return Screens.Target(screen, r.Action == ActionKind.MonitorOn);
+                if (r.Display is { } screen)
+                {
+                    // A DDC/CI query can outlive the dispatch. Repeat the session, deadline and
+                    // recovery input checks at the last possible point before sending power.
+                    bool CanSend()
+                    {
+                        if (!Available) return false;
+                        if (r.Action == ActionKind.MonitorOff && noInputSince is long start)
+                        {
+                            var last = new LastInput { Size = 8 };
+                            if (!GetLastInputInfo(ref last) || !IdleSince(Environment.TickCount64, start, last.Tick)) return false;
+                        }
+                        ct.ThrowIfCancellationRequested();
+                        return DateTimeOffset.UtcNow < deadline;
+                    }
+                    return Screens.Target(screen, r.Action == ActionKind.MonitorOn, CanSend);
+                }
                 return Screens.Request(r.Action == ActionKind.MonitorOn);
             case ActionKind.Keys or ActionKind.Click: return await InputAction(r, ct);
             case ActionKind.CloseApp or ActionKind.RestartApp or ActionKind.Launch: return await ApplicationAction(r, deadline, ct);

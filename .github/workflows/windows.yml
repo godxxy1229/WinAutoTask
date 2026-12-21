@@ -25,7 +25,13 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+      - name: Detect preinstalled SDK
+        id: sdk
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: if exist "%ProgramFiles%\dotnet\sdk\10.0.405\dotnet.dll" echo found=true>>"%GITHUB_OUTPUT%"
+      - if: steps.sdk.outputs.found != 'true'
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: 10.0.405
       - name: Test source
@@ -42,7 +48,6 @@ jobs:
           if ($LASTEXITCODE) {exit 1}
           ./scripts/Test-Source.ps1
   package:
-    needs: test
     if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
@@ -60,7 +65,13 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+      - name: Detect preinstalled SDK
+        id: sdk
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: if exist "%ProgramFiles%\dotnet\sdk\10.0.405\dotnet.dll" echo found=true>>"%GITHUB_OUTPUT%"
+      - if: steps.sdk.outputs.found != 'true'
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: 10.0.405
       - name: Build Lite and Offline
@@ -68,7 +79,7 @@ jobs:
         run: |
           ./scripts/Get-Compiler.ps1
           ./scripts/Test-RuntimeCheck.ps1 -Arch $env:WAT_NATIVE_ARCH
-          ./scripts/Build.ps1 -Arch $env:WAT_NATIVE_ARCH
+          ./scripts/Build.ps1 -Arch $env:WAT_NATIVE_ARCH -ParallelSourceTests
       - name: Test both languages and transport
         shell: pwsh
         run: |
@@ -97,7 +108,7 @@ jobs:
           if-no-files-found: error
           retention-days: 10
   install:
-    needs: package
+    needs: [test, package]
     runs-on: ${{ matrix.os || 'windows-2025' }}
     env:
       WAT_NATIVE_ARCH: ${{ matrix.arch || 'x64' }}
@@ -130,7 +141,13 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+      - name: Detect preinstalled SDK
+        id: sdk
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: if exist "%ProgramFiles%\dotnet\sdk\10.0.405\dotnet.dll" echo found=true>>"%GITHUB_OUTPUT%"
       - name: Install .NET for the shared-runtime installer
+        if: steps.sdk.outputs.found != 'true'
         uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: 10.0.405

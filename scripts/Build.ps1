@@ -2,6 +2,7 @@
 param(
     [string]$Output,
     [ValidateSet('x64','arm64')][string]$Arch='x64',
+    [switch]$ParallelSourceTests,
     [string]$Compiler=(Join-Path $env:LOCALAPPDATA 'WinAutoTaskBuild\Inno6\ISCC.exe')
 )
 $ErrorActionPreference='Stop'
@@ -32,9 +33,13 @@ try {
     & "$PSScriptRoot\Check-Resources.ps1"
     dotnet restore WinAutoTask.slnx --locked-mode
     if($LASTEXITCODE){throw 'Restore failed'}
-    dotnet build WinAutoTask.slnx -c Release --no-restore
-    if($LASTEXITCODE){throw 'Build failed'}
-    & "$PSScriptRoot\Test-Source.ps1" -NoBuild
+    # The CI installation job depends on both architecture-specific tests and packages.
+    # Standalone builds always run the full test suite before publishing.
+    if(!$ParallelSourceTests -or $env:GITHUB_ACTIONS -ne 'true'){
+        dotnet build WinAutoTask.slnx -c Release --no-restore
+        if($LASTEXITCODE){throw 'Build failed'}
+        & "$PSScriptRoot\Test-Source.ps1" -NoBuild
+    }
     $release=Join-Path $target 'release'
     $packages=if($env:NUGET_PACKAGES){$env:NUGET_PACKAGES}else{Join-Path $env:USERPROFILE '.nuget\packages'}
     New-Item -ItemType Directory -Path $release -Force | Out-Null
@@ -100,10 +105,10 @@ try {
         $guides=Join-Path $app 'docs'
         $images=Join-Path $guides 'images'
         New-Item -ItemType Directory -Path $images -Force | Out-Null
-        Copy-Item -LiteralPath 'docs\guide.md','docs\guide.ko.md' -Destination $guides
+        Copy-Item -LiteralPath 'docs\guide.md','docs\guide.ko.md','docs\compatibility.md','docs\measurement.md','docs\measurement.ko.md' -Destination $guides
         foreach($image in 'home','editor','start','schedules','import','selection','resume','history',
             'settings','diagnostics','timeline','cards-dark','cards-narrow','cards-contrast',
-            'timed-pause','skip','editor-dates','match'){
+            'timed-pause','skip','editor-dates','match','delay','day-off'){
             foreach($lang in 'en','ko'){
                 Copy-Item -LiteralPath "docs\images\$image-$lang.png" -Destination $images
             }

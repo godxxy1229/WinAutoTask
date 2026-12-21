@@ -99,7 +99,7 @@ internal sealed class DelayPicker : StackPanel
         Children.Add(summary);
         Children.Add(note);
         note.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
-        note.Text = T("모니터 켜기와 다른 예약은 그대로 실행합니다. 종료 시각에 따로 끄지 않습니다.");
+        note.Text = T("다른 예약은 유지됩니다. 종료 시각에 따로 끄지 않습니다.");
         AutomationProperties.SetLiveSetting(summary, AutomationLiveSetting.Polite);
         hours.Changed = minutes.Changed = Refresh;
         Refresh();

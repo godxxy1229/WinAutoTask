@@ -130,6 +130,18 @@ public sealed partial class EngineTests
     }
 
     [Fact]
+    public void ScreenApprovalsCanBeRevokedWithoutAuthorizingTheWholeDesktop()
+    {
+        Assert.Null(Approve(Lobby).Error);
+        var revoke = new Request(Operation.RevokeDisplay) { DisplayId = DisplayTargets.ClearScreens, Version = db.Current.Version };
+        Assert.NotNull(engine.Handle(revoke, new(false)).Error);
+        Assert.True(DisplayTargets.Approved(db.Current.VerifiedDisplays, Lobby));
+        Assert.Null(engine.Handle(revoke, op).Error);
+        Assert.Empty(db.Current.VerifiedDisplays);
+        Assert.Equal(0, calls);
+    }
+
+    [Fact]
     public void ScreenApprovalIsBoundedAndClearedWithTheDisplayApproval()
     {
         Assert.Null(Approve(Lobby).Error);

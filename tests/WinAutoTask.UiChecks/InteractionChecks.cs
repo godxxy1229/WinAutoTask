@@ -139,6 +139,7 @@ partial class Program
             // The global action is available from the tray even if Home has no schedules.
             var button = (Button)w.FindName(empty ? "Pause" : "NextAction");
             button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, button));
+            await Until(() => capture != null, 6000, "Missing resume confirmation after refresh");
         }
         finally { Dialogs.Present = null; }
         var resume = capture ?? throw new Exception("Missing resume confirmation");

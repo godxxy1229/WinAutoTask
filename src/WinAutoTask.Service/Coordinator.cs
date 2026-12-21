@@ -317,7 +317,10 @@ public sealed partial class Coordinator : IAsyncDisposable
             case Operation.VerifyDisplay:
                 if (demo || string.IsNullOrEmpty(hardware) || req.DisplayId != hardware) return "장비 정보를 확인할 수 없습니다.";
                 next = State with { VerifiedDisplays = [hardware, .. DisplayTargets.Approvals(State.VerifiedDisplays)] }; break;
-            case Operation.RevokeDisplay: next = State with { VerifiedDisplays = [] }; break;
+            case Operation.RevokeDisplay:
+                next = State with { VerifiedDisplays = req.DisplayId == DisplayTargets.ClearScreens
+                    ? State.VerifiedDisplays.Where(x => DisplayTargets.FromApproval(x) == null).ToArray() : [] };
+                break;
             default: return "지원하지 않는 요청입니다.";
         }
         bool newRecoveryBoundary = next.RecoverMonitor != State.RecoverMonitor || next.Paused != State.Paused ||

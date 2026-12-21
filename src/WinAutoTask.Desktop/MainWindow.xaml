@@ -524,7 +524,11 @@
       <StackPanel>
        <TextBlock Style="{StaticResource H2}" Text="{l:T '화면 및 Windows 예약'}"/>
        <TextBlock x:Name="DisplayInfo" Style="{StaticResource Sub}" Margin="0,10" LineHeight="23"/>
-       <WrapPanel><Button x:Name="Verify" Content="{l:T '장비 검증 기록'}" Click="VerifyDisplay" Margin="0,0,8,0"/><Button Content="{l:T '다시 확인'}" Click="RetryClick"/></WrapPanel>
+       <WrapPanel>
+        <Button x:Name="Verify" Content="{l:T '장비 검증 기록'}" Click="VerifyDisplay" Margin="0,0,8,4"/>
+        <Button x:Name="ClearScreens" Visibility="Collapsed" Click="ClearScreenApprovals" Margin="0,0,8,4"/>
+        <Button Content="{l:T '다시 확인'}" Click="RetryClick" Margin="0,0,0,4"/>
+       </WrapPanel>
       </StackPanel>
      </Border>
      <Border Style="{StaticResource Panel}" Margin="0,14,0,0">

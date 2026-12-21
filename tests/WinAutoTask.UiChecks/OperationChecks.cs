@@ -33,6 +33,7 @@ partial class Program
         if (w.NextTime.Text != on.Time.ToString("HH:mm", Ui.Culture) || Visible(w, "NextStepCard"))
             throw new Exception("Timed pause should show exactly one first eligible run, without a manual-resume prompt");
         var pauseView = await Read();
+        CheckDelayPreview(w, pauseView);
         var timeline = new Dashboard(pauseView).Filter("", 0, true);
         if (!timeline.Select(row => row.Status).SequenceEqual(new[] { T("건너뜀 예정"), T("건너뜀 예정"), T("재개 후 예정") }))
             throw new Exception("Timed pause timeline status");
@@ -73,6 +74,7 @@ partial class Program
         // Let the new indefinite-pause version reach the UI before issuing a save.
         await Task.Delay(500);
         RuleRow First() => w.List.Items.OfType<RuleRow>().Single(row => row.Rule.Id == first.Id);
+        await CheckDayOffs(w, first.Id, later.Id);
         w.List.SelectedItems.Clear();
         w.List.SelectedItem = First();
         if (!Visible(w, "LastChangeLabel") || !Visible(w, "SkipButton")) throw new Exception("Missing edit metadata or skip command");
@@ -124,12 +126,13 @@ partial class Program
             Press(w, "UndoButton");
             await Until(() => w.List.Items.OfType<RuleRow>().All(row => row.Rule.Enabled) && !Visible(w, "UndoButton"), 6000, "Bulk undo failed");
             ((RadioButton)w.NavBar.Children[3]).IsChecked = true;
-            await Until(() => w.InstallInfo.Text.Contains(".NET ") && w.SavePrefs.IsEnabled, 6000, "Missing runtime information");
+            await Until(() => w.InstallInfo.Text.Contains(".NET ") && w.Prefs.IsEnabled && !w.SettingsDirty, 6000, "Missing runtime information");
             await Task.Delay(250);
             if (w.RecoverMonitor.IsChecked != false) throw new Exception("Display recovery must be opt-in");
             Press(w.RecoverMonitor);
+            if (!w.SavePrefs.IsEnabled) throw new Exception("Cannot save recovery preference");
             Press(w, "SavePrefs");
-            await Until(() => w.SavePrefs.IsEnabled, 6000, "Preference save timed out");
+            await Until(() => !w.SettingsDirty && w.Prefs.IsEnabled && !w.SavePrefs.IsEnabled, 6000, "Preference save timed out");
             var saved = await Read();
             if (!saved.Data.RecoverMonitor || !saved.Data.Paused) throw new Exception("Recovery preferences did not save safely");
             await CheckFileMatch(w, saved, send);

@@ -192,6 +192,7 @@ public partial class MainWindow : Window
         // Starting the tray, checking permissions again and opening the list do not need editor rights.
         NextAction.IsEnabled = NextSecondary.IsEnabled = CanAct;
         Verify.IsEnabled = CanEdit && !demo && model?.DisplayId.Length > 0;
+        ClearScreens.IsEnabled = CanEdit;
         LeaveMonitor.IsEnabled = ClockButton.IsEnabled = DiagBackup.IsEnabled = CanEdit;
         RestoreButton.IsEnabled = CanAct && model?.Diagnostics?.CanRestore == true && BackupList.SelectedItem is string;
         BackupList.IsEnabled = model?.Diagnostics?.Backups.Length > 0;
@@ -311,6 +312,9 @@ public partial class MainWindow : Window
                 (Version.Length > 0 ? "  ·  v" + Version : "");
             bool verified = s.Data.VerifiedDisplays.Contains(s.DisplayId);
             Verify.Content = verified ? T("검증 해제") : T("장비 검증 기록");
+            int approved = DisplayTargets.Approvals(s.Data.VerifiedDisplays).Count();
+            ClearScreens.Visibility = VisibleIf(approved > 0 && s.CanEdit);
+            ClearScreens.Content = T("화면별 승인 해제 ({0}대)", approved);
             DisplayInfo.Text = T("Windows 활성 예약   {0}", s.ExternalCount < 0 ? T("확인 실패") : T("{0}개", s.ExternalCount)) + "\n" +
                 T("로그인 후   화면 전원 요청 지원 · 실제 패널 상태는 별도 확인") + "\n" +
                 T("로그인 전 · 잠금   {0}", demo ? T("모의 모드에서 사용 안 함") : verified ? T("현장 왕복 시험 확인됨") :

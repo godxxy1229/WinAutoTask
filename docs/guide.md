@@ -4,23 +4,32 @@
 
 ## Before you install
 
-Windows 11 x64 is the primary target. Use a local interactive session. Interactive actions may be skipped while signed out, locked or using a remote desktop. The installer requires Windows build 17763 or later. Runtime support also depends on the OS edition. See [Microsoft's support matrix](https://learn.microsoft.com/dotnet/core/install/windows).
+Choose the x64 installer or the Windows 11 Arm64 preview (build 22000 or later). An x64 runtime cannot satisfy the Arm64 installer. Use a local interactive session. Interactive actions may be skipped while signed out, locked or using a remote desktop. The x64 installer requires Windows build 17763 or later. Runtime support also depends on the OS edition. See [Microsoft's support matrix](https://learn.microsoft.com/dotnet/core/install/windows).
 
 Download the installer and `SHA256SUMS` from the same release. Compare the published hash with `Get-FileHash .\WinAutoTask-Setup-x64.exe` using the filename you chose. For releases with GitHub attestations, check provenance with `gh attestation verify <file> --repo godxxy1229/WinAutoTask`. The installers are unsigned. Follow your organization's software approval policy.
 
 To explore safely, run `WinAutoTask.Desktop.exe --demo` from the installation folder. Keep the window open during simulation. The examples below use isolated schedules with simulated outcomes. Device, input and power commands are never sent in demo mode.
 
+## Using beta.11
+
+- **Settings** keeps unsaved edits across tabs. Save becomes available after a change. Resolve edits to the same field by loading the latest values. Closing or changing language offers Save, Don't save, or Keep editing.
+- **Resume automation** previews the next schedule and power actions due within ten minutes. When automatic resume is on hold, check the last response time and start the tray at the local console. Missed schedules stay skipped.
+- **Home → Postpone for today** skips display-off runs through a chosen time. Earlier times mean tomorrow. Check the count before canceling as this clears other active display-off skips as well.
+- In list view select schedules and set a day or range of days off. Review flagged items separately. Undo is available for 60 seconds.
+- **Target screen** defaults to all screens. Individual control is experimental and uses DDC/CI. Approve only after testing both directions on isolated equipment. Missing or duplicate serials, unavailable displays and unresponsive hardware limit support. A missing target skips the action. Individual power-on does not wake the Windows desktop. Clear screen approvals before replacing hardware. Unattended control requires separate verification of the entire setup.
+- **Diagnostics** lists OS build, native and app architecture, runtime, session and power capabilities reported by Windows. See the [environment test matrix](compatibility.md) for LTSC, IoT, RDP, lock, docks, unattended control and wake.
+
 ## Installation storage
 
-Setup shows the x64 Windows Desktop Runtime it detected and what it plans to install. **Settings** shows the .NET version in use, whether it's shared or private to the app, and the app folder size. This figure excludes shared runtimes. Screenshots show the demo folder.
+Setup shows the matching Windows Desktop Runtime it detected and what it plans to install. **Settings** shows the .NET version in use, whether it's shared or private to the app, and the app folder size. This figure excludes shared runtimes. Screenshots show the demo folder.
 
 | Installed runtime | Standard | Offline with Automatic selected |
 | --- | --- | --- |
-| Only .NET 8 or no usable .NET 10 | Asks before adding 10.0.16 x64. Keeps .NET 8. | Includes a private .NET 10 runtime with LZX compression. |
+| Only .NET 8 or no usable .NET 10 | Asks before adding 10.0.16. Keeps .NET 8. | Includes a private .NET 10 runtime with LZX compression. |
 | Compatible 10.0.x with an earlier patch than the bundled runtime | Uses the shared runtime. | Includes a private runtime with LZX compression. |
 | Same or newer 10.0.x patch | Uses the shared runtime. | Uses the shared runtime without a download. |
 
-Removing a shared runtime can prevent the next app launch or service recovery. Repair the x64 .NET 10 Desktop Runtime or reinstall with a private runtime using Offline setup. See [Microsoft's guide to .NET version selection](https://learn.microsoft.com/dotnet/core/versions/selection).
+Removing a shared runtime can prevent the next app launch or service recovery. Repair the matching .NET 10 Desktop Runtime or reinstall with a private runtime using Offline setup. See [Microsoft's guide to .NET version selection](https://learn.microsoft.com/dotnet/core/versions/selection).
 
 | Unattended Offline option | Behavior |
 | --- | --- |
@@ -137,7 +146,7 @@ Run setup again to upgrade. Use Windows **Installed apps** to uninstall. Data is
 | --- | --- |
 | **Connected**, no schedules | Create a schedule or import settings. Setup pauses automation, including on upgrades. Review enabled schedules before resuming. |
 | The [resume dialog](images/resume-en.png) says no schedules are on | **Resume** clears the pause without enabling any schedules. To prepare schedules first, choose **Cancel**, turn them on in **Schedules**, then resume. |
-| The standard edition asks for .NET at launch | Repair .NET 10 Desktop Runtime (x64) or install the offline edition. The standard edition needs the desktop runtime for the settings window and tray, and the base .NET 10 runtime for the service and setup helper. |
+| The standard edition asks for .NET at launch | Repair .NET 10 Desktop Runtime or install the offline edition. The standard edition needs the desktop runtime for the settings window and tray, and the base .NET 10 runtime for the service and setup helper. |
 | **Read-only** | Ask an administrator to add your account directly to the local `WinAutoTask Operators` group. Select **Check again**. Beta 3 checks direct assignments on each request. |
 | Tray unavailable | Start the tray from Home as the user signed into the local console. Do not elevate the tray. |
 | **Disconnected** | Check the WinAutoTask service in Windows Services. If using an older beta, close the app and upgrade the service and desktop together. |
@@ -149,6 +158,8 @@ Double-click the installer and approve the prompt. Setup suggests the user signe
 
 To check the installed service from PowerShell without changing settings or showing any schedule details, run `& "$env:ProgramFiles\WinAutoTask\WinAutoTask.Service.exe" --check` (beta 2 or later).
 
+Add `--strict` to read exit codes. 0 means normal, 2 disconnected, 3 rejected, 4 planned pause, 5 resume held and 6 protected or restricted. Application log events 200–204 record settled transitions (10 seconds, at most 12 per hour per service instance). See [idle measurement](measurement.md).
+
 ### Recovery behavior
 
 The Service Control Manager retries after 5, 30 and 120 seconds. The health task checks for an unresponsive running service and respects an intentional stop. Three abnormal restarts within ten minutes of the same boot restrict execution to existing enabled calendar schedules for display power. Below 100 MiB free the engine blocks new dispatches. It checks storage again at 500 MiB free and resumes only eligible display schedules after a successful check. A manual pause remains in effect. Inspect Diagnostics and explicitly resume to re-enable other schedules. A damaged or inconsistent database requires operator review.
@@ -157,19 +168,20 @@ Run the tray as a standard user. An elevated tray exits to prevent automation in
 
 ## Build and verify
 
-Use Windows x64, PowerShell 7.4+, .NET 10 SDK and Inno Setup 6.7.4. Run the commands from a fresh checkout. The compiler bootstrap step installs a verified copy under the current user's local build tools. If you already have ISCC, skip that step and pass `-Compiler <path-to-ISCC.exe>` to the build script.
+Use Windows x64 / Arm64, PowerShell 7.4+, .NET 10 SDK and Inno Setup 6.7.4. Run the commands from a fresh checkout. The compiler bootstrap step installs a verified copy under the current user's local build tools. If you already have ISCC, skip that step and pass `-Compiler <path-to-ISCC.exe>` to the build script.
 
 ```powershell
 ./scripts/Get-Compiler.ps1
-./scripts/Test-RuntimeCheck.ps1
-./scripts/Build.ps1
-./scripts/Test-Package.ps1
-./scripts/Test-Transport.ps1 -AppDirectory artifacts/beta8/Offline/app -Schedules 9 -Requests 100000 -TraceGc
+$arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+./scripts/Test-RuntimeCheck.ps1 -Arch $arch
+./scripts/Build.ps1 -Arch $arch
+./scripts/Test-Package.ps1 -Arch $arch
+./scripts/Test-Transport.ps1 -AppDirectory "artifacts/beta11/$arch/Offline/app" -Schedules 9 -Requests 100000 -TraceGc
 ```
 
-The build uses locked NuGet dependencies, runs tests, and places both installers in `artifacts/beta8/release`. For another run choose a new directory with `-Output artifacts/trial2` for build and package tests.
+The build uses locked NuGet dependencies, runs tests, and places both installers in `artifacts/beta11/<arch>/release`. For another run choose a new directory with `-Output artifacts/trial2` for build and package tests.
 
-- To check **data migration** with a previous service build, run `./scripts/Test-SandboxUpgrade.ps1 -PreviousApp artifacts/beta5/Offline/app`. Each version opens the same disposable database, isolated from your installation.
+- To check **data migration** with a previous service build, run `./scripts/Test-SandboxUpgrade.ps1 -PreviousApp artifacts/beta8/Offline/app`. Each version opens the same disposable database, isolated from your installation.
 - To measure **low load**, replace `-Requests 100000 -TraceGc` above with `-Requests 1 -ObserveSeconds 360`. The test reads the paused demo service every six seconds and checks for its first automatic backup.
 - **Installation tests** run only on disposable GitHub-hosted Windows runners. Use `Measure.ps1 -Hours 72` and later `-Hours 720` on a dedicated test machine for long-duration observation.
 

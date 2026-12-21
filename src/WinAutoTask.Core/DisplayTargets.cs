@@ -12,6 +12,7 @@ public static class DisplayTargets
     public const int MaxScreens = 16, MaxApproved = 16;
     // A local approval stored next to the topology ID in State.VerifiedDisplays. Never part of an exported configuration.
     const string Prefix = "screen:";
+    public const string ClearScreens = "screen:all";
     static ReadOnlySpan<byte> Header => [0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0];
 
     public static bool Valid(string? id) => id is { Length: 16 } && id.All(c => c is >= '0' and <= '9' or >= 'A' and <= 'F');
