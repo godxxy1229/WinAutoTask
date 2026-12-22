@@ -76,10 +76,16 @@ public static class Planner
     public static bool TooLate(DateTimeOffset due, DateTimeOffset now) => now - due >= TimeSpan.FromSeconds(2);
     public static uint IdleDelta(uint now, uint input) => unchecked(now - input);
 
+    internal const string DisplayGroup = "display";
     public static string? ConflictGroup(Schedule r) =>
-        r.Monitor ? "display" : r.Power ? "power" :
+        r.Monitor ? DisplayGroup : r.Power ? "power" :
         r.Action is ActionKind.CloseApp or ActionKind.Launch or ActionKind.RestartApp ? "app:" + r.Value.ToUpperInvariant() :
         r.Action == ActionKind.Volume ? "volume" : null;
+
+    // True when both schedules act on the same thing. Monitor schedules for two different screens do not.
+    public static bool SameTarget(Schedule a, Schedule b) =>
+        a.Monitor && b.Monitor ? DisplayTargets.Overlap(a.Display, b.Display)
+            : ConflictGroup(a) is { } group && group == ConflictGroup(b);
 
     public static bool Overlap(Schedule a, Schedule b)
     {

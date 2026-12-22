@@ -1,6 +1,6 @@
 # Shared by the isolated version migration test and the GitHub installer check.
 # Only the installer check on a disposable runner may talk to an installed service.
-# Schedules stay paused throughout. The fixture contains synthetic data only.
+# Synthetic schedules stay disabled. Only hosted installer tests exercise resume and timed pause.
 [CmdletBinding(DefaultParameterSetName='Sandbox')]
 param(
     [Parameter(Mandatory,ParameterSetName='Sandbox')][guid]$Sandbox,
@@ -13,7 +13,11 @@ if ($Installed -and $env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT 
 } else { throw 'Expected an isolated sandbox or a disposable GitHub Windows runner.' }
 
 function Invoke-ScheduleRequest([hashtable]$Request) {
-    if($Request.Op -notin 'Read','Save','Backup','Settings','Replace','Restore'){throw 'Fixture operation not allowed'}
+    if($Request.Op -in 'Resume','Pause'){
+        if($fixturePipe -ne 'WinAutoTask.Control.v1' -or $env:GITHUB_ACTIONS -ne 'true' -or
+           $env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Hosted installer fixture only'}
+        Confirm-Fixture
+    } elseif($Request.Op -notin 'Read','Save','Backup','Settings','Replace','Restore'){throw 'Fixture operation not allowed'}
     $pipe=[IO.Pipes.NamedPipeClientStream]::new('.',$fixturePipe,
         [IO.Pipes.PipeAccessRights]::ReadWrite -bor [IO.Pipes.PipeAccessRights]::Synchronize,
         [IO.Pipes.PipeOptions]::Asynchronous,[Security.Principal.TokenImpersonationLevel]::Identification,

@@ -16,7 +16,7 @@ internal readonly record struct StatusReport(OperatingState State, string Mode, 
 internal static class StatusRules
 {
     // A timed pause may last a few seconds past its end until the next scheduler check.
-    internal static readonly TimeSpan Grace = TimeSpan.FromSeconds(15);
+    internal static readonly TimeSpan Grace = Readiness.Grace;
     internal static OperatingState Classify(string? mode, bool paused, DateTimeOffset? until, DateTimeOffset now, DateTimeOffset? waiting)
     {
         if (mode != "Normal") return OperatingState.Protected;
@@ -38,6 +38,9 @@ internal static class StatusRules
         _ => 6
     };
     static string Time(DateTimeOffset value) => value.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+    // Fixed tokens for an overdue timed pause, in the order an operator should check them.
+    internal static string HoldReason(bool trayUnconfirmed, bool cancelUnconfirmed, bool schedulerIssue) =>
+        trayUnconfirmed ? Readiness.TrayHold : cancelUnconfirmed ? Readiness.CancelHold : schedulerIssue ? Readiness.SchedulerHold : Readiness.PendingHold;
     // Output of --check --strict. Exit codes 2 (no connection) and 3 (rejected) are shared with --check.
     internal static (int Code, string Line) Strict(Snapshot view)
     {
@@ -46,6 +49,7 @@ internal static class StatusRules
             " paused=" + view.Data.Paused + " agent=" + view.AgentOnline;
         if (view.Data.Paused && view.Data.Until is { } until) line += " until=" + Time(until);
         if (view.LastAgentResponse is { } seen) line += " agent-last=" + Time(seen);
+        if (state == OperatingState.ResumeHeld && view.ResumeHoldReason is { } hold) line += " reason=" + hold;
         return (ExitCode(state), line);
     }
 }
@@ -134,6 +138,16 @@ public sealed partial class Coordinator
     // the paused generation. Only that confirmation or an operator action releases it.
     DateTimeOffset? ResumeWaiting(DateTimeOffset now) =>
         !fault && !transient && highWater == null && State is { Paused: true, Until: { } until } && until <= now && AwaitingAgent ? until : null;
+    // Null unless the pause is classified as resume-held, so the reason and exit code 5 always appear together.
+    internal string? ResumeHoldReason(DateTimeOffset now)
+    {
+        lock (gate)
+        {
+            var waiting = ResumeWaiting(now);
+            return StatusRules.Classify(Condition().Mode, fault || State.Paused, fault ? null : State.Until, now, waiting) != OperatingState.ResumeHeld ? null :
+                StatusRules.HoldReason(waiting != null, pending.Values.Any(j => j.Canceled), registration.Errors.Length > 0);
+        }
+    }
     internal StatusReport Status()
     {
         lock (gate)
@@ -142,11 +156,8 @@ public sealed partial class Coordinator
             var (mode, _, reason) = Condition();
             bool paused = fault || State.Paused;
             DateTimeOffset? until = fault ? null : State.Until;
-            var waiting = ResumeWaiting(now);
-            var state = StatusRules.Classify(mode, paused, until, now, waiting);
-            if (state == OperatingState.ResumeHeld)
-                reason = waiting != null ? "tray-confirmation" : pending.Values.Any(j => j.Canceled) ? "cancel-unconfirmed" :
-                    registration.Errors.Length > 0 ? "task-scheduler" : "pending";
+            var state = StatusRules.Classify(mode, paused, until, now, ResumeWaiting(now));
+            if (state == OperatingState.ResumeHeld) reason = ResumeHoldReason(now) ?? "pending";
             else if (state == OperatingState.Paused) reason = until == null ? "indefinite" : "timed";
             return new(state, mode, reason);
         }

@@ -20,7 +20,7 @@ public sealed class DisplayTargetTests
         void Text(int at, byte tag, string value)
         {
             e[at + 3] = tag;
-            Encoding.ASCII.GetBytes((value + "\n").PadRight(13)).CopyTo(e, at + 5);
+            Encoding.ASCII.GetBytes((value + "\n").PadRight(13)[..13]).CopyTo(e, at + 5);
         }
         Text(72, 0xFC, model);
         if (serialText != null) Text(54, 0xFF, serialText);
@@ -47,6 +47,47 @@ public sealed class DisplayTargetTests
         Assert.Null(DisplayTargets.Identity(broken));
         Assert.Null(DisplayTargets.Identity(Edid(1001)[..100]));
         Assert.Equal("LOBBY 24", DisplayTargets.Descriptor(Edid(1001), 0xFC));
+    }
+
+    [Theory]
+    [InlineData(0u, null)]
+    [InlineData(1u, null)]
+    [InlineData(0x01010101u, null)]
+    [InlineData(0xFFFFFFFFu, null)]
+    [InlineData(0u, "0000000000000")]
+    [InlineData(0x01010101u, "0000000000001")]
+    [InlineData(0x01010101u, "----")]
+    [InlineData(0xFFFFFFFFu, "Serial Number")]
+    [InlineData(0u, "123456789")]
+    [InlineData(0u, "lobby 24")]
+    public void FactoryDefaultSerialNumbersDoNotIdentifyAScreen(uint serial, string? text) =>
+        Assert.Null(DisplayTargets.Identity(Edid(serial, text)));
+
+    [Fact]
+    public void OneUsableSerialNumberKeepsTheReleasedId()
+    {
+        // The same key as beta.9 to beta.13, so existing schedules and approvals stay valid.
+        static string Released(uint serial, string text) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            Encoding.UTF8.GetBytes($"10AC/8540/{serial:X8}/{text}")), 0, 8);
+        Assert.Equal(Released(1001, ""), DisplayTargets.Identity(Edid(1001)));
+        Assert.Equal(Released(1001, "0000000000000"), DisplayTargets.Identity(Edid(1001, "0000000000000")));
+        Assert.Equal(Released(0x01010101, "CN0ABC123"), DisplayTargets.Identity(Edid(0x01010101, "CN0ABC123")));
+        Assert.Equal(Released(0xFFFFFFFF, "CN0ABC123"), DisplayTargets.Identity(Edid(0xFFFFFFFF, "CN0ABC123")));
+    }
+
+    [Fact]
+    public void ReplacingOrUndockingAScreenNeverMovesTheApproval()
+    {
+        DisplayTargets.Candidate Seen(uint serial, string? text = null) => new(DisplayTargets.Identity(Edid(serial, text)), true);
+        var target = DisplayTargets.Identity(Edid(1001));
+        // Undocked, replaced by the same model, or replaced by a unit with a factory default.
+        Assert.Equal(-1, DisplayTargets.Match([Seen(1002)], target));
+        Assert.Equal(-1, DisplayTargets.Match([Seen(0x01010101)], target));
+        // Reconnected next to a unit that cannot be identified.
+        Assert.Equal(1, DisplayTargets.Match([Seen(0x01010101), Seen(1001)], target));
+        // An ID saved for a factory default by an earlier version matches nothing now.
+        var saved = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes("10AC/8540/01010101/")), 0, 8);
+        Assert.Equal(-1, DisplayTargets.Match([Seen(0x01010101)], saved));
     }
 
     [Fact]

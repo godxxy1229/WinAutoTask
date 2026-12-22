@@ -108,7 +108,17 @@
   <DataTemplate x:Key="EventRow">
    <Grid Margin="0,10">
     <Grid.ColumnDefinitions><ColumnDefinition Width="80"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-    <TextBlock Text="{Binding Clock}" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/>
+    <StackPanel VerticalAlignment="Center">
+     <TextBlock Text="{Binding Clock}" FontSize="15" FontWeight="SemiBold"/>
+     <TextBlock Text="{Binding Day}">
+      <TextBlock.Style>
+       <Style TargetType="TextBlock" BasedOn="{StaticResource Sub}">
+        <Setter Property="FontSize" Value="12"/>
+        <Style.Triggers><DataTrigger Binding="{Binding Day}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers>
+       </Style>
+      </TextBlock.Style>
+     </TextBlock>
+    </StackPanel>
     <StackPanel Grid.Column="1">
      <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
      <TextBlock Text="{Binding Detail}">
@@ -301,7 +311,7 @@
     <!-- Reserved for the automatic resume hold. Filled by UpdateResumeHold. -->
     <TextBlock x:Name="ResumeHold" Visibility="Collapsed" TextWrapping="Wrap" Margin="0,0,0,12" AutomationProperties.LiveSetting="Polite"/>
     <StackPanel x:Name="Home">
-     <!-- One next step at most: tray, permission, paused with schedules on, or every schedule off. -->
+     <!-- One next step at most: tray needed by a schedule, permission, every schedule off, paused with schedules on, screen approval or a locked PC. -->
      <Border x:Name="NextStepCard" Style="{StaticResource Panel}" Margin="0,0,0,16" Visibility="Collapsed" AutomationProperties.Name="{l:T '다음 단계'}">
       <DockPanel>
        <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center" Margin="14,0,0,0">
@@ -371,6 +381,9 @@
         <TextBlock x:Name="EmptySub" Style="{StaticResource Sub}" TextAlignment="Center" TextWrapping="Wrap" Margin="0,4,0,0" Text="{l:T '예약에서 다음 시각을 확인하세요.'}"/>
        </StackPanel>
        <ItemsControl x:Name="Upcoming" ItemTemplate="{StaticResource EventRow}"/>
+       <!-- Only when more runs are left today than the list shows. Opens the 24-hour view. -->
+       <Button x:Name="MoreToday" Visibility="Collapsed" HorizontalAlignment="Left" Foreground="{DynamicResource Blue}"
+        Padding="6,4" Margin="-6,4,0,0" Background="Transparent" BorderThickness="0" Click="ShowAllToday"/>
       </StackPanel>
      </Border>
      <Border x:Name="RecentCard" Style="{StaticResource Panel}" Margin="0,16,0,0">
@@ -515,9 +528,13 @@
       <StackPanel>
        <TextBlock Style="{StaticResource H2}" Text="{l:T '언어'}"/>
        <TextBlock Text="{l:T '언어를 변경하면 설정 창이 다시 열립니다.'}" Style="{StaticResource Sub}" Margin="0,8,0,12"/>
-       <ComboBox x:Name="LanguageBox" Width="230" HorizontalAlignment="Left" SelectionChanged="LanguageChanged" AutomationProperties.Name="{l:T '표시 언어'}">
-        <ComboBoxItem Content="{l:T '자동 (Windows 설정)'}" Tag="auto"/><ComboBoxItem Content="한국어" Tag="ko"/><ComboBoxItem Content="English" Tag="en"/>
-       </ComboBox>
+       <!-- Browsing the list changes nothing. Apply appears only while the choice differs from the current language. -->
+       <WrapPanel>
+        <ComboBox x:Name="LanguageBox" Width="230" Margin="0,0,8,4" SelectionChanged="LanguageChanged" AutomationProperties.Name="{l:T '표시 언어'}">
+         <ComboBoxItem Content="{l:T '자동 (Windows 설정)'}" Tag="auto"/><ComboBoxItem Content="한국어" Tag="ko"/><ComboBoxItem Content="English" Tag="en"/>
+        </ComboBox>
+        <Button x:Name="ApplyLanguage" Content="{l:T 적용}" Visibility="Collapsed" Margin="0,0,0,4" Click="ApplyLanguageClick" AutomationProperties.Name="{l:T '표시 언어 적용'}"/>
+       </WrapPanel>
       </StackPanel>
      </Border>
      <Border Style="{StaticResource Panel}" Margin="0,14,0,0">

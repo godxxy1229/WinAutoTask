@@ -121,7 +121,9 @@ public static class Validation
         if (settings.IgnoreKana && rule.Trigger == Trigger.Hotkey && InputKeys.Chord(rule.Hotkey).Contains(21))
             return I18n.T("한영 키 제외 설정을 확인하세요.");
         var group = Group(rule);
-        if (group != null && enabled.Any(r => Group(r) == group && Planner.Overlap(r, rule)))
+        // A key combination is registered once, so hotkeys collide even when they control different screens.
+        if (group != null && enabled.Any(r => Group(r) == group &&
+            (group != Planner.DisplayGroup || DisplayTargets.Overlap(r.Display, rule.Display)) && Planner.Overlap(r, rule)))
             return I18n.T("‘{0}’ 예약이 같은 대상의 다른 예약과 겹칩니다.", rule.Name);
         return null;
     }

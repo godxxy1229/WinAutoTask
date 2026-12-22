@@ -86,8 +86,7 @@ public sealed partial class Coordinator
             var due = j.Prompt ? j.Target.AddSeconds(-60) : j.Target;
             if (now < due) continue;
             if (Planner.TooLate(due, now)) { Complete(id, Result.Skip("실행 시각 경과")); continue; }
-            bool session = r.Action is ActionKind.Keys or ActionKind.Click or ActionKind.LogOff or ActionKind.Notice or ActionKind.Sound
-                or ActionKind.Volume or ActionKind.Launch or ActionKind.RestartApp or ActionKind.CloseApp;
+            bool session = Readiness.NeedsSession(r.Action);
             if (j.Prompt || session || (r.Monitor && Online && !active!.Locked))
             {
                 if (!Online || active!.Locked) Complete(id, Result.Skip("응답 가능한 콘솔 세션 없음"));
@@ -145,11 +144,13 @@ public sealed partial class Coordinator
         var hotkeys = blocked || restricted ? [] : State.Rules.Where(r => r.Enabled && r.Trigger == Trigger.Hotkey).ToArray();
         if (!blocked && !s.Locked && req.Version == State.Generation)
         {
-            foreach (var key in (req.Keys ?? []).Distinct().Take(8))
+            foreach (var press in (req.Pressed ?? []).Distinct().Take(8))
             {
-                if (hotkeys.FirstOrDefault(r => r.Id == key) is not { } rule) continue;
+                // A press counts only for the revision that was registered when the key was pressed.
+                if (press is not { Revision: > 0 } ||
+                    hotkeys.FirstOrDefault(r => r.Id == press.Id && r.Revision == press.Revision) is not { } rule) continue;
                 var o = new Occurrence(rule, now, "key/" + req.RequestId.ToString("N"));
-                if (store.Claim(o, now)) Start(o);
+                if (store.Claim(o, now)) { SupersedeRecovery(rule); Start(o); }
             }
             while (notices.TryDequeue(out var n)) if (n.Expires >= now && n.Generation == State.Generation) tasks.Add(n);
             foreach (var (id, j) in pending)

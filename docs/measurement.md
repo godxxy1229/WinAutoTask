@@ -1,23 +1,30 @@
 # Idle cost measurement (O2)
 
-Measurement is opt-in. Nothing is recorded unless an administrator creates `%ProgramData%\WinAutoTask\Data\measure`. Only numbers are written. No schedule names, paths, user names or keys.
+Measurement is opt-in. Nothing is recorded unless an administrator creates `%ProgramData%\WinAutoTask\Data\measure`. Service logs hold only times, process IDs, exit codes, event names and counters. They contain no schedule names, paths, command lines, display IDs, user names or keys. Nothing is sent over the network.
 
 ## What is measured
 
 | Source | File | Content |
 | --- | --- | --- |
-| Health task (every minute) | `measure\health.csv` | Exit code, wall time, CPU time, peak working set, handles. One row per run, written just before exit. |
+| Health task (every minute) | `measure\health.csv` | Exit code, wall time, CPU time, peak working set, handles. One row per finished run. |
+| Reconcile helper | `measure\reconcile.csv` | The same columns. Written after Windows schedules are compared and the result is returned. |
+| Display helper | `measure\display.csv` | The same columns. Records neither the screen nor the on or off direction. |
 | Service | `measure\service.csv` | Startup to listener ready, CPU, private memory, handles, threads, GC counts, pipe connections accepted, served and failed, peak concurrent connections. At most one row per minute, plus rows at start and stop. |
-| `scripts/Measure-Idle.ps1` | `short-lived.csv` | CPU and peak memory of observed processes (health, reconcile helper, display helper). The observer opens a handle on arrival of the start event and reads it after exit. |
+| `scripts/Measure-Idle.ps1` | `runs.csv` | Self-reported and observed runs combined. Each run appears once. Use this file for totals. |
+| `scripts/Measure-Idle.ps1` | `short-lived.csv` | The outside view only. The observer opens a handle when a process starts and reads it after exit. |
+| `scripts/Measure-Idle.ps1` | `samples.csv` | Service and agent samples, one per minute. |
 | `scripts/Measure.ps1` | CSV | Long-running service, agent and desktop samples for 24 h, 72 h and 30 day trends. |
+| `scripts/Measure-Report.ps1` | Console, optional JSON | Memory, handles, CPU and restarts per process instance from a long CSV. |
 
-The health task reads the folder on its next run. The service reads it once at start, so restart the service (`-Restart`) to collect service counters. If the folder is removed, each process stops writing after its next failed write.
+The health task and both helpers check the folder once per run. The service reads it once at start, so restart the service (`-Restart`) to collect service counters. If the folder is removed, each process stops writing after its next failed write.
 
-When disabled, each service or health process checks for the folder once. Pipe counters stay off. When sampling for at least two minutes after a restart, the first 60 seconds are excluded from the steady-state service CPU and handle baseline. When enabled, the service writes at most one line per minute. Each file stops growing at 32 MiB.
+When disabled, each process checks for the folder once and pipe counters stay off. When enabled, a helper writes one row as it exits and waits at most 250 ms for the write. The exit code stays the same if the write fails. No timer or extra process is added. Each file stops growing at 32 MiB.
+
+When sampling for at least two minutes after a restart, the first 60 seconds are excluded from the steady-state service CPU and handle baseline.
 
 ## Commands
 
-Run from an elevated PowerShell.
+Run `Measure-Idle.ps1` from an elevated PowerShell 7.4 or later on x64 or ARM64. `Measure-Report.ps1` needs no elevation and works on any PC.
 
 ```powershell
 # CI smoke after installation. Briefly restarts the service. Requests no schedule, power or display action.
@@ -26,24 +33,46 @@ Run from an elevated PowerShell.
 # Profile comparison on the same machine (no schedules, 9 monitor schedules, hotkey and idle schedules)
 .\scripts\Measure-Idle.ps1 -Minutes 1440 -Profile empty -Restart
 .\scripts\Measure-Idle.ps1 -Minutes 1440 -Profile monitors-9 -Restart
+.\scripts\Measure-Idle.ps1 -Minutes 1440 -Profile hotkey-idle -Restart
 
-# Long trend for the resident processes
-.\scripts\Measure.ps1 -Hours 72 -Profile monitors-9
+# Long trend for the resident processes, then the report
+.\scripts\Measure.ps1 -Hours 72 -Profile monitors-9 -Output .\trend.csv
+.\scripts\Measure-Report.ps1 -Path .\trend.csv -Json .\trend.json
+
+# Checks the scripts with synthetic data. Does not touch an installed service.
+.\scripts\Test-Measurement.ps1
 ```
 
-`-Smoke` fails (exit 1) when the service PID changes during the run, the service is not responsive within 30 s after restart, no health run is seen in a run of two minutes or more, a settled health run exits non-zero, idle service CPU exceeds 1500 ms per minute, health CPU p95 exceeds 3000 ms, or handles grow by more than 500. The limits catch regressions such as busy loops. They are not targets. Health runs that overlap the requested restart are excluded from the exit check.
+`-Smoke` fails (exit 1) when the service PID changes during the run, the service is not responsive within 30 s after restart, service counters are missing after a restart, no health run is seen in a run of two minutes or more, a settled health run exits non-zero, idle service CPU exceeds 1500 ms per minute, health CPU p95 exceeds 3000 ms, handles grow by more than 500, or the observer sees no process start although health runs were logged. The limits catch regressions such as busy loops. They are not targets. Health runs that overlap the requested restart are excluded from the exit check.
 
-`-Keep` leaves the measurement folder in place. Without it, the script removes the folder only if it created it.
+`-Keep` leaves the measurement folder in place. Without it, the script removes the folder only if it created it, including after an error or Ctrl+C. A warning appears if the folder could not be removed.
 
 ## Reading the results
 
-- `summary.json` holds the run summary and any smoke failures.
+- `summary.json` holds the run summary and any smoke failures. `RunsByRole` separates health, reconcile, display and other short processes.
+- A run is matched by PID and start time. The self-report wins, and an observed run is added only when no self-report exists. `ObservedOnly` therefore shows runs that were killed, crashed or could not write their row.
+- `ShortLivedCpuMsTotal` counts each helper run once and leaves out the agent and settings window. `ShortLivedCpuMsObserved` is the outside view alone. Do not add the two.
+- A nonzero `ShortLivedMissed` means the observer lost some starts. Self-reported runs are still complete. A lost run that was also killed appears in neither source.
+- Self-reported CPU ends just before exit, so it is slightly lower than the observed value for the same run.
+- Compare `ServiceCpuMsPerMinute` with `CpuMsPerMinute` per role to separate resident cost from helper cost. Both are CPU time and say nothing about resident memory.
 - Daily health cost ≈ `HealthCpuMsP50 × 1440`. Compare profiles on the same hardware.
-- `ShortLivedCpuMsObserved` totals only observed processes. A nonzero `ShortLivedMissed` means some samples were lost. Prefer self-reported health costs in `health.csv` and avoid counting them twice.
 - Pipe counters are cumulative since service start. `accepted − served − request_faults` equals rejected peers plus connections still active.
-- A growing `handles` or `private_mib` trend over 72 h is the leak signal. A single sample is not.
 - Keep the 100 s failure window in mind before changing the health interval. Compare hang recovery time, hotkey latency and operator access revocation before and after any change.
+
+## Long-run report
+
+`Measure-Report.ps1` compares the median of the first and last quarter within one process instance, after a 60 minute warm-up. A PID and its start time identify an instance.
+
+| Result | Meaning |
+| --- | --- |
+| `Stable` | One uninterrupted instance covers `-MinimumHours` (72 by default) with at least 90% of the samples and no growth past a limit. |
+| `Growing` | An instance grew by more than 10 MiB of private memory, 100 handles, or 50 GDI or USER objects. `Growing` lists which. |
+| `Interrupted` | The process restarted, or the service was missing from a sample. A restart resets memory, so this never counts as a leak pass. |
+| `Incomplete` | No instance ran long enough, or too many samples are missing. |
+| `NoData` | The process never appeared. |
+
+Use `-MinimumHours 720` for a 30 day run. The growth limits are starting points for review and can be changed with parameters. The settings window opens and closes in normal use, and the agent restarts at sign-in, so `Interrupted` is expected for them unless the session stays signed in. CSV files made before beta.14 have no start time, so a reused PID cannot be told apart.
 
 ## Idle behavior
 
-Once a boot-only rule has fired, it no longer forces a 250 ms polling interval. The service returns to the normal 1 s idle limit unless another condition or deadline needs a faster check. Changing the boot delay re-arms it. Health and recovery thresholds stay unchanged. The observer can miss very short processes, so check the missed count and compare the health log. Unavailable memory samples are blank.
+Once a boot-only rule has fired, it no longer forces a 250 ms polling interval. The service returns to the normal 1 s idle limit unless another condition or deadline needs a faster check. Changing the boot delay re-arms it. Health and recovery thresholds stay unchanged. Unavailable memory samples are blank.

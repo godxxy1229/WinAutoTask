@@ -2,12 +2,17 @@
 #Requires -RunAsAdministrator
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Release,[ValidateSet('Setup','Offline')][string]$First='Offline',
-    [string]$Previous,[ValidateSet('0.2.0-beta.1','0.2.0-beta.2','0.2.0-beta.3','0.2.0-beta.4','0.2.0-beta.5','0.2.0-beta.8')][string]$PreviousVersion,
+    [string]$Previous,[ValidateSet('0.2.0-beta.1','0.2.0-beta.2','0.2.0-beta.3','0.2.0-beta.4','0.2.0-beta.5','0.2.0-beta.8','0.2.0-beta.11')][string]$PreviousVersion,
     [ValidateSet('x64','arm64')][string]$Arch='x64',
-    [switch]$CompareStorage,[switch]$AutoUpgrade)
+    [switch]$CompareStorage,[switch]$AutoUpgrade,
+    # Passed to the previous Offline installer as /Storage, then confirmed on the installed files.
+    [ValidateSet('lzx','xpress4k','none')][string]$PreviousStorage,
+    # Upgrade without /Storage and expect the previous private runtime and mode to stay.
+    [switch]$DefaultUpgrade)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 if($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable GitHub-hosted Windows runner required.'}
+if($DefaultUpgrade -and ($AutoUpgrade -or $First -ne 'Offline' -or !$Previous -or !$PreviousStorage)){throw 'DefaultUpgrade needs -First Offline, -Previous and -PreviousStorage, without -AutoUpgrade.'}
 $folder=Join-Path $env:ProgramFiles WinAutoTask
 $data=Join-Path $env:ProgramData 'WinAutoTask\Data'
 if((Test-Path $folder) -or (Test-Path $data) -or (Get-Service -Name WinAutoTask -ErrorAction SilentlyContinue)){throw 'Expected clean VM'}
@@ -26,12 +31,14 @@ function Invoke-InstallerCheck([string]$Flavor,[string]$Storage='lzx',[string]$E
     $legacy=$Flavor -eq 'previous'
     $file=if($legacy){(Resolve-Path -LiteralPath $Previous).Path}
         else{(Resolve-Path -LiteralPath (Join-Path $Release "WinAutoTask-$Flavor-$Arch.exe")).Path}
-    $version=if($legacy){$PreviousVersion}else{'0.2.0-beta.11'}
+    $version=if($legacy){$PreviousVersion}else{'0.2.0-beta.14'}
     if((Get-Item $file).VersionInfo.ProductVersion.Trim() -ne $version){throw "Wrong installer version, expected $version"}
     $log=Join-Path $env:RUNNER_TEMP "installer-$Flavor.log"
     Write-Host "Starting $Flavor installation"
     $options='/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /LOG="'+$log+'"'
-    if(!$legacy -and $Flavor -eq 'Offline' -and $Storage -ne 'auto'){$options+=" /Storage=$Storage"}
+    # 'default' passes no option. Every other value is explicit, including auto.
+    if(!$legacy -and $Flavor -eq 'Offline' -and $Storage -ne 'default'){$options+=" /Storage=$Storage"}
+    if($legacy -and $PreviousStorage){$options+=" /Storage=$PreviousStorage"}
     $p=Start-Process -FilePath $file -ArgumentList $options -WindowStyle Hidden -PassThru
     if(!$p.WaitForExit(150000) -or $p.ExitCode -ne 0) {
         if(Test-Path $log){Get-Content -LiteralPath $log -Tail 45}
@@ -46,10 +53,18 @@ function Invoke-InstallerCheck([string]$Flavor,[string]$Storage='lzx',[string]$E
     $health=Get-ScheduledTask -TaskPath '\WinAutoTask\' -TaskName Health
     if($health.State -notin 'Ready','Running'){throw "Unexpected health check state: $($health.State)"}
     if((Get-Item (Join-Path $folder 'WinAutoTask.Service.dll')).VersionInfo.ProductVersion.Split('+')[0].Trim() -ne $version){throw "Wrong installed version, expected $version"}
-    if($legacy){Write-Host "PASS installed prior version $version";return}
+    if($legacy){
+        if($PreviousStorage){Test-InstalledStorage $folder $PreviousStorage}
+        Write-Host "PASS installed prior version $version"
+        return
+    }
     & "$PSScriptRoot\Check-Native.ps1" -Folder $folder -Arch $Arch
     if($Flavor -eq 'Setup'){$Expected='shared'}
     Test-InstalledStorage $folder $Expected
+    $results=@(Select-String -LiteralPath $log -Pattern ' Result: app=.*')
+    if($results.Count -ne 1 -or $results[0].Line -notmatch ' Result: app=installed service=running automation=paused before=[a-z]+ cause=none'){
+        throw "Expected one installed and paused result: $(@($results|ForEach-Object {$_.Line}) -join ' | ')"
+    }
     $status=& (Join-Path $folder 'WinAutoTask.Service.exe') --check
     if ($LASTEXITCODE -or $status -notmatch 'connected=true operator=True paused=True .*mode=Normal') {throw "Installed service IPC check failed: $status"}
     Write-Host "PASS $Flavor installed paused, service confirmed $status"
@@ -70,11 +85,13 @@ if($CompareStorage){
 if ($Previous) {
     Invoke-InstallerCheck 'previous'
     New-Fixture
-    if($AutoUpgrade){ Invoke-InstallerCheck 'Offline' 'auto' 'shared' }
+    if($DefaultUpgrade){ Invoke-InstallerCheck 'Offline' 'default' $PreviousStorage }
+    elseif($AutoUpgrade){ Invoke-InstallerCheck 'Offline' 'auto' 'shared' }
     else{ Invoke-InstallerCheck $First }
     Confirm-Fixture
+    if($DefaultUpgrade){ Test-StoragePolicy $PreviousStorage }
     Test-OperationsFixture -Create
-    Write-Output "PASS cross-version upgrade $PreviousVersion to beta.11 ($First)"
+    Write-Output "PASS cross-version upgrade $PreviousVersion to beta.14 ($First)"
     Unregister-TestInstallation
     return
 }

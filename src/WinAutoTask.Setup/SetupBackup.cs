@@ -9,8 +9,18 @@ public sealed record SetupBackup(string Directory, bool HadService)
     public string AppCopy => Path.Combine(Directory, "App");
     string StateFile => Path.Combine(Directory, "state");
     string StorageFile => Path.Combine(Directory, "storage");
+    string BeforeFile => Path.Combine(Directory, "before");
+    string CauseFile => Path.Combine(Directory, "cause");
 
-    public static SetupBackup Create(SetupLayout layout, bool hadService, DateTime utcNow)
+    /// <summary>Automation before the update started: running, paused, new, or unknown for a backup made by an older setup.</summary>
+    public string Before => ReadWord(BeforeFile) ?? "unknown";
+
+    /// <summary>Why the update failed, or null when it ended without a recorded failure, such as a cancel or a power loss.</summary>
+    public string? Cause => ReadWord(CauseFile);
+
+    public void RecordCause(string cause) => File.WriteAllText(CauseFile, cause);
+
+    public static SetupBackup Create(SetupLayout layout, bool hadService, DateTime utcNow, string before = "unknown")
     {
         System.IO.Directory.CreateDirectory(layout.BackupRoot);
         var stamp = utcNow.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
@@ -18,17 +28,28 @@ public sealed record SetupBackup(string Directory, bool HadService)
         for (int i = 1; System.IO.Directory.Exists(Path.Combine(layout.BackupRoot, name)); i++) name = stamp + "-" + i.ToString(CultureInfo.InvariantCulture);
         var backup = new SetupBackup(Path.Combine(layout.BackupRoot, name), hadService);
         System.IO.Directory.CreateDirectory(backup.Directory);
-        File.WriteAllText(backup.StateFile, hadService ? "service=1" : "service=0");
-        if (System.IO.Directory.Exists(layout.DataDirectory)) CopyTree(layout.DataDirectory, backup.DataCopy);
-        // Keep the old programs intact until every file has been copied. Moving them
-        // one by one can leave an incomplete rollback source after a sharing violation.
         bool hasPrograms = System.IO.Directory.Exists(layout.AppDirectory);
-        if (hasPrograms && PayloadCompression.InstalledMode(layout.AppDirectory) is { } mode)
-            File.WriteAllText(backup.StorageFile, mode.ToString());
-        if (hasPrograms) CopyTree(layout.AppDirectory, backup.AppCopy, SetupLayout.IsInnoUninstallerFile);
-        string marker = Path.Combine(backup.Directory, "pending.tmp");
-        File.WriteAllText(marker, name);
-        File.Move(marker, layout.PendingFile);
+        try
+        {
+            File.WriteAllText(backup.StateFile, hadService ? "service=1" : "service=0");
+            File.WriteAllText(backup.BeforeFile, before);
+            if (System.IO.Directory.Exists(layout.DataDirectory)) CopyTree(layout.DataDirectory, backup.DataCopy);
+            // Keep the old programs intact until every file has been copied. Moving them
+            // one by one can leave an incomplete rollback source after a sharing violation.
+            if (hasPrograms && PayloadCompression.InstalledMode(layout.AppDirectory) is { } mode)
+                File.WriteAllText(backup.StorageFile, mode.ToString());
+            if (hasPrograms) CopyTree(layout.AppDirectory, backup.AppCopy, SetupLayout.IsInnoUninstallerFile);
+            string marker = Path.Combine(backup.Directory, "pending.tmp");
+            WriteThrough(marker, name);
+            File.Move(marker, layout.PendingFile);
+        }
+        catch
+        {
+            // Nothing was replaced yet. A partial copy must not keep a full disk full.
+            try { System.IO.Directory.Delete(backup.Directory, true); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            throw;
+        }
         if (hasPrograms) DeleteContents(layout.AppDirectory, SetupLayout.IsInnoUninstallerFile);
         return backup;
     }
@@ -60,9 +81,30 @@ public sealed record SetupBackup(string Directory, bool HadService)
         }
         if (System.IO.Directory.Exists(DataCopy))
         {
-            if (System.IO.Directory.Exists(layout.DataDirectory)) System.IO.Directory.Delete(layout.DataDirectory, true);
-            CopyTree(DataCopy, layout.DataDirectory);
+            // A locked DB can make a recursive delete fail after deleting the pause.
+            // Keep the marker in place throughout cleanup and copying, including retries.
+            System.IO.Directory.CreateDirectory(layout.DataDirectory);
+            FolderSecurity.RejectLinksInside(layout.DataDirectory);
+            WriteThrough(layout.PauseMarker, SetupLayout.PauseReason);
+            bool IsMarker(string name) => name.Equals(Path.GetFileName(layout.PauseMarker), StringComparison.OrdinalIgnoreCase);
+            DeleteContents(layout.DataDirectory, IsMarker);
+            CopyTree(DataCopy, layout.DataDirectory, IsMarker);
         }
+    }
+
+    /// <summary>Writes a small marker that must survive a power loss right after this call.</summary>
+    internal static void WriteThrough(string path, string text)
+    {
+        using var file = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Read, 1, FileOptions.WriteThrough);
+        file.Write(System.Text.Encoding.ASCII.GetBytes(text));
+        file.Flush(true);
+    }
+
+    static string? ReadWord(string path)
+    {
+        if (!File.Exists(path) || new FileInfo(path).Length > 64) return null;
+        var word = File.ReadAllText(path).Trim();
+        return System.Text.RegularExpressions.Regex.IsMatch(word, "^[a-z0-9-]+$") ? word : null;
     }
 
     /// <summary>Keeps the newest backups and deletes older backup folders created by setup.</summary>

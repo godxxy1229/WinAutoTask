@@ -429,8 +429,8 @@
           "Microsoft.Extensions.Hosting.WindowsServices": "[10.0.16, )",
           "SQLitePCLRaw.provider.winsqlite3": "[3.0.5, )",
           "TaskScheduler": "[2.12.2, )",
-          "WinAutoTask.Core": "[0.2.0-beta.11, )",
-          "WinAutoTask.Windows": "[0.2.0-beta.11, )"
+          "WinAutoTask.Core": "[0.2.0-beta.14, )",
+          "WinAutoTask.Windows": "[0.2.0-beta.14, )"
         }
       },
       "winautotask.setup": {
@@ -443,7 +443,7 @@
       "winautotask.windows": {
         "type": "Project",
         "dependencies": {
-          "WinAutoTask.Core": "[0.2.0-beta.11, )"
+          "WinAutoTask.Core": "[0.2.0-beta.14, )"
         }
       }
     },

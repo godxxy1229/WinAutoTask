@@ -1,6 +1,9 @@
 namespace WinAutoTask.Core;
 
-/// <summary>A reversible local override. Endpoints include the selected slot.</summary>
+/// <summary>
+/// A reversible local override. Endpoints include the selected slot.
+/// A skip set or cleared here is the operator's own choice for that schedule, so it no longer belongs to a Home delay.
+/// </summary>
 public sealed record SkipPlan(Schedule[] Rules, int Changed, Occurrence[] Skipped)
 {
     public static SkipPlan Create(State state, Guid id, DateTimeOffset now, TimeZoneInfo zone,
@@ -20,14 +23,14 @@ public sealed record SkipPlan(Schedule[] Rules, int Changed, Occurrence[] Skippe
             if (clear)
             {
                 if (r.SkipUntil == null || r.SkipUntil <= now) continue;
-                changed[i] = r with { SkipUntil = null };
+                changed[i] = r with { SkipUntil = null, Delay = null };
             }
             else
             {
                 var next = Planner.Next(r, now, zone).FirstOrDefault();
                 if (next.Rule == null || next.Due > through) continue;
                 var until = through ?? next.Due;
-                changed[i] = r with { SkipUntil = until };
+                changed[i] = r with { SkipUntil = until, Delay = null };
                 skipped.Add(next);
             }
             count++;

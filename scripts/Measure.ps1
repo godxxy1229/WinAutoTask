@@ -5,6 +5,7 @@ param(
     [string]$Output=(Join-Path (Get-Location) ('WinAutoTask-' + (Get-Date -Format yyyyMMdd-HHmmss) + '.csv')),
     [switch]$Once,
     # Optional short run and profile label for comparing idle profiles (O2). Measure-Idle.ps1 adds short-lived processes.
+    # Measure-Report.ps1 summarizes the result per process instance.
     [ValidateRange(0,525600)][int]$Minutes=0,
     [ValidatePattern('^[A-Za-z0-9._-]{0,40}$')][string]$Profile=''
 )
@@ -13,6 +14,8 @@ Set-StrictMode -Version Latest
 if(Test-Path -LiteralPath $Output){throw 'Choose a new output file.'}
 $timer=[Diagnostics.Stopwatch]::StartNew()
 $prior=@{}
+$failed=0
+$pending=New-Object Collections.Generic.List[object]
 if(-not ('WinAutoTaskMeasure' -as [type])){
     Add-Type -TypeDefinition @'
 using System;
@@ -27,12 +30,21 @@ if($PSVersionTable.PSVersion.Major -lt 6){$csvOptions.NoTypeInformation=$true}
 do {
     $now=$timer.Elapsed.TotalSeconds
     $current=@{}
-    $service=Get-CimInstance -ClassName Win32_Service -Filter "Name='WinAutoTask'"
-    $svcId=if($service){[int]$service.ProcessId}else{0}
-    $state=if($service){$service.State}else{'Absent'}
-    $running=@(Get-CimInstance -ClassName Win32_PerfRawData_PerfProc_Process -Filter "Name LIKE 'WinAutoTask%'")
+    $roles='Service','Agent','Desktop'
+    try{
+        $service=Get-CimInstance -ClassName Win32_Service -Filter "Name='WinAutoTask'"
+        $svcId=if($service){[int]$service.ProcessId}else{0}
+        $state=if($service){$service.State}else{'Absent'}
+        $running=@(Get-CimInstance -ClassName Win32_PerfRawData_PerfProc_Process -Filter "Name LIKE 'WinAutoTask%'")
+        $failed=0
+    }catch{
+        # One failed query must not end a 30 day run. It leaves a gap, which the report shows. Ten in a row stop the run.
+        $failed++
+        if($Once -or $failed -ge 10){throw}
+        $roles=@()
+    }
     $stamp=[datetime]::UtcNow.ToString('O')
-    foreach($role in 'Service','Agent','Desktop'){
+    foreach($role in $roles){
         $candidates=@($running | Where-Object {
             ($role -eq 'Service' -and $svcId -gt 0 -and $_.IDProcess -eq $svcId) -or
             ($role -ne 'Service' -and $_.Name -match ('^WinAutoTask\.'+$role+'(#\d+)?$'))
@@ -44,10 +56,14 @@ do {
             $private=$null
             $handles=$null
             $threads=$bytes=$gdi=$userObjects=$null
+            $cpuMs=$started=$null
             if($item){
                 $procId=[int]$item.IDProcess
                 $key="$role/$procId/$($item.ElapsedTime)"
                 $ticks=[long]$item.PercentProcessorTime
+                $cpuMs=[long][math]::Floor($ticks/10000)
+                # The raw counter holds the process creation time. Together with the PID it identifies one process instance.
+                $started=[datetime]::FromFileTimeUtc([long]$item.ElapsedTime).ToString('O')
                 $private=[math]::Round($item.WorkingSetPrivate/1MB,2)
                 $handles=$item.HandleCount
                 $threads=$item.ThreadCount
@@ -65,7 +81,7 @@ do {
                     $cpu=[math]::Round(($ticks-$prior[$key][0])/100000/($now-$prior[$key][1])/[Environment]::ProcessorCount,4)
                 }
             }
-            [pscustomobject]@{
+            $pending.Add([pscustomobject]@{
                 Utc=$stamp
                 ServiceState=$state
                 Role=$role
@@ -78,11 +94,19 @@ do {
                 GDIObjects=$gdi
                 UserObjects=$userObjects
                 Profile=$Profile
-            } | Export-Csv -LiteralPath $Output @csvOptions -Append -Encoding UTF8
+                CpuMs=$cpuMs
+                StartedUtc=$started
+            })
         }
     }
     $prior=$current
-    if($Once -or ($Minutes -gt 0 -and $timer.Elapsed.TotalMinutes -ge $Minutes) -or ($Minutes -eq 0 -and $timer.Elapsed.TotalHours -ge $Hours)){break}
+    $finished=$Once -or ($Minutes -gt 0 -and $timer.Elapsed.TotalMinutes -ge $Minutes) -or ($Minutes -eq 0 -and $timer.Elapsed.TotalHours -ge $Hours)
+    if($pending.Count){
+        # Another program may have the file open. Keep a limited number of rows and write them with the next sample.
+        try{$pending | Export-Csv -LiteralPath $Output @csvOptions -Append -Encoding UTF8;$pending.Clear()}
+        catch{if($finished -or $pending.Count -ge 1000){throw}}
+    }
+    if($finished){break}
     Start-Sleep -Seconds $IntervalSeconds
 }while($true)
 Write-Output $Output

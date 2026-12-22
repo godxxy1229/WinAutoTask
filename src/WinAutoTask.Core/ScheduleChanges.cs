@@ -58,7 +58,7 @@ public static class ScheduleChanges
             if (r == null || !rules[i].TryGetProperty(nameof(Schedule.Action), out _))
                 throw new InvalidDataException(T("{0}번 항목에 동작이 없습니다.", i + 1));
             // A temporary skip belongs to the PC that set it. Dates use the canonical sorted form, so "" and null compare equal.
-            r = r with { SkipUntil = null };
+            r = Portable(r);
             if (DateRules.TryParse(r.Dates, out var dates)) r = r with { Dates = dates };
             return Validation.Rule(r) is { } error
                 ? new ImportLine(i + 1, r.Name ?? "", T("변환 필요"), error)
@@ -71,6 +71,21 @@ public static class ScheduleChanges
         try { return read(); }
         catch (JsonException) { throw new InvalidDataException(T("JSON 내용을 읽을 수 없습니다. 항목 이름과 값, 같은 항목의 중복을 확인하세요.")); }
     }
+
+    /// <summary>A schedule without the temporary state of this PC. Use it for an export and for everything read from a file.</summary>
+    public static Schedule Portable(Schedule rule) => rule with { SkipUntil = null, Delay = null };
+
+    /// <summary>
+    /// Points the schedules of a file at screens of this PC. A key is a screen ID from the file and its value a local screen ID.
+    /// Only the target changes. The local screen still needs its own approval before anything runs.
+    /// </summary>
+    public static ImportPlan MapScreens(ImportPlan input, IReadOnlyDictionary<string, string> screens) =>
+        screens.Count == 0 ? input : input with
+        {
+            Lines = [.. input.Lines.Select(line => line.Rule is { Monitor: true, Display: { } id } rule &&
+                screens.TryGetValue(id, out var local) && DisplayTargets.Valid(local)
+                    ? line with { Rule = rule with { Display = local } } : line)]
+        };
 
     // Already enabled schedules take precedence. Within an import, earlier rows win.
     static ImportDisposition Decide(Schedule rule, bool requested, List<Schedule> enabled,
@@ -148,7 +163,7 @@ public static class ScheduleChanges
                 continue;
             }
             bool requested = mode == ImportMode.EnableEligible || mode == ImportMode.Preserve && (!isJson || rule.Enabled);
-            var candidate = rule with { Id = Guid.NewGuid(), Revision = 0, Enabled = true, SkipUntil = null };
+            var candidate = Portable(rule) with { Id = Guid.NewGuid(), Revision = 0, Enabled = true };
             var status = Decide(candidate, requested, enabled, prefs, now, zone, out var reason);
             if (status != ImportDisposition.Enabled) candidate = candidate with { Enabled = false };
             rows.Add(new(line, status, candidate, reason));
@@ -182,7 +197,7 @@ public static class ScheduleChanges
                 rows.Add(new(line, ImportDisposition.Excluded, null, null));
                 continue;
             }
-            var rule = raw with { SkipUntil = null };
+            var rule = Portable(raw);
             var key = Identity(rule);
             if (firstLine.TryGetValue(key, out int first))
             {
@@ -311,7 +326,7 @@ public static class ScheduleChanges
     // What a schedule does and when. Local bookkeeping and the temporary skip are not part of it.
     static Schedule Plain(Schedule rule) => rule with
     {
-        Id = Guid.Empty, Enabled = false, Revision = 0, Name = "", SkipUntil = null, Dates = rule.Dates
+        Id = Guid.Empty, Enabled = false, Revision = 0, Name = "", SkipUntil = null, Delay = null, Dates = rule.Dates
     };
     // The start date of a weekly schedule does not make it a different schedule.
     static Schedule Identity(Schedule rule) => Plain(rule) with { Start = rule.Trigger == Trigger.Weekly ? DateOnly.MinValue : rule.Start };

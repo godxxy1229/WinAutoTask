@@ -143,6 +143,15 @@
      </StackPanel>
     </Border>
     <TextBlock Text="{l:T '결과 미리 보기'}" Style="{StaticResource H2}" Margin="0,16,0,6"/>
+    <!-- Shown only when the file names screens that this PC does not have. Nothing is mapped until the operator chooses. -->
+    <Border x:Name="ScreensCard" Style="{StaticResource Panel}" Margin="0,0,0,10" Padding="16,12" Visibility="Collapsed">
+     <StackPanel>
+      <TextBlock Text="{l:T '지정 화면 확인 필요'}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+      <TextBlock x:Name="ScreensHelp" Style="{StaticResource Sub}" Margin="0,3,0,0"/>
+      <StackPanel x:Name="ScreenMap" Margin="0,4,0,0"/>
+     </StackPanel>
+    </Border>
+    <TextBlock x:Name="UnattendedNote" Style="{StaticResource Sub}" Margin="0,0,0,8" Visibility="Collapsed"/>
     <WrapPanel x:Name="Chips" AutomationProperties.Name="{l:T '상태별 보기'}"/>
     <Border x:Name="ErrorBar" Background="{DynamicResource Hint}" CornerRadius="8" Padding="14,10" Margin="0,4,0,8" Visibility="Collapsed">
      <TextBlock x:Name="ErrorText" TextWrapping="Wrap" Foreground="{DynamicResource Alert}" FontWeight="SemiBold" AutomationProperties.LiveSetting="Assertive"/>

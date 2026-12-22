@@ -1,4 +1,8 @@
-# WinAutoTask beta.11 · 환경별 검증 / Compatibility
+# WinAutoTask beta.14 · 환경별 검증 / Compatibility
+
+서로 다른 승인 화면은 같은 시각에 예약할 수 있습니다. 전체 화면 명령은 모든 화면과 충돌합니다. 절전 복귀 시 개별 화면의 새 예약이나 의도한 건너뛰기와 충돌하는 과거 전체 화면 명령은 생략합니다. 이때 나머지 화면도 해당 전체 명령을 받지 않습니다. 두 대 이상의 실물 장비에서 복귀 순서와 입력 후 끄기 차단을 확인하세요.
+
+Distinct approved screens may run concurrently. An all-screen command conflicts with every target. Recovery drops a prior all-screen command if it would override a newer schedule or intentional skip for one screen. Other screens also miss that command. Verify wake order and suppression after input on physical panels.
 
 [한국어 안내](guide.ko.md) · [English guide](guide.md) · [GitHub Actions](https://github.com/godxxy1229/WinAutoTask/actions/workflows/windows.yml)
 

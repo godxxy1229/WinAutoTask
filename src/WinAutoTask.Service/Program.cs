@@ -15,7 +15,7 @@ internal static class Program
     {
         bool demo = args is ["--sandbox"];
         if (args is ["--health"]) return await Health.Check();
-        if (args is [Registrar.HelperArgument]) return Registrar.RunHelper();
+        if (args is [Registrar.HelperArgument]) return Measurement.ReconcileExit(Registrar.RunHelper());
         if (args is ["--signal"])
         {
             try { return (await Transport.Call(new(Operation.Health))).Error == null ? 0 : 2; }
@@ -51,8 +51,8 @@ internal static class Program
         if (args is ["--display", string mode, string key, .. var screen] && screen.Length <= 1 && mode is "on" or "off")
         {
             if (!WindowsIdentity.GetCurrent().IsSystem) return 3;
-            if (screen is [var target]) return Screens.VerifiedTarget(key, target, mode == "on");
-            return Screens.VerifiedPower(key, mode == "on") ? 0 : 2;
+            if (screen is [var target]) return Measurement.DisplayExit(Screens.VerifiedTarget(key, target, mode == "on"));
+            return Measurement.DisplayExit(Screens.VerifiedPower(key, mode == "on") ? 0 : 2);
         }
         if (!demo && (!WindowsServiceHelpers.IsWindowsService() || !WindowsIdentity.GetCurrent().IsSystem))
         {

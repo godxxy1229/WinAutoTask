@@ -39,6 +39,7 @@ internal sealed class RestartHistory(string root)
 public sealed partial class Coordinator
 {
     bool restricted,lowDisk,transient,pauseRequested;
+    DateTimeOffset? requestedUntil;
     int attempts,recentFailures;
     long nextProbe;
     readonly long initialTick=Environment.TickCount64;
@@ -48,13 +49,21 @@ public sealed partial class Coordinator
     TimeSpan used;
     string[] snapshots=[];
     DateTimeOffset? lastBackup;
+    int? backupRuleCount;
     long nextScan;
     bool Eligible(Schedule rule)=>!restricted || rule.Calendar && rule.Monitor;
     string? ServiceAlert => lowDisk ? "디스크 여유 공간 부족" :
         transient ? "저장소 응답 대기" : fault ? "저장소 이상 · 전체 실행 차단" :
-        highWater != null ? "시계 역행 · 기존 시각까지 대기" :
+        highWater != null ? ClockIssue :
         store.Uncertain ? "중지 기록 불일치 · 운영자 확인 필요" :
         maintenanceFailed ? "백업 실패 · 저장소 확인" :
+        State.Paused && ResumeHoldReason(Now) is { } hold ? hold switch
+        {
+            Readiness.TrayHold => "자동 재개 보류 · 트레이 응답 확인 필요",
+            Readiness.SchedulerHold => "자동 재개 보류 · Windows 예약 확인 필요",
+            Readiness.CancelHold => "자동 재개 보류 · 작업 취소 확인 필요",
+            _ => "자동 재개 보류"
+        } :
         registration.Errors.Length > 0 && registration.Errors[0] != "Windows 예약 대조 중" ? "Windows 예약 상태 확인 실패" : null;
     internal void StartRecovery(int failures,bool spaceLow)
     {
@@ -95,6 +104,11 @@ public sealed partial class Coordinator
                 {
                     if(!transient) Audit.Log("SQLite contention");
                     transient=true;
+                    if (pauseRequested)
+                    {
+                        foreach (var j in pending.Values) { j.Canceled = true; j.Cancel.Cancel(); }
+                        Reconcile();
+                    }
                     nextProbe=awake()+Math.Min(5000,200L<<attempts);
                     attempts=Math.Min(5,attempts+1);
                 }
@@ -146,31 +160,34 @@ public sealed partial class Coordinator
                 if (previous > Now.AddSeconds(2)) highWater=previous;
                 else if (previous < cursor) cursor=previous;
             }
+            if (store.ClockReview) highWater = store.Checkpoint ?? cursor;
         }
         if (pauseRequested)
         {
-            store.Save(State with { Paused=true, Until=null, Generation=State.Generation+1 });
+            store.Save(State with { Paused=true, Until=requestedUntil > Now ? requestedUntil : null,
+                RecoveryFrom=State.RecoverMonitor ? Now : null, Generation=State.Generation+1 });
             pauseRequested=false;
+            requestedUntil=null;
         }
         if (store.Uncertain && State.Paused)
         {
             // A durable pause is safe to show to the operator even when its provenance is unclear.
             fault=transient=false;
+            Anchor(Now);
             Rebuild(); Reconcile();
             return false;
         }
         if(!store.Probe()) { Protect(false); return false; }
         var time=Now;
-        ObserveRollback(time);
-        if(time>cursor)Missed(cursor,time,"서비스 또는 시계 공백");
+        ObserveRollback(time, recovering: true);
+        if(highWater==null && time>cursor)Missed(cursor,time,"서비스 또는 시계 공백");
         foreach(var (id,j) in pending.ToArray())
             Complete(id,j.Sent||j.Work!=null?Result.Unknown("중단 후 결과 미확인"):Result.Skip("서비스 또는 시계 공백"));
         fault=transient=false;
         attempts=0;
-        store.RecordRecovery(time);
+        if (highWater==null) store.RecordRecovery(time);
         recovery = null;
-        cursor=time;lastAwake=awake();
-        lastUptime=uptime();
+        Anchor(time);
         Rebuild();Reconcile();
         return true;
     }
@@ -181,6 +198,7 @@ public sealed partial class Coordinator
             lock(gate)
             {
                 if(fault||transient)return 500;
+                if(highWater!=null)return 1000;
                 if(pending.Count>0)return 250;
                 // A completed after-boot condition cannot change until the next boot or an edit.
                 // Keep fast checks for pending boot deadlines, idle conditions and hotkeys.
@@ -220,14 +238,18 @@ public sealed partial class Coordinator
         }
         if(tick>=nextScan)
         {
-            snapshots=store.Snapshots();
-            lastBackup=snapshots.Length==0?null:File.GetLastWriteTimeUtc(Path.Combine(store.Root,snapshots[0]));
+            var listed=store.Snapshots();
+            DateTimeOffset? modified=listed.Length==0?null:File.GetLastWriteTimeUtc(Path.Combine(store.Root,listed[0]));
+            if (modified!=lastBackup || !listed.SequenceEqual(snapshots))
+                backupRuleCount=store.Unavailable && listed.Length>0 ? store.SnapshotRuleCount(listed[0]) : null;
+            snapshots=listed;
+            lastBackup=modified;
             nextScan=tick+10000;
         }
         var (mode,detail,_)=Condition();
         return new(mode,detail,(tick-initialTick)/1000,uptime()/1000,cpuPercent,privateBytes,handles,threads,lastBackup,
             op?snapshots:[],recentFailures,op && (State.Paused||fault) && !lowDisk && !transient && pending.Count==0 && !backupReserved && backup is not {IsCompleted:false},
-            store.LastRecovery, store.LastDisplayRecovery);
+            store.LastRecovery, store.LastDisplayRecovery, op && store.Unavailable ? backupRuleCount : null);
     }
     // Shared by diagnostics, --check --strict and the event log. Reason is a fixed token.
     (string Mode,string Detail,string Reason) Condition()
@@ -236,7 +258,7 @@ public sealed partial class Coordinator
             lowDisk||fault?"Protected":transient?"Recovering":restricted&&!State.Paused?"MonitorOnly":"Normal";
         var (detail,reason)=lowDisk?("디스크 여유 공간 부족","low-disk"):store.Unavailable && transient?("저장소 응답 대기","storage-wait"):
             store.Unavailable?("저장소를 열 수 없습니다. 백업을 확인하세요.","storage-unavailable"):
-            highWater!=null?("시계 역행 · 기존 시각까지 대기","clock-rollback"):store.Uncertain?("중지 기록 불일치 · 운영자 확인 필요","pause-record"):
+            highWater!=null?(ClockIssue,store.ClockReview?"clock-review":"clock-rollback"):store.Uncertain?("중지 기록 불일치 · 운영자 확인 필요","pause-record"):
             fault?("저장소 이상 · 전체 실행 차단","storage-fault"):transient?("저장소 응답 대기","storage-wait"):
             mode=="MonitorOnly"?("복구 후 모니터 예약만 실행","monitor-only"):("","none");
         return (mode,detail,reason);
@@ -248,8 +270,11 @@ public sealed partial class Coordinator
         {
             store.Restore(request.BackupName,Now,uptime());
             restricted=fault=transient=maintenanceFailed=pauseRequested=false;
+            requestedUntil=null;
+            nextMaintenance=Now.AddMinutes(5);
+            zoneCheck=default;
             highWater=null;
-            cursor=Now;lastAwake=awake();lastUptime=uptime();recovery=null;
+            Anchor(Now);recovery=null;
             replies.Clear();replyOrder.Clear();afterBoot.Clear();idleEpoch.Clear();notices.Clear();announced.Clear();
             Rebuild();Reconcile();
             Audit.Log("Backup restored paused");

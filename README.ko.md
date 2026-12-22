@@ -11,7 +11,7 @@ Windows PC에서 모니터 전원, 프로그램 실행, 알림 등을 예약합�
 
 ## 설치 파일 선택
 
-이 소스는 **0.2.0-beta.11** 후보입니다. Windows **설정 → 시스템 → 정보 → 시스템 종류**를 확인한 뒤 [공개된 릴리스](https://github.com/godxxy1229/WinAutoTask/releases)에서 맞는 파일 하나를 선택하세요.
+이 소스는 **0.2.0-beta.14** 후보입니다. Windows **설정 → 시스템 → 정보 → 시스템 종류**를 확인한 뒤 [공개된 릴리스](https://github.com/godxxy1229/WinAutoTask/releases)에서 맞는 파일 하나를 선택하세요.
 
 | 설치 방식 | Windows x64 | Windows 11 Arm64 시험판 |
 | --- | --- | --- |

@@ -10,9 +10,26 @@ public sealed partial class Store
     internal bool Limited=>File.Exists(Path.Combine(root,"restricted"));
     internal void Restrict()=>File.WriteAllText(Path.Combine(root,"restricted"),"monitor-only");
     internal void Unrestrict()=>File.Delete(Path.Combine(root,"restricted"));
+    internal bool ClockReview { get; private set; }
+    internal void RequireClockReview()
+    {
+        Put("clock-review","1");
+        ClockReview=true;
+    }
     internal void ResetClock(DateTimeOffset now)
     {
-        Put("cursor",now.ToUnixTimeMilliseconds().ToString());
+        // Only future slots positively identified as undelivered gap skips are reversible.
+        // Never speculate about archived, interrupted, sent or explicitly skipped work.
+        using var tx = db.BeginTransaction();
+        using var cmd = Command("""
+            DELETE FROM runs WHERE due>$p0 AND sent=0 AND status=$p1 AND reason IN ('clock_gap','service_gap');
+            INSERT OR REPLACE INTO meta VALUES('cursor',$p0);
+            DELETE FROM meta WHERE k='clock-review';
+            """, [now.ToUnixTimeMilliseconds(), (int)Outcome.Skipped]);
+        cmd.Transaction = tx;
+        cmd.ExecuteNonQuery();
+        tx.Commit();
+        ClockReview=false;
         Checkpoint=now;
     }
     internal bool Probe()
@@ -74,6 +91,18 @@ public sealed partial class Store
             .OrderDescending().Take(1).Select(p=>Path.GetFileName(p)!).ToArray();}
         catch(Exception e)when(e is IOException or UnauthorizedAccessException){return [];}
     }
+    internal int? SnapshotRuleCount(string name)
+    {
+        try
+        {
+            var path = Path.Combine(root, name);
+            if (name != Path.GetFileName(name) || !IsSnapshot(path)) return null;
+            using var copy = Open(path, SqliteOpenMode.ReadOnly);
+            return ValidateSnapshot(copy).Rules.Length;
+        }
+        catch (Exception e) when (e is SqliteException or IOException or UnauthorizedAccessException or InvalidDataException
+            or System.Text.Json.JsonException or ArgumentException or OverflowException or NullReferenceException) { return null; }
+    }
     static void DeleteTemporary(string name)
     {
         foreach(var suffix in new[]{"","-wal","-shm","-journal"})
@@ -104,15 +133,15 @@ public sealed partial class Store
                 source.BackupDatabase(dest);
                 // A restored database cannot silently resume the old schedule or inherit a display approval.
                 using var prep=dest.CreateCommand();
-                prep.CommandText="PRAGMA journal_mode=DELETE; UPDATE meta SET v=$state WHERE k='state'; DELETE FROM meta WHERE k IN ('cursor','uncertain','recovery','display-recovery','replaced-at');";
+                prep.CommandText="PRAGMA journal_mode=DELETE; UPDATE meta SET v=$state WHERE k='state'; DELETE FROM meta WHERE k IN ('cursor','clock-review','uncertain','recovery','display-recovery','replaced-at');";
                 prep.Parameters.AddWithValue("$state",Json.Write(s with{Paused=true,Until=null,VerifiedDisplays=[],RecoverMonitor=false,RecoveryFrom=null,
                     Version=checked(Math.Max(s.Version,Current.Version)+1),Generation=checked(Current.Generation+1)}));
                 prep.ExecuteNonQuery();
             }
             MarkPaused();
-            Directory.CreateDirectory(saved);
             db?.Dispose();
             Unavailable=true;
+            if (new[]{"","-wal","-shm","-journal"}.Any(s => File.Exists(live+s))) Directory.CreateDirectory(saved);
             // Keep the original DB and sidecars together for manual recovery.
             foreach(var suffix in new[]{"-wal","-shm","-journal"})
                 if(File.Exists(live+suffix))File.Move(live+suffix,Path.Combine(saved,"state.db"+suffix));
@@ -122,7 +151,7 @@ public sealed partial class Store
             Load(now,ticks);
             Unrestrict();
             Unavailable=false;
-            PruneRestoreCopies(saved);
+            PruneRestoreCopies(File.Exists(Path.Combine(saved,"state.db")) ? saved : null);
         }
         finally{DeleteTemporary(staged);}
     }

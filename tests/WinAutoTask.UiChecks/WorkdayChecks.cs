@@ -34,6 +34,25 @@ partial class Program
         var dialog = Dialogs.Create(w, T("모니터 끄기 미루기"), T("선택한 시각까지 모니터 끄기만 건너뜁니다."),
             T("적용"), T("취소"), DialogTone.Question, picker, 480);
         InspectWorkday(dialog, "delay", () => picker.Ready && picker.Through?.LocalDateTime == day.Date.AddHours(22));
+
+        var until = new DateTimeOffset(day.Date.AddHours(22));
+        Schedule Held(int minute, bool home) => Off(minute) with { Revision = 2, SkipUntil = until, Delay = home ? new DelayMark(until, 2) : null };
+        DelayPicker Cancel(params Schedule[] rules)
+        {
+            var result = new DelayPicker(view with { Data = view.Data with { Rules = rules } });
+            result.Children.OfType<RadioButton>().Last().IsChecked = true;
+            return result;
+        }
+        FluentDialog Show(DelayPicker content) => Dialogs.Create(w, T("모니터 끄기 미루기"), T("선택한 시각까지 모니터 끄기만 건너뜁니다."),
+            T("적용"), T("취소"), DialogTone.Question, content, 480);
+        // A running delay next to a separate skip. The cancel covers the delay only.
+        var own = Cancel(Held(0, false), Held(25, true));
+        InspectWorkday(Show(own), "delay-cancel", () => own.Ready && own.Cancelling && own.Picks.Count == 0);
+        // Skips without an origin. Nothing is chosen in advance.
+        var unknown = Cancel(Held(0, false), Held(25, false));
+        if (unknown.Ready || unknown.Picks.Count != 2 || unknown.Picked.Length != 0) throw new Exception("Skips of unknown origin must be chosen one by one");
+        unknown.Picks[1].IsChecked = true;
+        InspectWorkday(Show(unknown), "delay-choose", () => unknown.Ready && unknown.Picked.Length == 1);
     }
 
     static async Task CheckDayOffs(MainWindow w, Guid first, Guid second)

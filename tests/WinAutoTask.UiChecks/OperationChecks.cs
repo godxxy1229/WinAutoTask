@@ -34,6 +34,7 @@ partial class Program
             throw new Exception("Timed pause should show exactly one first eligible run, without a manual-resume prompt");
         var pauseView = await Read();
         CheckDelayPreview(w, pauseView);
+        CheckScreenMapping(pauseView.Data);
         var timeline = new Dashboard(pauseView).Filter("", 0, true);
         if (!timeline.Select(row => row.Status).SequenceEqual(new[] { T("건너뜀 예정"), T("건너뜀 예정"), T("재개 후 예정") }))
             throw new Exception("Timed pause timeline status");

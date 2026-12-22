@@ -51,6 +51,19 @@ New-TestFramework newer 10.0.17 10.0.18
 New-TestFramework preview '10.0.17-preview'
 New-TestFramework otherarch 10.0.16
 New-TestFramework truncated 10.0.16
+# Real compressed files, so the 32-bit setup process reads the same state as an installed app.
+$samples=(New-Item -ItemType Directory -Path (Join-Path $out 'storage')).FullName
+foreach($name in 'plain','lzx','xpress4k'){[IO.File]::WriteAllBytes((Join-Path $samples "$name.dll"),[byte[]]::new(262144))}
+if([IO.DriveInfo]::new([IO.Path]::GetPathRoot($samples)).DriveFormat -eq 'NTFS'){
+    foreach($name in 'lzx','xpress4k'){
+        & "$env:SystemRoot\System32\compact.exe" /c "/exe:$name" (Join-Path $samples "$name.dll") | Out-Null
+        if($LASTEXITCODE){throw "Could not prepare the $name sample"}
+    }
+    [IO.File]::WriteAllText((Join-Path $samples 'ntfs'),'1')
+}
+[IO.File]::WriteAllText((Join-Path $samples 'note-lzx'),'Lzx')
+[IO.File]::WriteAllText((Join-Path $samples 'note-xpress4k'),'Xpress4K')
+[IO.File]::WriteAllText((Join-Path $samples 'note-other'),'Other')
 $test=@'
 #define RuntimeVersion "10.0.16"
 #define RuntimeHost "builds.dotnet.microsoft.com"
@@ -71,7 +84,7 @@ Compression=none
 '@
 $test+=[Environment]::NewLine + (Select-InnoBlock '[Languages]' '[Files]') + (Select-InnoBlock '[Code]' '{ The setup process')
 $test+=@'
-  Fixture: String;
+  Fixture, TestKept: String;
 function RuntimeRoot: String;
 begin
   Result := ExpandConstant('{src}\') + Fixture;
@@ -84,6 +97,7 @@ begin
   RtCurrent := AppBundled;
   RtCurrentName := 'WinAutoTask 0.2.0-beta.5';
   RtCurrentOwn := '10.0.16';
+  RtKept := TestKept;
 end;
 '@
 $test+=[Environment]::NewLine + (Select-InnoBlock 'procedure ScanRuntimes;' 'procedure InitializeWizard;')
@@ -133,6 +147,47 @@ begin
   Log('PASS ' + Name);
 end;
 
+#if Variant == "Offline"
+{ An update starts on the current mode even when a usable shared runtime is installed. }
+procedure CheckKept(Mode: String; Index: Integer);
+begin
+  TestKept := Mode;
+  Fixture := 'both';
+  RuntimeCheckAgainClick(nil);
+  StorageCombo.ItemIndex := StorageIndex(RtKept);
+  RefreshRuntimePage;
+  Require(RtUsable and (StorageCombo.ItemIndex = Index) and (StorageMode = Mode), 'kept storage ' + Mode);
+  Require(Pos(CustomMessage('RtNoteKept'), RtNoteValue.Caption) > 0, 'kept note ' + Mode);
+  Require(LayoutRuntimePage(ScaleY(2), ScaleY(6)) <= RuntimePage.SurfaceHeight, 'kept layout ' + Mode);
+  StorageCombo.ItemIndex := 0;
+  RefreshRuntimePage;
+  Require(StorageMode = 'shared', 'explicit automatic after ' + Mode);
+  Require(Pos(CustomMessage('RtNoteKept'), RtNoteValue.Caption) = 0, 'stale kept note');
+  TestKept := '';
+  ScanCurrentApp;
+end;
+#endif
+
+procedure CheckStorageDetection;
+var
+  Root: String;
+begin
+  Root := ExpandConstant('{src}\storage\');
+  Fixture := 'storage';
+  Require(FileStorage(Root + 'plain.dll') = 'none', 'plain file');
+  Require(FileStorage(Root + 'missing.dll') = 'lzx', 'missing file');
+  if FileExists(Root + 'ntfs') then
+  begin
+    Require(FileStorage(Root + 'lzx.dll') = 'lzx', 'LZX file');
+    Require(FileStorage(Root + 'xpress4k.dll') = 'xpress4k', 'XPRESS4K file');
+  end;
+  Require(RecordedStorage(Root + 'note-lzx') = 'lzx', 'recorded LZX');
+  Require(RecordedStorage(Root + 'note-xpress4k') = 'xpress4k', 'recorded XPRESS4K');
+  Require(RecordedStorage(Root + 'note-other') = 'none', 'unknown record');
+  Require(RecordedStorage(Root + 'missing') = 'none', 'missing record');
+  Log('PASS storage detection');
+end;
+
 procedure InitializeWizard;
 begin
   Fixture := 'empty';
@@ -150,7 +205,11 @@ begin
   Check('older', True);
 #else
   Check('older', False);
+  CheckKept('lzx', 1);
+  CheckKept('xpress4k', 2);
+  CheckKept('none', 3);
 #endif
+  CheckStorageDetection;
   Log('PASS runtime checks ' + ActiveLanguage);
   Abort;
 end;

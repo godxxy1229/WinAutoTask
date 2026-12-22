@@ -29,13 +29,15 @@ public partial class MainWindow
         {
             var d = s.Diagnostics;
             var paused = s.Data;
-            // An overdue timed pause waiting for the tray is a hold, not a pause until a time that has already passed.
-            string pause = !paused.Paused || paused.Rules.Length == 0 ? "" : s.ResumeWaitingSince != null ? T("자동 재개 보류") : paused.Until is { } end
+            // An overdue timed pause names what it waits for. It never shows an end time that has already passed.
+            string overdue = vm?.HoldLabel ?? "";
+            bool held = vm?.Hold is not (null or Readiness.Checking);
+            string pause = !paused.Paused || paused.Rules.Length == 0 ? "" : overdue.Length > 0 ? overdue : paused.Until is { } end
                 ? T("중지 중 · {0}까지", Ui.Local(end, end.ToLocalTime().Date == s.Now.ToLocalTime().Date ? "HH:mm" : "MM.dd HH:mm"))
                 : T("중지 중 · 직접 재개할 때까지");
-            if (s.ClockHold) text = T("시각 확인 필요") + " · " + T("시계 역행으로 실행 차단 중");
+            if (s.ClockHold) text = T("시각 확인 필요") + " · " + T("시각 변경으로 실행 차단 중");
             else if (d?.Mode is "NeedsOperator" or "Protected" or "Recovering") text = ModeName(d.Mode) + (pause.Length > 0 ? " · " + pause : "");
-            else if (pause.Length > 0) { text = pause + (d?.Mode == "MonitorOnly" ? " · " + T("모니터 전용") : ""); glyph = s.ResumeWaitingSince != null ? "\uE7BA" : "\uE769"; }
+            else if (pause.Length > 0) { text = pause + (d?.Mode == "MonitorOnly" ? " · " + T("모니터 전용") : ""); glyph = held ? "\uE7BA" : "\uE769"; }
             else if (d?.Mode == "MonitorOnly") { text = T("모니터 전용") + " · " + T("모니터 예약만 실행합니다."); glyph = "\uE7F4"; }
         }
         StateLine.Visibility = VisibleIf(text.Length > 0);

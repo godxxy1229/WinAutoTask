@@ -21,6 +21,7 @@ public partial class MainWindow : Window
     Dashboard? vm;
     bool connected, working, refreshing, ready, reopening;
     int page, index, minimizedTicks, initial;
+    Guid? stepRule;
     DateTime? last;
     long configVersion = -1, viewVersion = -1;
     readonly System.Collections.ObjectModel.ObservableCollection<RuleRow> schedules = [];
@@ -39,7 +40,7 @@ public partial class MainWindow : Window
                 col.ElementStyle = (Style)FindResource("GridText");
         if (demo) Title = T("WinAutoTask (모의)");
         DemoBar.Visibility = VisibleIf(demo);
-        LanguageBox.SelectedIndex = I18n.Language switch { "ko" => 1, "en" => 2, _ => 0 };
+        ResetLanguageChoice();
         Width = Math.Min(Width, SystemParameters.WorkArea.Width); Height = Math.Min(Height, SystemParameters.WorkArea.Height);
         SizeChanged += (_, _) => Layout();
         Loaded += LoadedUi;
@@ -140,11 +141,20 @@ public partial class MainWindow : Window
             Motion.Navigate(panels[index], (RadioButton)NavBar.Children[previous], (RadioButton)sender);
         if (index != 2) page = 0;
         if (index == 3) ShowInstallation();
+        else ResetLanguageChoice();
         if (index != 1) { Note(""); MoreActions.IsChecked = false; RuleCards.ItemsSource = null; }
         else ShowList(); // Display the last snapshot while waiting for a fresh service response.
         if (model != null) await Refresh();
     }
     void GoRules(object sender, RoutedEventArgs e) => SelectPage(1);
+    /// <summary>Opens the 24-hour view without a leftover search, so every run counted on Home is listed.</summary>
+    void ShowAllToday(object sender, RoutedEventArgs e)
+    {
+        ResetScheduleFilters();
+        SelectPage(1);
+        Timeline.IsChecked = true;
+        Timeline.Focus();
+    }
     void GoHistory(object sender, RoutedEventArgs e)
     {
         if (HistoryFilter.SelectedIndex == 5) HistoryFilter.SelectedIndex = 0;
@@ -196,7 +206,7 @@ public partial class MainWindow : Window
         LeaveMonitor.IsEnabled = ClockButton.IsEnabled = DiagBackup.IsEnabled = CanEdit;
         RestoreButton.IsEnabled = CanAct && model?.Diagnostics?.CanRestore == true && BackupList.SelectedItem is string;
         BackupList.IsEnabled = model?.Diagnostics?.Backups.Length > 0;
-        LanguageBox.IsEnabled = !working;
+        LanguageBox.IsEnabled = ApplyLanguage.IsEnabled = !working;
         ShowDraftState();
     }
     void SetConnected(bool online, string? text = null, bool connecting = false)
@@ -273,22 +283,23 @@ public partial class MainWindow : Window
             AutoStatus.SetResourceReference(ForegroundProperty, s.Data.Paused && enabled > 0 || s.ClockHold || monitorOnly || needsOperator ? "Alert" : "Ink");
             Pause.Tag = s.Data.Paused ? "\uE768" : "\uE769";
             Pause.Content = s.Data.Paused ? T("자동화 재개") : T("모두 일시 중지");
-            CountInfo.Text = vm.Timed ? vm.ResumeLabel : s.Data.Paused ? s.ResumeWaitingSince != null ? T("자동 재개 보류") :
+            CountInfo.Text = vm.Timed ? vm.ResumeLabel : s.Data.Paused ? vm.Hold != null ? vm.HoldLabel :
                 s.Data.Until is { } end ? T("{0}까지", Ui.Local(end, "MM.dd HH:mm")) : T("직접 재개할 때까지") :
                 monitorOnly ? T("모니터 예약만 실행합니다.") : T("예약 {0}건 중 {1}건 켜짐", s.Data.Rules.Length, enabled);
             var first = needsOperator ? null : vm.First;
             NextHeading.Text = vm.Timed ? T("재개 후 첫 예약") : T("다음 예약");
             NextTime.Text = !first.HasValue ? "—" : Ui.Local(first.Value.Due, first.Value.Due.Second == 0 ? "HH:mm" : "HH:mm:ss");
-            NextName.Text = s.ClockHold ? T("시계 역행으로 실행 차단 중") : s.Data.Paused && !vm.Timed ? T("중지 중에는 실행하지 않습니다.") :
+            NextName.Text = s.ClockHold ? T("시각 변경으로 실행 차단 중") : s.Data.Paused && !vm.Timed ? T("중지 중에는 실행하지 않습니다.") :
                 needsOperator ? ModeName(d!.Mode) : first is { } o ? Ui.Local(o.Due, "MM.dd (ddd)") + " · " + o.Rule.Name : enabled > 0 ? T("조건 대기 또는 일정 만료") : T("실행 예정 없음");
             var step = vm.Next;
+            stepRule = step?.Rule;
             NextStepCard.Visibility = VisibleIf(step != null);
             if (step != null)
             {
                 NextTitle.Text = step.Title; NextDetail.Text = step.Detail;
                 NextAction.Content = step.Action; NextAction.Tag = step.Key;
                 AutomationProperties.SetHelpText(NextAction, step.Detail);
-                NextGlyph.Text = step.Key switch { "tray" => "\uE7F4", "access" => "\uE72E", "resume" => "\uE768", _ => "\uE8FD" };
+                NextGlyph.Text = step.Key switch { "tray" or "screen" => "\uE7F4", "access" or "locked" => "\uE72E", "resume" => "\uE768", _ => "\uE8FD" };
                 NextSecondary.Visibility = VisibleIf(step.Key == "resume");
             }
             // No schedules: one first-schedule card replaces the empty summary and today cards.
@@ -302,6 +313,8 @@ public partial class MainWindow : Window
             var today = vm.Today;
             HomeEmpty.Visibility = VisibleIf(today.Length == 0);
             Bind(Upcoming, today);
+            MoreToday.Visibility = VisibleIf(vm.MoreToday > 0);
+            MoreToday.Content = vm.MoreToday > 0 ? T("외 {0}건 보기", vm.MoreToday) : "";
             Bind(Recent, vm.Recent);
             if (force || changed || Log.ItemsSource is not Entry[] old || !old.SequenceEqual(s.History)) Log.ItemsSource = s.History;
             NoIncidents.Visibility = VisibleIf(resultFilter == 5 && page == 0 && s.History.Length == 0);
@@ -348,7 +361,7 @@ public partial class MainWindow : Window
         {
             ModeText.Text = T("정보 없음");
             ModeDetail.Text = T("이 서비스 버전은 진단 정보를 제공하지 않습니다.");
-            RecoveryInfo.Text = s.ClockHold ? T("시스템 시각이 뒤로 이동해 실행을 보류했습니다. 현재 시각이 올바른 경우에만 수락하세요.") : T("복구가 필요한 문제가 없습니다.");
+            RecoveryInfo.Text = s.ClockHold ? T("시스템 시각이 크게 바뀌어 실행을 보류했습니다. 현재 시각이 올바른 경우에만 수락하세요.") : T("복구가 필요한 문제가 없습니다.");
             BackupInfo.Text = T("백업 목록을 확인할 수 없습니다.");
             BackupList.ItemsSource = null;
             return;
@@ -366,7 +379,7 @@ public partial class MainWindow : Window
             T("최근 비정상 종료   {0}건", d.RecentFailures) +
             (d.LastRecovery is { } service ? "\n" + T("마지막 자동 복구   {0}", Ui.Local(service, "yyyy-MM-dd HH:mm")) : "") +
             (d.LastDisplayRecovery is { } display ? "\n" + T("마지막 모니터 복구 요청   {0}", Ui.Local(display, "yyyy-MM-dd HH:mm")) : "");
-        RecoveryInfo.Text = s.ClockHold ? T("시스템 시각이 뒤로 이동해 실행을 보류했습니다. 현재 시각이 올바른 경우에만 수락하세요.") : d.Mode switch
+        RecoveryInfo.Text = s.ClockHold ? T("시스템 시각이 크게 바뀌어 실행을 보류했습니다. 현재 시각이 올바른 경우에만 수락하세요.") : d.Mode switch
         {
             "Recovering" => T("서비스가 자동으로 복구하는 중입니다. 잠시 후 다시 확인하세요."),
             "MonitorOnly" => T("복구 후 모니터 예약만 실행하고 있습니다. 원인을 확인한 뒤 정상 실행으로 복귀하세요. 일시 중지는 별도로 사용할 수 있습니다."),
@@ -379,6 +392,7 @@ public partial class MainWindow : Window
             (s.CanEdit ? "  ·  " + T("보관 중 {0}개", d.Backups.Length) : "") :
             (s.CanEdit ? T("보관 중 {0}개", 0) : T("아직 백업이 없습니다.")) + "  ·  " + T("서비스 시작 약 5분 뒤에 첫 백업을 만듭니다.")) +
             (!s.CanEdit || d.CanRestore || d.Backups.Length == 0 ? "" : "  ·  " + (s.Data.Paused ? T("진행 중인 작업이 끝나면 복원할 수 있습니다.") : T("복원하려면 먼저 자동화를 일시 중지하세요.")));
+        if (s.CanEdit && d.BackupRuleCount is int count) BackupInfo.Text += "  ·  " + T("백업에 예약 {0}건", count);
         if (BackupList.ItemsSource is not string[] old || !old.SequenceEqual(d.Backups))
         {
             var keep = BackupList.SelectedItem as string;
@@ -614,6 +628,11 @@ public partial class MainWindow : Window
             case "tray": await StartTray(); break;
             case "access": RetryClick(sender, e); break;
             case "resume": PauseClick(sender, e); break;
+            case "locked": await Refresh(true); break;
+            case "screen":
+                // The editor holds the screen test and the approval. Opening it approves nothing.
+                if (model?.Data.Rules.FirstOrDefault(r => r.Id == stepRule) is { } held) Edit(held, false);
+                break;
             case "enable":
                 LeaveTimeline();
                 SearchOptions.IsChecked = true; Search.Clear(); RuleFilter.SelectedIndex = 2;
@@ -641,19 +660,18 @@ public partial class MainWindow : Window
         await Task.Delay(2000);
         if (CanRefresh) await Refresh(true);
     }
-    async void LanguageChanged(object sender, SelectionChangedEventArgs e)
+    void ResetLanguageChoice() => LanguageBox.SelectedIndex = I18n.Language switch { "ko" => 1, "en" => 2, _ => 0 };
+    /// <summary>The wheel and the arrow keys also change the choice, so it only offers Apply. It saves and reopens nothing.</summary>
+    void LanguageChanged(object sender, SelectionChangedEventArgs e) =>
+        ApplyLanguage.Visibility = VisibleIf(LanguageBox.SelectedItem is ComboBoxItem { Tag: string value } && value != I18n.Language);
+    async void ApplyLanguageClick(object sender, RoutedEventArgs e)
     {
-        if (!ready || reopening || LanguageBox.SelectedItem is not ComboBoxItem { Tag: string value } || value == I18n.Language) return;
-        int current = I18n.Language switch { "ko" => 1, "en" => 2, _ => 0 };
-        if (OwnedWindows.Count > 0 || working) { LanguageBox.SelectedIndex = current; return; }
-        if (SettingsDirty)
-        {
-            // The window is rebuilt for a new language, so an unsaved draft is saved or discarded first.
-            int wanted = LanguageBox.SelectedIndex;
-            LanguageBox.SelectedIndex = current;
-            if (await LeaveSettings() && !SettingsDirty) LanguageBox.SelectedIndex = wanted;
-            return;
-        }
+        if (!ready || reopening || working || OwnedWindows.Count > 0 ||
+            LanguageBox.SelectedItem is not ComboBoxItem { Tag: string value } || value == I18n.Language) return;
+        // The window is rebuilt for a new language, so an unsaved draft is saved or discarded first.
+        // Keeping the draft leaves the choice and the Apply button in place.
+        if (SettingsDirty && (!await LeaveSettings() || SettingsDirty)) return;
+        if (!ready || reopening || working) return;
         try { SetLanguage(value); }
         catch (Exception) { Info(T("언어 설정을 저장하지 못했습니다.")); return; }
         Reopen(3);

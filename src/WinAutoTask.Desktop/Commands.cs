@@ -59,11 +59,9 @@ public partial class MainWindow
             await ResumeWithPreview();
             return;
         }
-        var box = new ComboBox { ItemsSource = new[] { T("직접 재개할 때까지"), T("1시간"), T("오늘까지") }, SelectedIndex = 0 };
-        System.Windows.Automation.AutomationProperties.SetName(box, T("중지 기간"));
-        if (!Dialogs.Confirm(this, T("모두 일시 중지"), T("예약, 전원 작업, 단축키와 반복 입력을 중지합니다.\n이미 전달된 요청은 취소하지 못할 수 있습니다."), box, T("중지"), tone: DialogTone.Question)) return;
-        DateTimeOffset? until = box.SelectedIndex switch { 1 => DateTimeOffset.UtcNow.AddHours(1), 2 => new DateTimeOffset(DateTime.Today.AddDays(1)).ToUniversalTime(), _ => null };
-        await Change(new(Operation.Pause) { Version = s.Version, Until = until });
+        var picker = new PausePicker(model);
+        if (!Dialogs.Confirm(this, T("모두 일시 중지"), T("예약, 전원 작업, 단축키와 반복 입력을 중지합니다.\n이미 전달된 요청은 취소하지 못할 수 있습니다."), picker, T("중지"), tone: DialogTone.Question)) return;
+        await Change(new(Operation.Pause) { Version = s.Version, Until = picker.Confirmed() });
     }
     async void LeaveMonitorClick(object sender, RoutedEventArgs e)
     {
@@ -120,8 +118,8 @@ public partial class MainWindow
             Info(T("설정이 변경됐습니다. 새로 고친 뒤 다시 시도하세요."));
             return;
         }
-        if (copy && rule != null) rule = rule with { Id = Guid.NewGuid(), Name = T("{0} 복사본", rule.Name[..Math.Min(58, rule.Name.Length)]), Enabled = false, Revision = 0, SkipUntil = null };
-        var dialog = new Editor(rule, original, demo, enabling) { Owner = this };
+        if (copy && rule != null) rule = rule with { Id = Guid.NewGuid(), Name = T("{0} 복사본", rule.Name[..Math.Min(58, rule.Name.Length)]), Enabled = false, Revision = 0, SkipUntil = null, Delay = null };
+        var dialog = new Editor(rule, original, demo, enabling, model.DisplayId) { Owner = this };
         bool? shown;
         try
         {
@@ -267,7 +265,7 @@ public partial class MainWindow
         var targets = scope.Select(r => saved.GetValueOrDefault(r.Id)).OfType<Schedule>().Where(r => r.Enabled != enable).ToArray();
         if (targets.Length == 0) { Note(enable ? T("대상 예약이 이미 모두 켜져 있습니다.") : T("대상 예약이 이미 모두 꺼져 있습니다.")); return; }
         Schedule[] next, changed;
-        string skipped = "";
+        string skipped = "", caution = "";
         int review = 0, conflicts = 0;
         if (enable)
         {
@@ -289,6 +287,21 @@ public partial class MainWindow
             changed = targets;
             var ids = targets.Select(r => r.Id).ToHashSet();
             next = s.Rules.Select(r => ids.Contains(r.Id) ? r with { Enabled = false } : r).ToArray();
+            // One schedule is restored by its own switch. The "in use" filter hides schedules that are already off, and
+            // turning everything back on needs that filter cleared, so they count when the whole filtered list is turned off.
+            bool hidden = RuleFilter.SelectedIndex == 1 && targets.Length == schedules.Count && vm != null;
+            var impact = targets.Length < 2 ? new TurnOffImpact(0, 0) : TurnOffImpact.Create(
+                hidden ? vm!.Filter(Search.Text, 0, false).Select(r => r.Rule) :
+                scope.Select(r => saved.GetValueOrDefault(r.Id)).OfType<Schedule>());
+            if (impact.Lossy)
+            {
+                List<string> lines = [];
+                if (!s.Paused && targets.Length == s.Rules.Count(r => r.Enabled)) lines.Add(T("잠시 멈추려면 ‘모두 일시 중지’를 사용하세요."));
+                lines.Add(T("다시 모두 켜도 지금 상태로 돌아가지 않습니다."));
+                if (impact.AlreadyOff > 0) lines.Add(T("지금 꺼져 있는 예약 {0}건도 함께 켜집니다.", impact.AlreadyOff));
+                if (impact.Review > 0) lines.Add(T("개별 확인이 필요한 예약 {0}건은 꺼진 채 남습니다.", impact.Review));
+                caution = string.Join("\n", lines);
+            }
         }
         string body = (enable ? T("예약 {0}건을 켭니다.", changed.Length) : T("예약 {0}건을 끕니다.", changed.Length)) + "\n" + Names(changed) +
             (skipped.Length > 0 ? "\n\n" + skipped : "");
@@ -296,11 +309,11 @@ public partial class MainWindow
         var note = new TextBlock
         {
             TextWrapping = TextWrapping.Wrap,
-            FontWeight = enable && running ? FontWeights.SemiBold : FontWeights.Normal,
+            FontWeight = enable && running || caution.Length > 0 ? FontWeights.SemiBold : FontWeights.Normal,
             Text = enable ? running ? T("자동화가 실행 중입니다. 켜진 예약은 적용 직후 실행될 수 있습니다.") : T("자동화는 일시 중지 상태로 유지됩니다. 이 작업으로 재개되지 않습니다.") :
-                T("이미 전달된 요청은 취소하지 못할 수 있습니다.")
+                (caution.Length > 0 ? caution + "\n" : "") + T("이미 전달된 요청은 취소하지 못할 수 있습니다.")
         };
-        note.SetResourceReference(TextBlock.ForegroundProperty, enable && running ? "Alert" : "Muted");
+        note.SetResourceReference(TextBlock.ForegroundProperty, enable && running || caution.Length > 0 ? "Alert" : "Muted");
         if (!Dialogs.Confirm(this, title, body, note, enable ? T("켜기") : T("끄기"), 560, enable && running ? DialogTone.Warning : DialogTone.Question)) return;
         if (await Change(new(Operation.Save) { Rules = next, Version = s.Version }))
         {
@@ -379,8 +392,8 @@ public partial class MainWindow
         catch (Exception) { Info(T("현재 설정을 읽지 못했습니다. 다시 시도하세요.")); return; }
         try
         {
-            var output = new Configuration(1, data.Settings, data.Rules.Select(r => r with { SkipUntil = null }).ToArray());
-            await File.WriteAllTextAsync(path, JsonSerializer.Serialize(output, new JsonSerializerOptions(Json.Options) { WriteIndented = true }));
+            var output = new Configuration(1, data.Settings, data.Rules.Select(ScheduleChanges.Portable).ToArray());
+            await ExportFile.WriteAsync(path, JsonSerializer.Serialize(output, new JsonSerializerOptions(Json.Options) { WriteIndented = true }));
             Info(T("예약 {0}건과 프로그램 설정을 내보냈습니다. 이 파일에는 경로, 키 조합, 알림 문구가 포함될 수 있습니다.", data.Rules.Length));
         }
         catch (Exception) { Info(T("저장 권한과 경로를 확인하세요.")); }
@@ -410,6 +423,7 @@ public partial class MainWindow
     {
         if (!CanEdit || model == null) return;
         var state = model.Data;
+        var topology = model.DisplayId;
         var picker = Testing ? PickImportFile : null;
         string? path = picker?.Invoke();
         if (picker == null)
@@ -430,7 +444,7 @@ public partial class MainWindow
             catch (DecoderFallbackException) { if (!Confirm(T("문자 인코딩"), T("UTF-8로 읽을 수 없습니다. CP949로 다시 읽을까요?"), T("CP949로 읽기"), DialogTone.Question)) return; text = Migration.Decode(data, true); }
             bool isJson = path.EndsWith(".json", StringComparison.OrdinalIgnoreCase);
             var plan = isJson ? ScheduleChanges.FromJson(text) : Migration.Parse(text, state.Settings, DateOnly.FromDateTime(DateTime.Today));
-            var review = new ImportReview(state, plan, isJson, Path.GetFileName(path), demo) { Owner = this };
+            var review = new ImportReview(state, plan, isJson, Path.GetFileName(path), demo, topology) { Owner = this };
             bool? shown = Testing && ShowImport is { } hook ? hook(review) : review.ShowDialog();
             if (shown != true || review.Result is not { Error: null } preview) return;
             var check = await ReadImport(path);

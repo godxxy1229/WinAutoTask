@@ -36,31 +36,20 @@ sealed class Hotkeys : NativeWindow, IDisposable
     public const string Failed = "일부 단축키를 등록하지 못했습니다.";
     [DllImport("user32.dll")] static extern bool RegisterHotKey(nint h, int id, uint modifiers, uint vk);
     [DllImport("user32.dll")] static extern bool UnregisterHotKey(nint h, int id);
-    readonly Dictionary<int, Guid> ids = [];
-    public HashSet<Guid> Fired { get; } = [];
-    string signature = "";
-    public string? Error { get; private set; }
-    public Hotkeys() => CreateHandle(new CreateParams { Parent = new IntPtr(-3) });
-    public void Update(Schedule[] rules)
+    readonly HotkeyBindings bindings;
+    public string? Error => bindings.Incomplete ? Failed : null;
+    public HotkeyPress[] Pressed => bindings.Pressed;
+    public Hotkeys()
     {
-        var sig = string.Join(";", rules.Select(r => r.Id + ":" + r.Hotkey));
-        if (signature == sig) return;
-        foreach (int i in ids.Keys) UnregisterHotKey(Handle, i);
-        ids.Clear(); Fired.Clear(); Error = null; signature = sig;
-        foreach (var r in rules)
-        {
-            int[] keys = InputKeys.Chord(r.Hotkey);
-            if (keys.Length == 0) { Error = Failed; continue; }
-            uint mod = 0x4000;
-            foreach (int k in keys) mod |= k switch { 18 => 1u, 17 => 2u, 16 => 4u, 91 => 8u, _ => 0u };
-            int id = ids.Count + 1;
-            if (RegisterHotKey(Handle, id, mod, (uint)keys[^1])) ids.Add(id, r.Id);
-            else Error = Failed;
-        }
+        CreateHandle(new CreateParams { Parent = new IntPtr(-3) });
+        bindings = new((id, modifiers, key) => RegisterHotKey(Handle, id, modifiers, key), id => UnregisterHotKey(Handle, id));
     }
+    // Called on every pulse. Unchanged schedules keep their registration, and failed ones are retried at limited intervals.
+    public void Update(Schedule[] rules) => bindings.Update(rules, Environment.TickCount64);
+    public void Sent(HotkeyPress[] presses) => bindings.Sent(presses);
     protected override void WndProc(ref Message m)
     {
-        if (m.Msg == 0x312 && ids.TryGetValue(m.WParam.ToInt32(), out var key)) Fired.Add(key);
+        if (m.Msg == 0x312) bindings.Press(m.WParam.ToInt32());
         base.WndProc(ref m);
     }
     public void Dispose() { Update([]); DestroyHandle(); }
@@ -82,7 +71,17 @@ sealed class Tray : ApplicationContext
     readonly Launcher launcher;
     readonly ToolStripMenuItem status = new() { Enabled = false }, home = new(), add = new(), history = new(), settings = new(), toggle = new() { Enabled = false };
     CancellationTokenSource session = new();
-    int generation = -1, running;
+    int generation = -1, running, runningScreens;
+    // A blocked DDC call retains its slot until it actually returns. Keep that
+    // bounded pool separate so other desktop work does not compete for it.
+    bool TryEnter(Schedule rule) => rule.Display != null
+        ? Interlocked.Increment(ref runningScreens) <= DisplayTargets.MaxScreens
+        : Interlocked.Increment(ref running) <= MaxRunning;
+    void Leave(Schedule rule)
+    {
+        if (rule.Display != null) Interlocked.Decrement(ref runningScreens);
+        else Interlocked.Decrement(ref running);
+    }
     bool busy, paused = true, doubleClick, connected;
     string statusKey = Connecting;
     // A stable service text for a condition that needs attention, such as a protective stop or a clock rollback.
@@ -266,7 +265,8 @@ sealed class Tray : ApplicationContext
             RefreshLanguage();
             RestoreTrayIcon();
             var info = SessionActions.Read(hotkeys.Error);
-            var req = new Request(Operation.Pulse) { Session = info, Keys = hotkeys.Fired.ToArray(), Version = generation };
+            var pressed = hotkeys.Pressed;
+            var req = new Request(Operation.Pulse) { Session = info, Pressed = pressed.Length > 0 ? pressed : null, Version = generation };
             var reply = await Transport.Call(req, false, 2000);
             if (reply.Error == "권한 없음")
             {
@@ -279,7 +279,7 @@ sealed class Tray : ApplicationContext
                 return;
             }
             if (reply.Error != null) throw new IOException();
-            hotkeys.Fired.ExceptWith(req.Keys!);
+            hotkeys.Sent(pressed);
             connected = true;
             lastPulse = Environment.TickCount64;
             if (generation != reply.Generation || paused != reply.Paused || info.Locked) Invalidate();
@@ -350,9 +350,9 @@ sealed class Tray : ApplicationContext
                 lifetime.CancelAfter(left);
                 if (d.Rule.Action == ActionKind.Notice)
                     req = req with { Result = await ShowNotice(d.Rule.Value, lifetime.Token) };
-                else if (Interlocked.Increment(ref running) > MaxRunning)
+                else if (!TryEnter(d.Rule))
                 {
-                    Interlocked.Decrement(ref running);
+                    Leave(d.Rule);
                     req = req with { Result = Result.Skip(AgentMessages.Busy) };
                     AgentLog.Note("job-saturated");
                 }
@@ -366,7 +366,7 @@ sealed class Tray : ApplicationContext
                     _ = work.ContinueWith(t =>
                     {
                         if (t.Exception != null && !source.IsCancellationRequested) AgentLog.Note("job-late-error:" + t.Exception.InnerException?.GetType().Name);
-                        Interlocked.Decrement(ref running);
+                        Leave(d.Rule);
                         source.Dispose();
                     }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
                     req = req with { Result = await work.WaitAsync(token) };

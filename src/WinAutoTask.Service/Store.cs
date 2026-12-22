@@ -52,7 +52,13 @@ public sealed partial class Store : IDisposable
     void Load(DateTimeOffset now,long ticks)
     {
         editCache = null;
-        db = Open(Path.Combine(root, "state.db"));
+        var path = Path.Combine(root, "state.db");
+        bool PriorData() => Directory.EnumerateFiles(root, "snapshot-*.bak").Any(IsSnapshot) ||
+            File.Exists(path + "-wal") || File.Exists(path + "-journal") || File.Exists(path + "-shm");
+        bool exists = File.Exists(path);
+        if ((!exists || new FileInfo(path).Length == 0) && PriorData())
+            throw new InvalidDataException("Missing live database");
+        db = Open(path, exists ? SqliteOpenMode.ReadWrite : SqliteOpenMode.ReadWriteCreate);
         if ((long)Scalar("PRAGMA user_version")! > 1 || (string?)Scalar("PRAGMA quick_check") != "ok")
             throw new InvalidDataException("Unsupported or damaged database");
         Sql("""
@@ -69,6 +75,9 @@ public sealed partial class Store : IDisposable
             PRAGMA user_version=1;
             """);
         var raw = Get("state");
+        if (raw == null && Directory.EnumerateFiles(root, "snapshot-*.bak").Any(IsSnapshot))
+            throw new InvalidDataException("Missing configuration");
+        ClockReview = Get("clock-review") == "1";
         LastRecovery = long.TryParse(Get("recovery"), out var last) ? DateTimeOffset.FromUnixTimeMilliseconds(last) : null;
         LastDisplayRecovery = long.TryParse(Get("display-recovery"), out var display) ? DateTimeOffset.FromUnixTimeMilliseconds(display) : null;
         ReplacedAt = long.TryParse(Get("replaced-at"), out var replaced) ? DateTimeOffset.FromUnixTimeMilliseconds(replaced) : null;
@@ -101,9 +110,9 @@ public sealed partial class Store : IDisposable
         if (Current.Paused) MarkPaused();
         Sql("UPDATE runs SET status=3, reason='interrupted',sent=0 WHERE status=-1");
     }
-    static SqliteConnection Open(string path)
+    static SqliteConnection Open(string path, SqliteOpenMode mode = SqliteOpenMode.ReadWriteCreate)
     {
-        var c = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false, DefaultTimeout = 1 }.ToString());
+        var c = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Mode = mode, Pooling = false, DefaultTimeout = 1 }.ToString());
         try { c.Open(); return c; }
         catch { c.Dispose(); throw; }
     }
@@ -256,7 +265,8 @@ public sealed partial class Store : IDisposable
     {
         return Task.Run(() =>
         {
-            using var source = Open(Path.Combine(root, "state.db"));
+            if (Unavailable || ClockReview) throw new InvalidOperationException("Backup suspended");
+            using var source = Open(Path.Combine(root, "state.db"), SqliteOpenMode.ReadWrite);
             if (maintenance) Maintain(source, now);
             Backup(source, now, maintenance);
         });

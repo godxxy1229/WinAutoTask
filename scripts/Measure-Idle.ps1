@@ -3,10 +3,12 @@
 Opt-in idle cost measurement for an installed WinAutoTask (O2). Read-only except for the measurement folder.
 
 .DESCRIPTION
-Tracks short-lived WinAutoTask processes (health task, reconcile helper, display helper), reports missed
-samples, samples the service and agent, and summarizes the service's own opt-in counters.
+Reads the rows that the health task, reconcile helper and display helper write about their own runs, watches
+process starts from the outside, samples the service and agent, and summarizes the service's opt-in counters.
+A run seen by both sources counts once. runs.csv holds that combined list. short-lived.csv is the outside view only.
 Creating %ProgramData%\WinAutoTask\Data\measure enables the counters for processes started afterwards.
-The health task picks it up on its next run. The service needs a restart (-Restart) to start writing.
+The health task and helpers pick it up on their next run. The service needs a restart (-Restart) to start writing.
+Command lines are read only to label a process. They are never written.
 No schedule, power or display action is requested. Requires an elevated session.
 
 .EXAMPLE
@@ -96,6 +98,7 @@ public static class WinAutoTaskIdle {
         }
     }
     // exit, wall ms, cpu ms, user ms, peak working set bytes, peak private bytes. Null while running.
+    // The last value is the creation time as a UTC file time, the same clock a process uses for its own report.
     public static long[] Finish(SafeProcessHandle h) {
         if (WaitForSingleObject(h, 0) != 0) return null;
         uint code; long created, exited, kernel, user; Counters c;
@@ -103,7 +106,7 @@ public static class WinAutoTaskIdle {
         GetProcessTimes(h, out created, out exited, out kernel, out user);
         bool memory = K32GetProcessMemoryInfo(h, out c, (uint)Marshal.SizeOf(typeof(Counters)));
         return new long[] { (int)code, (exited - created) / 10000, (kernel + user) / 10000, user / 10000,
-            memory ? (long)c.peakWs.ToUInt64() : -1, memory ? (long)c.peakPagefile.ToUInt64() : -1 };
+            memory ? (long)c.peakWs.ToUInt64() : -1, memory ? (long)c.peakPagefile.ToUInt64() : -1, created };
     }
 }
 '@
@@ -117,12 +120,65 @@ function Get-WatSample([string]$role,[int]$id){
     $p=$null
     try{$p=Get-Process -Id $id -ErrorAction Stop}catch{return $null}
     try{
+        # Windows may give the number of an exited process to another program.
+        if($p.ProcessName -notlike 'WinAutoTask*'){return $null}
         return [pscustomobject]@{Utc=[datetime]::UtcNow.ToString('O');Role=$role;ProcessId=$id;CpuMs=[long]$p.TotalProcessorTime.TotalMilliseconds;
-            PrivateMiB=[math]::Round($p.PrivateMemorySize64/1MB,2);WorkingSetMiB=[math]::Round($p.WorkingSet64/1MB,2);Handles=$p.HandleCount;Threads=$p.Threads.Count}
+            PrivateMiB=[math]::Round($p.PrivateMemorySize64/1MB,2);WorkingSetMiB=[math]::Round($p.WorkingSet64/1MB,2);Handles=$p.HandleCount;Threads=$p.Threads.Count
+            StartedUtc=$p.StartTime.ToUniversalTime().ToString('O')}
     }catch{return $null}finally{$p.Dispose()}
 }
+function ConvertTo-WatUtc([string]$text){
+    return [datetime]::Parse($text,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind)
+}
+# Combines self-reported runs with processes seen from the outside so that each run appears once.
+# The self-report wins. An observed process is added only when no self-report has its PID and start time.
+function Join-WatRuns([object[]]$Reported,[object[]]$Observed,[double]$ToleranceSeconds=2){
+    $seen=@{}
+    $all=@(foreach($row in @($Observed)){
+        if(-not $row){continue}
+        $entry=[pscustomobject]@{Row=$row;Started=ConvertTo-WatUtc $row.Utc;Matched=$false}
+        $key=[string]$row.ProcessId
+        if(-not $seen.ContainsKey($key)){$seen[$key]=New-Object Collections.Generic.List[object]}
+        $seen[$key].Add($entry)
+        $entry
+    })
+    foreach($item in @($Reported)){
+        if(-not $item){continue}
+        $row=$item.Row
+        $started=(ConvertTo-WatUtc $row.utc).AddMilliseconds(-[double]$row.wall_ms)
+        $match=$null
+        if($seen.ContainsKey([string]$row.pid)){
+            $match=$seen[[string]$row.pid] | Where-Object {-not $_.Matched -and [math]::Abs(($_.Started-$started).TotalSeconds) -le $ToleranceSeconds} |
+                Sort-Object {[math]::Abs(($_.Started-$started).TotalSeconds)} | Select-Object -First 1
+        }
+        if($match){$match.Matched=$true}
+        [pscustomobject]@{StartedUtc=$started.ToString('O');Role=$item.Role;Source='self-report';AlsoObserved=[bool]$match;ProcessId=[int]$row.pid
+            Exit=[long]$row.exit;WallMs=[long]$row.wall_ms;CpuMs=[long]$row.cpu_ms;PeakWorkingSetMiB=$row.peak_ws_mib}
+    }
+    foreach($entry in $all){
+        if($entry.Matched){continue}
+        $row=$entry.Row
+        [pscustomobject]@{StartedUtc=$row.Utc;Role=$row.Role;Source='process watch';AlsoObserved=$true;ProcessId=[int]$row.ProcessId
+            Exit=[long]$row.Exit;WallMs=[long]$row.WallMs;CpuMs=[long]$row.CpuMs;PeakWorkingSetMiB=$row.PeakWorkingSetMiB}
+    }
+}
+function Get-WatRunSummary([object[]]$Runs,[string]$Role,[double]$ElapsedMinutes){
+    $set=@($Runs | Where-Object {$_ -and $_.Role -eq $Role})
+    $cpu=@($set | ForEach-Object {[double]$_.CpuMs})
+    $total=if($cpu.Count){($cpu | Measure-Object -Sum).Sum}else{0}
+    return [pscustomobject][ordered]@{
+        Role=$Role; Runs=$set.Count
+        SelfReported=@($set | Where-Object Source -eq 'self-report').Count
+        ObservedOnly=@($set | Where-Object Source -eq 'process watch').Count
+        NonZeroExits=@($set | Where-Object Exit -ne 0).Count
+        CpuMsTotal=$total
+        CpuMsPerMinute=$(if($ElapsedMinutes -gt 0){[math]::Round($total/$ElapsedMinutes,1)}else{$null})
+        CpuMsP50=(Get-WatPercentile $cpu 0.5); CpuMsP95=(Get-WatPercentile $cpu 0.95)
+    }
+}
+# Reads the copies in the output folder, so the summary and the saved files always agree.
 function Read-WatCsv([string]$name,[int]$skip){
-    $file=Join-Path $measure $name
+    $file=Join-Path $Output $name
     if(-not (Test-Path -LiteralPath $file)){return @()}
     return @(Import-Csv -LiteralPath $file | Select-Object -Skip $skip)
 }
@@ -131,7 +187,36 @@ function Get-WatRows([string]$name){
     if(Test-Path -LiteralPath $file){return @(Import-Csv -LiteralPath $file).Count}
     return 0
 }
+function Save-WatLogs{
+    foreach($name in $logs){
+        $file=Join-Path $measure $name
+        if(-not (Test-Path -LiteralPath $file -PathType Leaf)){continue}
+        for($try=1;$try -le 5;$try++){
+            try{Copy-Item -LiteralPath $file -Destination (Join-Path $Output $name) -Force;break}
+            catch{if($try -eq 5){Write-Warning ("Could not copy $name. " + $_.Exception.Message)}else{Start-Sleep -Milliseconds 100}}
+        }
+    }
+}
+# Turns measurement off. A running process may add one more row meanwhile, so retry briefly.
+function Remove-WatMeasureFolder{
+    if(-not (Test-Path -LiteralPath $measure)){return}
+    if((Get-Item -LiteralPath $measure -Force).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)){throw 'Unexpected measurement folder link'}
+    for($try=1;$try -le 10;$try++){
+        try{
+            foreach($name in $logs){
+                $file=Join-Path $measure $name
+                if(Test-Path -LiteralPath $file -PathType Leaf){Remove-Item -LiteralPath $file}
+            }
+            # Leave any unrelated contents in place.
+            if(Get-ChildItem -LiteralPath $measure -Force | Where-Object {$logs -notcontains $_.Name}){break}
+            [IO.Directory]::Delete($measure)
+            return
+        }catch{Start-Sleep -Milliseconds 200}
+    }
+    Write-Warning "Measurement is still on because the folder could not be removed. Delete it to turn measurement off. $measure"
+}
 
+$logs='health.csv','reconcile.csv','display.csv','service.csv'
 New-Item -ItemType Directory -Path $Output | Out-Null
 $watch=[WinAutoTaskIdle+Watch]::new()
 $created=$false
@@ -142,8 +227,9 @@ $startupMs=$null
 $runningMs=$null
 try{
     if(-not (Test-Path -LiteralPath $measure)){New-Item -ItemType Directory -Path $measure | Out-Null; $created=$true}
-    $skipHealth=Get-WatRows 'health.csv'
-    $skipService=Get-WatRows 'service.csv'
+    $skip=@{}
+    foreach($name in $logs){$skip[$name]=Get-WatRows $name}
+    $observing=[Diagnostics.Stopwatch]::StartNew()
     if($Restart){
         Stop-Service -Name WinAutoTask
         $clock=[Diagnostics.Stopwatch]::StartNew()
@@ -155,6 +241,7 @@ try{
         }until($startupMs -ne $null -or $clock.Elapsed.TotalSeconds -gt [math]::Max(60,$MaxStartupSeconds))
     }
     $svcId=[int](Get-CimInstance -ClassName Win32_Service -Filter "Name='WinAutoTask'").ProcessId
+    $sampleId=$svcId
     $responsiveUtc=[datetime]::UtcNow.AddSeconds(5)
     $first=$null
     $warmupSeconds=if($Restart -and $Minutes -ge 2){60}else{0}
@@ -174,9 +261,13 @@ try{
                     '--health'{'Health';break}
                     '--reconcile'{'Reconcile';break}
                     '--display'{'Display';break}
-                    '--signal|--check'{'Probe';break}
+                    # Windows Task Scheduler starts --signal for registered schedules. That is product cost.
+                    '--signal'{if($parent -eq $PID){'Probe'}else{'Signal'};break}
+                    '--check'{'Probe';break}
                     default{
-                        if($id -eq $svcId){'Service'}elseif($parent -eq $PID){'Probe'}elseif($parent -eq $svcId){'ServiceChild'}else{$arrival.Name}
+                        # A service process started after a crash has a new PID and no arguments.
+                        if($id -eq $svcId -or ($line -and $arrival.Name -eq 'WinAutoTask.Service.exe' -and $line -notmatch '\s--')){'Service'}
+                        elseif($parent -eq $PID){'Probe'}elseif($parent -eq $svcId){'ServiceChild'}else{$arrival.Name}
                     }
                 }
                 $tracked[$id]=[pscustomobject]@{Handle=$handle;Role=$role;Parent=$parent;Name=$arrival.Name;Utc=$arrival.Utc.ToString('O')}
@@ -189,16 +280,22 @@ try{
             if($done){
                 $t.Handle.Dispose()
                 $tracked.Remove($id)
-                $short.Add([pscustomobject]@{Utc=$t.Utc;Role=$t.Role;Name=$t.Name;ProcessId=$id;ParentId=$t.Parent;Exit=$done[0];WallMs=$done[1];CpuMs=$done[2];UserMs=$done[3];
+                $startedUtc=if($done[6] -gt 0){[datetime]::FromFileTimeUtc($done[6]).ToString('O')}else{$t.Utc}
+                $short.Add([pscustomobject]@{Utc=$startedUtc;Role=$t.Role;Name=$t.Name;ProcessId=$id;ParentId=$t.Parent;Exit=$done[0];WallMs=$done[1];CpuMs=$done[2];UserMs=$done[3];
                     PeakWorkingSetMiB=$(if($done[4] -ge 0){[math]::Round($done[4]/1MB,2)})
                     PeakPrivateMiB=$(if($done[5] -ge 0){[math]::Round($done[5]/1MB,2)})})
             }
         }
         if([datetime]::UtcNow -ge $nextSample){
-            $s=Get-WatSample 'Service' $svcId
+            $s=if($sampleId -gt 0){Get-WatSample 'Service' $sampleId}
+            if(!$s){
+                # Follow the service to its new process after a restart.
+                $sampleId=[int](Get-CimInstance -ClassName Win32_Service -Filter "Name='WinAutoTask'").ProcessId
+                if($sampleId -gt 0){$s=Get-WatSample 'Service' $sampleId}
+            }
             if($s){
                 $samples.Add($s)
-                if(!$first -and [datetime]::UtcNow -ge $baselineAt){$first=$s}
+                if(!$first -and $s.ProcessId -eq $svcId -and [datetime]::UtcNow -ge $baselineAt){$first=$s}
             }
             foreach($agent in @(Get-Process -Name 'WinAutoTask.Agent' -ErrorAction SilentlyContinue)){
                 $a=Get-WatSample 'Agent' $agent.Id; if($a){$samples.Add($a)}; $agent.Dispose()
@@ -208,31 +305,30 @@ try{
     }
     $last=Get-WatSample 'Service' $svcId
     $endId=[int](Get-CimInstance -ClassName Win32_Service -Filter "Name='WinAutoTask'").ProcessId
+    $observedMinutes=$observing.Elapsed.TotalMinutes
 }finally{
     $watch.Dispose()
     foreach($t in $tracked.Values){$t.Handle.Dispose()}
+    # Also after an error or Ctrl+C, so an interrupted run does not leave measurement on.
+    Save-WatLogs
+    if($created -and -not $Keep){Remove-WatMeasureFolder}
 }
-$health=@(Read-WatCsv 'health.csv' $skipHealth)
-$counters=@(Read-WatCsv 'service.csv' $skipService)
-foreach($name in 'health.csv','service.csv'){
-    $file=Join-Path $measure $name
-    if(Test-Path -LiteralPath $file){Copy-Item -LiteralPath $file -Destination (Join-Path $Output $name)}
-}
-if($created -and -not $Keep){
-    # Leave any unrelated contents in place.
-    if((Get-Item -LiteralPath $measure).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)){throw 'Unexpected measurement folder link'}
-    foreach($name in 'health.csv','service.csv'){
-        $file=Join-Path $measure $name
-        if(Test-Path -LiteralPath $file -PathType Leaf){Remove-Item -LiteralPath $file}
-    }
-    if(!(Get-ChildItem -LiteralPath $measure -Force | Select-Object -First 1)){[IO.Directory]::Delete($measure)}
-}
-$short | Export-Csv -LiteralPath (Join-Path $Output 'short-lived.csv') -NoTypeInformation -Encoding UTF8
-$samples | Export-Csv -LiteralPath (Join-Path $Output 'samples.csv') -NoTypeInformation -Encoding UTF8
+$health=@(Read-WatCsv 'health.csv' $skip['health.csv'])
+$counters=@(Read-WatCsv 'service.csv' $skip['service.csv'])
+$reported=@(
+    foreach($row in $health){[pscustomobject]@{Role='Health';Row=$row}}
+    foreach($row in @(Read-WatCsv 'reconcile.csv' $skip['reconcile.csv'])){[pscustomobject]@{Role='Reconcile';Row=$row}}
+    foreach($row in @(Read-WatCsv 'display.csv' $skip['display.csv'])){[pscustomobject]@{Role='Display';Row=$row}}
+)
+$runs=@(Join-WatRuns $reported $short.ToArray() | Sort-Object StartedUtc)
+$runs | Export-Csv -LiteralPath (Join-Path $Output 'runs.csv') -Encoding UTF8
+$short | Export-Csv -LiteralPath (Join-Path $Output 'short-lived.csv') -Encoding UTF8
+$samples | Export-Csv -LiteralPath (Join-Path $Output 'samples.csv') -Encoding UTF8
 
 $healthCpu=@($health | ForEach-Object {[double]$_.cpu_ms})
 $healthSource='self-report'
 if($healthCpu.Count -eq 0){$healthCpu=@($short | Where-Object Role -eq 'Health' | ForEach-Object {[double]$_.CpuMs}); $healthSource='process watch'}
+if($healthCpu.Count -eq 0){$healthSource='none'}
 # Runs that overlap a requested restart may legitimately report a missed pipe call. Only settled runs count.
 $settled=$responsiveUtc
 $healthExits=@($health | Where-Object {
@@ -240,7 +336,9 @@ $healthExits=@($health | Where-Object {
     $ended.AddMilliseconds(-[double]$_.wall_ms) -ge $settled
 } | ForEach-Object {[int]$_.exit}) +
     @(if(-not $health){$short | Where-Object {$_.Role -eq 'Health' -and [datetime]::Parse($_.Utc,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind) -ge $settled} | ForEach-Object {[int]$_.Exit}})
-$reconcile=@($short | Where-Object Role -eq 'Reconcile')
+$roles=@('Health','Reconcile','Display') + @($runs | ForEach-Object {$_.Role} | Where-Object {$_ -notin 'Health','Reconcile','Display','Probe','Service'} | Sort-Object -Unique)
+$byRole=@($roles | ForEach-Object {Get-WatRunSummary $runs $_ $observedMinutes})
+$reconcile=$byRole | Where-Object Role -eq 'Reconcile'
 $elapsedMin=$null; $svcCpuPerMin=$null
 if($first -and $last){
     $elapsedMin=([datetime]$last.Utc-[datetime]$first.Utc).TotalMinutes
@@ -265,8 +363,11 @@ $summary=[ordered]@{
     HealthCpuMsP50=(Get-WatPercentile $healthCpu 0.5); HealthCpuMsP95=(Get-WatPercentile $healthCpu 0.95)
     HealthWallMsP95=(Get-WatPercentile @($health | ForEach-Object {[double]$_.wall_ms}) 0.95)
     HealthPeakWorkingSetMiBMax=$(if($health){(@($health | ForEach-Object {[double]$_.peak_ws_mib}) | Measure-Object -Maximum).Maximum}else{$null})
-    ReconcileRuns=$reconcile.Count
-    ReconcileCpuMsTotal=$(if($reconcile.Count){($reconcile | Measure-Object CpuMs -Sum).Sum}else{0})
+    ReconcileRuns=$reconcile.Runs
+    ReconcileCpuMsTotal=$reconcile.CpuMsTotal
+    ObservedMinutes=[math]::Round($observedMinutes,2)
+    # The agent and settings window are resident processes. samples.csv already covers them.
+    ShortLivedCpuMsTotal=($byRole | Where-Object {$_.Role -notin 'WinAutoTask.Agent.exe','WinAutoTask.Desktop.exe'} | Measure-Object CpuMsTotal -Sum).Sum
     ShortLivedCpuMsObserved=$(if($short.Count){($short | Where-Object { $_.Role -notin 'Probe','Service' } | Measure-Object CpuMs -Sum).Sum}else{0})
     ShortLivedMissed=$watch.Missed
     PipeAccepted=$(if($lastCounter){[long]$lastCounter.accepted}else{$null})
@@ -274,6 +375,7 @@ $summary=[ordered]@{
     PipeRequestFaults=$(if($lastCounter){[long]$lastCounter.request_faults}else{$null})
     PipeAcceptFaults=$(if($lastCounter){[long]$lastCounter.accept_faults}else{$null})
     PipePeakActive=$(if($lastCounter){[long]$lastCounter.peak_active}else{$null})
+    RunsByRole=$byRole
 }
 $failures=New-Object Collections.Generic.List[string]
 if($Smoke){
@@ -289,6 +391,7 @@ if($Smoke){
 }
 $summary.SmokeFailures=@($failures)
 $summary | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $Output 'summary.json') -Encoding UTF8
-[pscustomobject]$summary | Format-List | Out-String -Width 160 | Write-Output
+[pscustomobject]$summary | Select-Object -Property * -ExcludeProperty RunsByRole | Format-List | Out-String -Width 160 | Write-Output
+$byRole | Format-Table -AutoSize | Out-String -Width 160 | Write-Output
 if($failures.Count){Write-Error ('Idle smoke failed: ' + ($failures -join '; ')) -ErrorAction Continue; exit 1}
 Write-Output $Output

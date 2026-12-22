@@ -3,9 +3,10 @@ using WinAutoTask.Core;
 using static WinAutoTask.Core.I18n;
 namespace WinAutoTask.Desktop;
 
-public sealed record ShortRow(string Clock, string Name, string Detail, string Status);
-/// <summary>The single most useful action for the Home page. Key selects the handler: tray, access, enable or resume.</summary>
-public sealed record NextStep(string Key, string Title, string Detail, string Action);
+/// <summary>Day is empty for today, so an older result never looks like one from today.</summary>
+public sealed record ShortRow(string Clock, string Name, string Detail, string Status, string Day = "");
+/// <summary>The single most useful action for the Home page. Key selects the handler: tray, access, enable, resume, screen or locked.</summary>
+public sealed record NextStep(string Key, string Title, string Detail, string Action, Guid? Rule = null);
 // Keep one binding source per visible schedule. A three-second refresh must not
 // recreate switches, cancel animations, or change the grid's current selection.
 public sealed partial class RuleRow(Schedule rule, DateTimeOffset? date, string status, string detail = "", string lastEdit = "") : INotifyPropertyChanged
@@ -39,25 +40,60 @@ public sealed class Dashboard(Snapshot s)
     public int Enabled => Rules.Count(r => r.Enabled);
     public DateTimeOffset Now => s.Now.ToLocalTime();
     public IEnumerable<Occurrence> Upcoming => Planner.Range(Rules, Now, Now.AddHours(24), TimeZoneInfo.Local, includeSkips: true);
-    bool Eligible(Schedule rule) => s.Diagnostics?.Mode != "MonitorOnly" || rule.Calendar && rule.Monitor;
+    bool Eligible(Schedule rule) => Readiness.Eligible(rule, s);
     bool Held => s.ClockHold || s.Diagnostics?.Mode is "Recovering" or "Protected" or "NeedsOperator";
     public bool Timed => s.Data.Paused && s.Data.Until > Now && !Held &&
         !s.Issues.Any(i => i != T("Windows 예약 대조 중") && i != T("백업 실패 · 저장소 확인"));
     DateTimeOffset ReadyAt => s.Started.AddSeconds(s.Data.Settings.StartWait);
-    public Occurrence? First
+    /// <summary>Runs after this moment can happen. Null while a hold or an open-ended pause stops everything.</summary>
+    DateTimeOffset? From
     {
         get
         {
             if (Held || s.Data.Paused && !Timed) return null;
             var after = Timed ? s.Data.Until!.Value : Now;
-            if (ReadyAt > after) after = ReadyAt.AddTicks(-1);
-            return Rules.Where(r => r.Enabled && Eligible(r)).SelectMany(r => Planner.Next(r, after, TimeZoneInfo.Local))
-                .OrderBy(o => o.Due).Cast<Occurrence?>().FirstOrDefault();
+            return ReadyAt > after ? ReadyAt.AddTicks(-1) : after;
         }
     }
+    public Occurrence? First => From is not { } after ? null :
+        Rules.Where(r => r.Enabled && Eligible(r)).SelectMany(r => Planner.Next(r, after, TimeZoneInfo.Local))
+            .OrderBy(o => o.Due).Cast<Occurrence?>().FirstOrDefault();
     public string ResumeLabel => Timed ? T("{0} 재개 예정 · {1}분 남음", Ui.Local(s.Data.Until!.Value,
         s.Data.Until.Value.LocalDateTime.Date == Now.Date ? "HH:mm" : "MM.dd HH:mm"),
         Math.Ceiling((s.Data.Until.Value - Now).TotalMinutes)) : "";
+    /// <summary>Reason token of a timed pause that is past its end. Null when no pause is overdue.</summary>
+    public string? Hold => Readiness.ResumeHold(s);
+    /// <summary>State and cause of an overdue pause. It never names the end time that has already passed.</summary>
+    public string HoldLabel => Hold switch
+    {
+        null => "",
+        Readiness.Checking => T("재개 조건 확인 중"),
+        Readiness.TrayHold => T("자동 재개 보류") + " · " + (s.AgentOnline ? T("트레이 응답 대기") : T("트레이 연결 없음")),
+        Readiness.CancelHold => T("자동 재개 보류") + " · " + T("작업 취소 확인 대기"),
+        Readiness.SchedulerHold => T("자동 재개 보류") + " · " + (CheckingWindows ? T("Windows 예약 대조 중") : T("Windows 예약 확인 실패")),
+        _ => T("자동 재개 보류")
+    };
+    /// <summary>What an overdue pause waits for and what the user can do. Empty while a short check is still running.</summary>
+    public string HoldDetail
+    {
+        get
+        {
+            if (Hold is not { } reason || reason == Readiness.Checking || reason == Readiness.SchedulerHold && CheckingWindows ||
+                s.Data.Until is not { } until) return "";
+            string since = Ui.Local(until, "MM.dd HH:mm");
+            return reason switch
+            {
+                Readiness.TrayHold when s.AgentOnline =>
+                    T("{0}부터 트레이의 중지 확인을 기다리고 있습니다. 계속되면 트레이를 다시 시작하세요.", since),
+                Readiness.TrayHold => T("{0}부터 트레이의 중지 확인을 기다리고 있습니다. 이 PC에서 트레이를 실행하세요.", since) +
+                    (s.LastAgentResponse is { } last ? "  " + T("마지막 트레이 응답 {0}", Ui.Local(last, "MM.dd HH:mm:ss")) : ""),
+                Readiness.CancelHold => T("{0}에 재개할 예정이었지만 진행 중이던 작업의 취소를 확인하지 못했습니다. 확인되면 자동으로 재개합니다.", since),
+                Readiness.SchedulerHold when !s.CanEdit => T("Windows 예약을 확인하지 못했습니다. 운영자에게 점검을 요청하세요."),
+                Readiness.SchedulerHold => T("{0}에 재개할 예정이었지만 Windows 예약을 확인하지 못했습니다. ‘다시 확인’을 누르세요. 확인되면 자동으로 재개합니다.", since),
+                _ => T("{0}에 재개할 예정이었습니다. 계속되면 현재 상태를 확인한 뒤 직접 재개하세요.", since)
+            };
+        }
+    }
     public string Uptime
     {
         get
@@ -75,23 +111,30 @@ public sealed class Dashboard(Snapshot s)
         return s.Data.Paused ? T("중지") : T("대기");
     }
     ShortRow Row(Entry e) => new(Ui.Local(e.Due, "HH:mm:ss"),
-        Rules.FirstOrDefault(r => r.Id == e.Id)?.Name ?? e.Label, (e.Demo && !e.Reason.StartsWith(T("모의 실행"), StringComparison.CurrentCultureIgnoreCase) ? T("모의 실행") + " · " : "") + e.Label + "  ·  " + e.Reason, e.Result);
+        Rules.FirstOrDefault(r => r.Id == e.Id)?.Name ?? e.Label, (e.Demo && !e.Reason.StartsWith(T("모의 실행"), StringComparison.CurrentCultureIgnoreCase) ? T("모의 실행") + " · " : "") + e.Label + "  ·  " + e.Reason, e.Result, Day(e.Due));
+    string Day(DateTimeOffset at) => at.LocalDateTime.Date == Now.Date ? "" :
+        at.LocalDateTime.Date == Now.Date.AddDays(-1) ? T("어제") : Ui.Local(at, "MM.dd (ddd)");
     public ShortRow[] Recent => s.History.Take(3).Select(Row).ToArray();
     // Completed runs already appear in Recent. Here only show today's remaining occurrences.
-    public ShortRow[] Today => Upcoming.Where(o => o.Due.LocalDateTime.Date == Now.Date).Take(5)
+    const int Shown = 5;
+    Occurrence[]? remaining;
+    Occurrence[] Remaining => remaining ??= Upcoming.Where(o => o.Due.LocalDateTime.Date == Now.Date).ToArray();
+    /// <summary>Runs left today beyond the listed ones.</summary>
+    public int MoreToday => Math.Max(0, Remaining.Length - Shown);
+    public ShortRow[] Today => Remaining.Take(Shown)
         .Select(o => new ShortRow(Ui.Local(o.Due, o.Due.Second == 0 ? "HH:mm" : "HH:mm:ss"),
             o.Rule.Name, o.Rule.Label == o.Rule.Name ? "" : o.Rule.Label, Waiting(o))).ToArray();
     /// <summary>
-    /// One next step for Home, or null when nothing needs the user. A clean install (paused, no schedules,
-    /// tray online, editor rights) returns null so the first-schedule card is the only call to action.
-    /// Resume always goes through the existing confirmation. Nothing here resumes on its own.
+    /// One next step for Home, or null when nothing needs the user. A clean install (paused, no schedules, editor
+    /// rights) returns null so the first-schedule card is the only call to action. A missing tray is a step only when
+    /// an enabled schedule or an overdue resume depends on it. Resume always goes through the existing confirmation.
+    /// Nothing here resumes on its own.
     /// </summary>
     public NextStep? Next
     {
         get
         {
-            if (!s.Demo && !s.AgentOnline)
-                return new("tray", T("트레이를 시작하세요"), T("활성 콘솔 트레이가 없습니다. 사용자 작업은 실행되지 않습니다."), T("트레이 시작"));
+            if (TrayStep is { } tray) return tray;
             if (!s.CanEdit)
                 return new("access", T("읽기 전용으로 열려 있습니다"),
                     T("관리자에게 현재 계정을 WinAutoTask Operators 그룹에 직접 추가해 달라고 요청한 뒤 다시 확인을 누르세요."), T("다시 확인"));
@@ -99,7 +142,38 @@ public sealed class Dashboard(Snapshot s)
                 return new("enable", T("켜진 예약이 없습니다"), T("예약 {0}건이 모두 꺼져 있습니다. 내용을 검토한 뒤 사용할 예약을 켜세요.", Rules.Length), T("꺼진 예약 검토"));
             if (s.Data.Paused && s.Data.Until == null && Enabled > 0 && !s.ClockHold && s.Diagnostics?.Mode is not ("Recovering" or "Protected"))
                 return new("resume", T("자동화가 일시 중지되어 있습니다"), T("켜진 예약 {0}건이 실행되지 않습니다. 예약을 검토한 뒤 재개하세요.", Enabled), T("자동화 재개"));
+            if (From is { } ready && Readiness.Find(s, RunBlock.Screen, ready, TimeZoneInfo.Local) is { } held)
+                return new("screen", T("지정 화면 승인이 필요합니다"), Planned(held) + " · " + T("이 PC에서 화면을 확인할 때까지 실행하지 않습니다.") + Others(held),
+                    T("예약 편집"), held.Rule.Id);
+            // A lock is usually temporary, so it is named only for a run within the next 24 hours.
+            if (From is { } open && Readiness.Find(s, RunBlock.Locked, open, TimeZoneInfo.Local) is { Next: { } blocked } locked &&
+                blocked.Due <= Now.AddHours(24))
+                return new("locked", T("PC가 잠겨 있습니다"), Planned(locked) + " · " + T("트레이는 연결되어 있지만 잠금을 해제해야 실행됩니다.") + Others(locked),
+                    T("다시 확인"));
             return null;
+        }
+    }
+    static string Others(RunRisk risk) => risk.Count > 1 ? " " + T("같은 상태의 예약은 모두 {0}건입니다.", risk.Count) : "";
+    string Planned(RunRisk risk) => (risk.Next is { } o ? Ui.Local(o.Due, (o.Due.LocalDateTime.Date == Now.Date ? "" : "MM.dd (ddd) ") +
+        (o.Due.Second == 0 ? "HH:mm" : "HH:mm:ss")) + " " : "") + risk.Rule.Name;
+    NextStep? TrayStep
+    {
+        get
+        {
+            if (s.Demo || s.AgentOnline) return null;
+            string start = T("트레이를 시작하세요"), action = T("트레이 시작");
+            if (Hold == Readiness.TrayHold) return new("tray", start, T("트레이가 중지를 확인하면 자동화를 재개합니다."), action);
+            var from = From;
+            if (Readiness.Find(s, RunBlock.Tray, from, TimeZoneInfo.Local) is { } risk)
+            {
+                if (risk.Next is not { } next) return new("tray", start, T("켜진 예약 {0}건은 트레이가 있어야 실행됩니다.", risk.Count), action);
+                // Name the next run only when it is really the next one. Later runs keep the general title.
+                string title = First?.Due != next.Due ? start :
+                    next.Rule.Action == ActionKind.Notice ? T("다음 알림을 표시할 수 없습니다") : T("다음 예약을 실행할 수 없습니다");
+                return new("tray", title, Planned(risk) + " · " + T("트레이가 실행되고 있지 않습니다.") + Others(risk), action);
+            }
+            return Readiness.Find(s, RunBlock.TrayUnknown, from, TimeZoneInfo.Local) is { } maybe
+                ? new("tray", start, T("모니터 예약 {0}건은 트레이가 없으면 실행되지 않을 수 있습니다.", maybe.Count), action) : null;
         }
     }
     /// <summary>

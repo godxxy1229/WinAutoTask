@@ -102,39 +102,124 @@ function Measure-InstalledStorage([string]$Mode) {
     }
 }
 
-function Test-StorageRollback {
-    # Same temporary setup helper and pending marker as a real upgrade.
-    # Damage only a synthetic staging fixture on this disposable VM.
+# Same temporary setup helper and pending marker as a real upgrade.
+function New-SetupStage {
     $stage=Join-Path $env:RUNNER_TEMP ('wat-rollback-'+[guid]::NewGuid().ToString('N'))
     $null=New-Item -ItemType Directory -Path $stage
     Get-ChildItem -LiteralPath $folder|ForEach-Object {
         if($_.Name -notlike 'unins*'){Copy-Item -LiteralPath $_.FullName -Destination $stage -Recurse}
     }
-    $helper=Join-Path $stage 'WinAutoTask.Setup.exe'
-    function Invoke-TestSetupStep([string]$Step,[int]$Expected){
-        $p=Start-Process -FilePath $helper -WorkingDirectory $stage -ArgumentList $Step -PassThru -WindowStyle Hidden
-        try{
-            if(!$p.WaitForExit(120000) -or $p.ExitCode -ne $Expected){
-                Get-Content -LiteralPath (Join-Path $env:ProgramData 'WinAutoTask\setup.log') -Tail 10
-                throw "Unexpected result for $Step ($($p.ExitCode))"
-            }
-        }finally{$p.Dispose()}
-    }
-    Invoke-TestSetupStep 'prepare --no-operator' 0
+    $stage
+}
+
+function Invoke-TestSetupStep([string]$Stage,[string]$Step,[int]$Expected){
+    $p=Start-Process -FilePath (Join-Path $Stage 'WinAutoTask.Setup.exe') -WorkingDirectory $Stage -ArgumentList $Step -PassThru -WindowStyle Hidden
+    try{
+        if(!$p.WaitForExit(120000) -or $p.ExitCode -ne $Expected){
+            Get-Content -LiteralPath (Join-Path $env:ProgramData 'WinAutoTask\setup.log') -Tail 10 | Out-Host
+            throw "Unexpected result for $Step ($($p.ExitCode))"
+        }
+    }finally{$p.Dispose()}
+}
+
+function Get-SetupResults {
+    @(Get-ChildItem -LiteralPath (Join-Path $env:ProgramData 'WinAutoTask') -Filter 'setup.log*' -File |
+        Sort-Object LastWriteTimeUtc | Select-String -Pattern ' Result: app=.*' | ForEach-Object {$_.Matches[0].Value.Trim()})
+}
+
+# Runs one step and requires exactly one new result line that matches.
+function Confirm-SetupResult([string]$Pattern,[scriptblock]$Step){
+    $before=@(Get-SetupResults).Count
+    & $Step
+    $added=@(Get-SetupResults | Select-Object -Skip $before)
+    if($added.Count -ne 1 -or $added[0] -notmatch $Pattern){throw "Expected one result like $Pattern, got: $($added -join ' | ')"}
+    Write-Host "PASS $($added[0])"
+}
+
+function Test-StorageRollback {
+    # Damage only a synthetic staging fixture on this disposable VM.
+    $stage=New-SetupStage
+    Invoke-TestSetupStep $stage 'prepare --no-operator' 0
     try {
         Set-Content -LiteralPath (Join-Path $stage 'fixture.txt') -Value 'original'
         Get-ChildItem -LiteralPath $stage|ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $folder -Recurse }
         Set-Content -LiteralPath (Join-Path $folder 'fixture.txt') -Value 'damaged'
-        Invoke-TestSetupStep 'compact lzx' 3
+        Invoke-TestSetupStep $stage 'compact lzx' 3
         if(!(Select-String -Path (Join-Path $env:ProgramData 'WinAutoTask\setup.log') -SimpleMatch 'differs from the installer: fixture.txt' -Quiet)){
             throw 'Expected an integrity check failure'
         }
-    }finally{Invoke-TestSetupStep 'rollback' 0}
+    }finally{
+        Confirm-SetupResult '^Result: app=restored service=(running|starting) automation=paused before=paused cause=file-mismatch$' {
+            Invoke-TestSetupStep $stage 'rollback' 0
+        }
+    }
     (Get-Service WinAutoTask).WaitForStatus('Running',[TimeSpan]::FromSeconds(30))
     if(Test-Path -LiteralPath (Join-Path $folder 'fixture.txt')){throw 'Rollback left staged content'}
     Test-InstalledStorage $folder 'lzx'
     Confirm-Fixture
     Write-Host 'PASS detected damaged payload and restored compressed service, settings, rules and pause'
+}
+
+# Unattended failure before any file is replaced. The lock is held on a document, which
+# Restart Manager does not inspect, and closing applications is disabled as well.
+function Test-BlockedUpgrade([string]$Expected) {
+    $log=Join-Path $env:RUNNER_TEMP 'installer-blocked.log'
+    $backups=Join-Path $env:ProgramData 'WinAutoTask\Backup'
+    $count=@(Get-ChildItem -LiteralPath $backups -Directory).Count
+    $held=[IO.File]::Open((Join-Path $folder 'README.md'),[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::None)
+    try {
+        Confirm-SetupResult '^Result: app=unchanged service=(running|starting) automation=paused before=paused cause=file-locked$' {
+            $p=Start-Process -FilePath (Join-Path $Release "WinAutoTask-Offline-$Arch.exe") -WindowStyle Hidden -PassThru -ArgumentList (
+                '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCLOSEAPPLICATIONS /SP- /LOG="'+$log+'"')
+            try{
+                # 7 is Inno Setup's code for a failed preparation step.
+                if(!$p.WaitForExit(150000) -or $p.ExitCode -ne 7){throw "Expected exit code 7, got $($p.ExitCode)"}
+            }finally{$p.Dispose()}
+        }
+    }finally{$held.Dispose()}
+    if(@(Select-String -LiteralPath $log -Pattern ' Result: app=').Count -ne 1){throw 'Installer log lacks a single result'}
+    if(@(Get-ChildItem -LiteralPath $backups -Directory).Count -ne $count -or (Test-Path (Join-Path $backups 'pending'))){throw 'Failed preparation left a partial backup'}
+    (Get-Service WinAutoTask).WaitForStatus('Running',[TimeSpan]::FromSeconds(30))
+    Test-InstalledStorage $folder $Expected
+    Confirm-Fixture
+    Write-Host 'PASS blocked unattended upgrade kept the previous version, paused, with its cause'
+}
+
+# Leaves the machine as a power loss after the backup would, then runs the real installer.
+function Test-InterruptedUpgrade([string]$Expected) {
+    $stage=New-SetupStage
+    Invoke-TestSetupStep $stage 'prepare --no-operator' 0
+    if(!(Test-Path (Join-Path $env:ProgramData 'WinAutoTask\Backup\pending')) -or
+        (Test-Path (Join-Path $folder 'WinAutoTask.Service.exe')) -or !(Test-Path (Join-Path $data 'paused'))){throw 'Expected a paused, unfinished upgrade'}
+    Invoke-InstallerCheck 'Offline' 'default' $Expected
+    if(Test-Path (Join-Path $env:ProgramData 'WinAutoTask\Backup\pending')){throw 'Recovered upgrade is still pending'}
+    Confirm-Fixture
+    Write-Host "PASS interrupted upgrade recovered, stayed paused and kept $Expected"
+}
+
+# Starts from an upgrade that already kept $Kept without a /Storage option.
+function Test-StoragePolicy([string]$Kept) {
+    Test-BlockedUpgrade $Kept
+    # The sole synthetic rule is disabled. Check a cancellation from a running
+    # profile, then an interrupted upgrade that began with a timed pause.
+    $stage=New-SetupStage
+    $state=(Invoke-ScheduleRequest @{Op='Read'}).View.Data
+    $null=Invoke-ScheduleRequest @{Op='Resume';Version=$state.Version}
+    if((Invoke-ScheduleRequest @{Op='Read'}).View.Data.Paused){throw 'Expected synthetic profile to be running'}
+    Invoke-TestSetupStep $stage 'prepare --no-operator' 0
+    Confirm-SetupResult '^Result: app=restored service=(running|starting) automation=paused before=running cause=stopped$' {
+        Invoke-TestSetupStep $stage 'rollback' 0
+    }
+    Confirm-Fixture
+    $state=(Invoke-ScheduleRequest @{Op='Read'}).View.Data
+    $null=Invoke-ScheduleRequest @{Op='Pause';Version=$state.Version;Until=[DateTimeOffset]::UtcNow.AddHours(1).ToString('o')}
+    if(!(Invoke-ScheduleRequest @{Op='Read'}).View.Data.Until){throw 'Missing timed pause'}
+    Test-InterruptedUpgrade $Kept
+    Invoke-InstallerCheck 'Offline' 'auto' 'shared'
+    Confirm-Fixture
+    Invoke-InstallerCheck 'Offline' 'default' 'shared'
+    Confirm-Fixture
+    Write-Host 'PASS explicit automatic selection is respected and a shared installation stays shared'
 }
 
 function Invoke-StorageComparison {
@@ -167,6 +252,8 @@ function Invoke-StorageComparison {
         $row=Measure-InstalledStorage $mode
         Write-Host ('STORAGE '+($row|ConvertTo-Json -Compress))
         $rows.Add($row)
+        Invoke-InstallerCheck 'Offline' 'default' $mode
+        Confirm-Fixture
     }
     if($rows[1].MiB -ge $rows[2].MiB -or $rows[2].MiB -ge $rows[0].MiB){throw 'Unexpected disk size order'}
     $rows|ConvertTo-Json -Depth 4|Set-Content -LiteralPath 'storage-results.json' -Encoding utf8

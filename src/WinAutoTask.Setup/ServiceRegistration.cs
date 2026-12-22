@@ -16,9 +16,11 @@ public static class ServiceRegistration
     const uint ServiceNoChange = 0xFFFFFFFF;
     const uint ControlStop = 1;
     const int StateStopped = 1;
+    const int StateRunning = 4;
     const int ErrorServiceDoesNotExist = 1060;
     const int ErrorServiceNotActive = 1062;
     const int ErrorServiceAlreadyRunning = 1056;
+    const int ErrorProcessAborted = 1067;
 
     /// <summary>Registered executable of the service, or null when the service is absent.</summary>
     public static string? RegisteredExecutable()
@@ -97,6 +99,23 @@ public static class ServiceRegistration
         while (Query(service).CurrentState == StopPending && wait.Elapsed < TimeSpan.FromSeconds(30))
             Thread.Sleep(250);
         if (!Native.StartService(service, 0, IntPtr.Zero) && Marshal.GetLastWin32Error() != ErrorServiceAlreadyRunning) throw Fail("StartService");
+    }
+
+    /// <summary>Starts the service and checks that it reaches Running. Returns false while a slow start is still in progress.</summary>
+    public static bool StartAndConfirm(TimeSpan timeout)
+    {
+        Start();
+        using var manager = OpenManager();
+        using var service = OpenExisting(manager);
+        var wait = Stopwatch.StartNew();
+        while (true)
+        {
+            int state = Query(service).CurrentState;
+            if (state == StateRunning) return true;
+            if (state == StateStopped) throw new Win32Exception(ErrorProcessAborted, "The service stopped while starting.");
+            if (wait.Elapsed > timeout) return false;
+            Thread.Sleep(250);
+        }
     }
 
     /// <summary>Stops the service and waits for its process to exit. Returns false when it was not registered.</summary>

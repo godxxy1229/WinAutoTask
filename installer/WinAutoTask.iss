@@ -1,7 +1,7 @@
 ﻿; WinAutoTask machine-wide installer (Inno Setup 6.4 or later).
 ; Compile with:
 ;   ISCC /DAppSource=<absolute app folder> /DOutputRoot=<absolute output folder> /DVariant=Lite|Offline
-;        /DRuntimeUrl=<official .NET 10 Desktop Runtime URL> /DTargetArch=<x64|arm64> /DRuntimeHash=<sha256> /DAppVersion=0.2.0-beta.11 WinAutoTask.iss
+;        /DRuntimeUrl=<official .NET 10 Desktop Runtime URL> /DTargetArch=<x64|arm64> /DRuntimeHash=<sha256> /DAppVersion=0.2.0-beta.14 WinAutoTask.iss
 ; RuntimeUrl and RuntimeHash are required only for the Lite variant.
 ; Offline also requires /DSharedSource=<Lite app folder> /DMinSharedPatch=<bundled patch>.
 ; The interactive runtime check reads only local folders and the registry. Setup downloads nothing
@@ -30,7 +30,7 @@
   #define Variant "Lite"
 #endif
 #ifndef AppVersion
-  #define AppVersion "0.2.0-beta.11"
+  #define AppVersion "0.2.0-beta.14"
 #endif
 #if Variant == "Lite"
   #ifndef RuntimeUrl
@@ -196,6 +196,8 @@ english.ReadyShared=Use installed .NET %1
 korean.ReadyShared=설치된 .NET %1 사용
 english.ReadyKeeps=Installed .NET versions stay as they are
 korean.ReadyKeeps=설치된 .NET 버전은 그대로 유지
+english.ReadyToShared=Changes from WinAutoTask's own .NET to the installed .NET.%nMicrosoft Update or your administrator keeps that .NET up to date.
+korean.ReadyToShared=WinAutoTask 전용 .NET에서 설치된 .NET으로 바뀝니다.%n이후 .NET 업데이트는 Microsoft Update 또는 관리자가 관리합니다.
 #if Variant == "Lite"
 english.RtDownloadNone=None
 korean.RtDownloadNone=없음
@@ -243,6 +245,10 @@ english.RtNoteNtfs=Compression applies only on NTFS drives.
 korean.RtNoteNtfs=압축은 NTFS 드라이브에서만 적용됩니다.
 english.RtNoteFixed=The /Storage option set this choice.
 korean.RtNoteFixed=/Storage 옵션으로 지정한 방식입니다.
+english.RtNoteKept=Same storage as the current installation.
+korean.RtNoteKept=현재 설치와 같은 저장 방식입니다.
+english.ReadyToOwn=Changes from the installed .NET to WinAutoTask's own copy.%nThat copy is updated only when WinAutoTask is updated.
+korean.ReadyToOwn=설치된 .NET에서 WinAutoTask 전용 .NET으로 바뀝니다.%n전용 .NET은 WinAutoTask를 업데이트할 때만 함께 업데이트됩니다.
 english.ReadyBundled=.NET %1 in the WinAutoTask folder, %2
 korean.ReadyBundled=WinAutoTask 폴더에 .NET %1 (%2)
 english.StorageInvalid=Choose /Storage=auto, lzx, xpress4k or none.
@@ -306,6 +312,14 @@ english.InvalidOperator=Enter a valid operator account, such as PC\name or DOMAI
 korean.InvalidOperator=운영자 계정을 PC이름\계정 또는 도메인\계정 형식으로 확인하세요.
 english.InstallRolledBack=Installation failed and the previous state was restored. Automation stays paused.%n%n%1
 korean.InstallRolledBack=설치에 실패하여 이전 상태로 되돌렸습니다. 자동화는 일시 중지 상태로 유지됩니다.%n%n%1
+english.OutcomePaused=Previous version in place · Automation paused · Operator review needed%n%nCheck the schedules, then select Resume automation. A timed pause no longer ends by itself.
+korean.OutcomePaused=이전 버전 복구 완료 · 자동화 일시 중지 · 운영자 확인 필요%n%n예약을 확인한 뒤 ‘자동화 재개’를 누르세요. 시간을 정한 일시 중지도 자동으로 풀리지 않습니다.
+english.OutcomeUnchanged=The previous version and its automation state were not changed.
+korean.OutcomeUnchanged=이전 버전과 자동화 상태는 바뀌지 않았습니다.
+english.OutcomeStopped=The previous version is in place, but its service is not running, so no schedules run.%n%nStart the WinAutoTask service or run setup again.
+korean.OutcomeStopped=이전 버전은 그대로 있지만 서비스가 실행되지 않아 예약이 동작하지 않습니다.%n%nWinAutoTask 서비스를 시작하거나 설치를 다시 실행하세요.
+english.OutcomeUnverified=Setup could not confirm the previous version or its automation state. Check the service and schedules before relying on them.
+korean.OutcomeUnverified=이전 버전이나 자동화 상태를 확인하지 못했습니다. 사용하기 전에 서비스와 예약을 확인하세요.
 english.UninstallFailed=WinAutoTask could not be unregistered, so nothing was removed.%n%n%1
 korean.UninstallFailed=WinAutoTask 등록을 해제하지 못해 아무것도 제거하지 않았습니다.%n%n%1
 english.FinishedPaused=Open WinAutoTask to create or review schedules. Automation stays paused until you select Resume automation. Settings and history are kept in %1.
@@ -347,6 +361,7 @@ const
 
 var
   TempHelper: String;
+  HelperResult: String;
   Prepared, Installed, RolledBack: Boolean;
   FailureExitCode: Integer;
   FailureMessage: String;
@@ -362,6 +377,8 @@ var
   RtTenPatch, RtCurrent: Integer;
   RtUsable: Boolean;
   RtCurrentName, RtCurrentOwn: String;
+  { Storage mode of the current private runtime. Empty for a new installation or the installed .NET. }
+  RtKept: String;
 #if Variant == "Offline"
   StorageKey: TNewStaticText;
   StorageCombo: TNewComboBox;
@@ -569,9 +586,77 @@ begin
   end;
 end;
 
+{ Storage mode of one installed program file. An unknown answer uses the default private mode,
+  and the helper still verifies every file and skips compression where it is unavailable. }
+type
+  TWofFileInfo = record
+    Algorithm: DWORD;
+    Flags: DWORD;
+  end;
+
+function WofIsExternalFile(Path: String; var Compressed: BOOL; var Provider: DWORD;
+  var Info: TWofFileInfo; var Bytes: DWORD): Integer;
+  external 'WofIsExternalFile@{sys}\wofutil.dll stdcall delayload setuponly';
+
+function FileStorage(const Path: String): String;
+var
+  Compressed: BOOL;
+  Provider, Bytes: DWORD;
+  Info: TWofFileInfo;
+begin
+  Result := 'lzx';
+  if not FileExists(Path) then Exit;
+  Compressed := False;
+  Provider := 0;
+  Info.Algorithm := 1;
+  Info.Flags := 0;
+  Bytes := 8;
+  try
+    if WofIsExternalFile(Path, Compressed, Provider, Info, Bytes) <> 0 then Exit;
+  except
+    Exit;
+  end;
+  if not Compressed then
+    Result := 'none'
+  else if (Provider = 2) and (Info.Algorithm <> 1) then
+    Result := 'xpress4k';
+end;
+
+{ Reads the mode that the setup helper recorded beside an uncompressed backup. }
+function RecordedStorage(const FileName: String): String;
+var
+  Note: AnsiString;
+begin
+  Result := 'none';
+  if not LoadStringFromFile(FileName, Note) then Exit;
+  Result := Lowercase(Trim(String(Note)));
+  if (Result <> 'lzx') and (Result <> 'xpress4k') then Result := 'none';
+end;
+
 function AppFolder: String;
 begin
   Result := ExpandConstant('{commonpf64}\WinAutoTask');
+end;
+
+{ An interrupted update leaves the previous version only in its pending backup. Returns the
+  installed folder normally, and an empty string if the interrupted setup was a first install. }
+function PreviousAppFolder: String;
+var
+  Pending: AnsiString;
+  Name, Backup: String;
+  I: Integer;
+begin
+  Result := AppFolder;
+  Backup := ExpandConstant('{commonappdata}\WinAutoTask\Backup\');
+  if not LoadStringFromFile(Backup + 'pending', Pending) then Exit;
+  Name := Trim(String(Pending));
+  if (Length(Name) < 16) or (Length(Name) > 24) then Exit;
+  for I := 1 to Length(Name) do
+    if Pos(Name[I], '0123456789TZ-') = 0 then Exit;
+  if not DirExists(Backup + Name) then Exit;
+  Result := '';
+  if DirExists(Backup + Name + '\App') then
+    Result := Backup + Name + '\App';
 end;
 
 { Reads the runtime version recorded by the previous self-contained build, if any. }
@@ -604,19 +689,26 @@ end;
 
 procedure ScanCurrentApp;
 var
-  Version: String;
+  Version, Folder: String;
 begin
   RtCurrent := AppNone;
   RtCurrentName := 'WinAutoTask';
   RtCurrentOwn := '';
-  if not FileExists(AddBackslash(AppFolder) + 'WinAutoTask.Service.exe') then Exit;
+  RtKept := '';
+  Folder := PreviousAppFolder;
+  if Folder = '' then Exit;
+  if not FileExists(AddBackslash(Folder) + 'WinAutoTask.Service.exe') then Exit;
   if RegQueryStringValue(HKLM64, UninstallKey, 'DisplayVersion', Version) then
     if (Version <> '') and (Length(Version) <= 40) then
       RtCurrentName := 'WinAutoTask ' + Version;
-  if FileExists(AddBackslash(AppFolder) + 'coreclr.dll') then
+  if FileExists(AddBackslash(Folder) + 'coreclr.dll') then
   begin
     RtCurrent := AppBundled;
-    RtCurrentOwn := BundledVersionIn(AppFolder);
+    RtCurrentOwn := BundledVersionIn(Folder);
+    if CompareText(Folder, AppFolder) = 0 then
+      RtKept := FileStorage(AddBackslash(Folder) + 'System.Private.CoreLib.dll')
+    else
+      RtKept := RecordedStorage(AddBackslash(ExtractFileDir(Folder)) + 'storage');
   end
   else
     RtCurrent := AppShared;
@@ -729,10 +821,13 @@ begin
   Result := not InstallShared;
 end;
 
-{ The wizard choice, or /Storage when the wizard is silent or the option was given. }
+{ The wizard choice, or /Storage when the wizard is silent or the option was given. Without
+  either, an update keeps the current private runtime and its mode. Everything else is automatic. }
 function StorageChoice: String;
 begin
-  Result := Lowercase(ExpandConstant('{param:Storage|auto}'));
+  Result := Lowercase(ExpandConstant('{param:Storage|}'));
+  if Result = '' then Result := RtKept;
+  if Result = '' then Result := 'auto';
   if StorageCombo = nil then Exit;
   if not StorageCombo.Enabled then Exit;
   case StorageCombo.ItemIndex of
@@ -771,6 +866,7 @@ end;
 
 function InitializeSetup: Boolean;
 begin
+  ScanCurrentApp;
   Result := StorageMode <> '';
   if not Result then SuppressibleMsgBox(CustomMessage('StorageInvalid'), mbError, MB_OK, IDOK);
 end;
@@ -925,7 +1021,9 @@ begin
       Notes := AddNote(Notes, FmtMessage(CustomMessage('RtNoteOlder'), [TenText, BundledRuntime]))
     else if (RtTenPatch < 0) and (Others <> '') then
       Notes := AddNote(Notes, FmtMessage(CustomMessage('RtNoteOtherMajor'), [Others]));
-    if Mode <> 'none' then
+    if StorageCombo.Enabled and (Choice = RtKept) then
+      Notes := AddNote(Notes, CustomMessage('RtNoteKept'))
+    else if Mode <> 'none' then
       Notes := AddNote(Notes, CustomMessage('RtNoteNtfs'));
   end;
   if RtCurrent <> AppNone then
@@ -972,12 +1070,23 @@ begin
   UpdateRuntimeNext;
 end;
 
+#if Variant == "Offline"
+function StorageIndex(const Mode: String): Integer;
+begin
+  Result := 0;
+  if Mode = 'lzx' then Result := 1
+  else if Mode = 'xpress4k' then Result := 2
+  else if Mode = 'none' then Result := 3;
+end;
+#endif
+
 procedure CreateRuntimePage;
 #if Variant == "Offline"
 var
   Choice: String;
 #endif
 begin
+  ScanCurrentApp;
   RuntimePage := CreateCustomPage(wpLicense, CustomMessage('RtTitle'), CustomMessage('RtWhy'));
   RtCheckButton := TNewButton.Create(RuntimePage);
   RtCheckButton.Parent := RuntimePage.Surface;
@@ -1002,10 +1111,11 @@ begin
   StorageCombo.Items.Add(CustomMessage('StorageXpress'));
   StorageCombo.Items.Add(CustomMessage('StorageNone'));
   Choice := Lowercase(ExpandConstant('{param:Storage|}'));
-  if Choice = 'lzx' then StorageCombo.ItemIndex := 1
-  else if Choice = 'xpress4k' then StorageCombo.ItemIndex := 2
-  else if Choice = 'none' then StorageCombo.ItemIndex := 3
-  else StorageCombo.ItemIndex := 0;
+  { An update starts on the current mode. The user can still pick another entry. }
+  if Choice = '' then
+    StorageCombo.ItemIndex := StorageIndex(RtKept)
+  else
+    StorageCombo.ItemIndex := StorageIndex(Choice);
   { An explicit /Storage stays in charge. The page still explains what it means. }
   StorageCombo.Enabled := Choice = '';
   StorageCombo.OnChange := @RuntimeOptionChange;
@@ -1127,17 +1237,26 @@ begin
   Result := AddBackslash(DataFolder) + 'setup.log';
 end;
 
+{ Copies helper output to the setup log and remembers its single result line. }
+procedure HelperOutput(const S: String; const Error, FirstLine: Boolean);
+begin
+  Log(S);
+  if Pos(' Result: app=', S) > 0 then
+    HelperResult := S + ' ';
+end;
+
 function RunHelper(const Exe, Args: String; var Code: Integer): Boolean;
 begin
   Result := False;
   Code := -1;
+  HelperResult := '';
   Log('Running WinAutoTask setup helper');
   if not FileExists(Exe) then
   begin
     Log('WinAutoTask helper is missing: ' + Exe);
     Exit;
   end;
-  if not ExecAndLogOutput(Exe, Args, ExtractFileDir(Exe), SW_HIDE, ewWaitUntilTerminated, Code, nil) then
+  if not ExecAndLogOutput(Exe, Args, ExtractFileDir(Exe), SW_HIDE, ewWaitUntilTerminated, Code, @HelperOutput) then
   begin
     Log('WinAutoTask helper could not start: ' + SysErrorMessage(Code));
     Code := -1;
@@ -1157,6 +1276,62 @@ begin
     Result := CustomMessage('HelperElevation')
   else
     Result := FmtMessage(CustomMessage('HelperFailed'), [IntToStr(Code), SetupLogPath]);
+end;
+
+function ResultWord(const Name: String): String;
+var
+  P: Integer;
+begin
+  Result := '';
+  P := Pos(' ' + Name + '=', HelperResult);
+  if P = 0 then Exit;
+  Result := Copy(HelperResult, P + Length(Name) + 2, 40);
+  Result := Copy(Result, 1, Pos(' ', Result) - 1);
+end;
+
+{ What the last helper step left behind, in the user's language. Empty when no version was
+  installed before, or when the helper reported nothing. }
+function OutcomeText: String;
+var
+  App, Automation: String;
+begin
+  Result := '';
+  if HelperResult = '' then Exit;
+  App := ResultWord('app');
+  Automation := ResultWord('automation');
+  if (App = 'restored') or (App = 'unchanged') then
+  begin
+    if Automation = 'none' then Exit;
+    if ResultWord('service') = 'stopped' then
+      Result := CustomMessage('OutcomeStopped')
+    else if Automation = 'paused' then
+      Result := CustomMessage('OutcomePaused')
+    else if Automation = 'unchanged' then
+      Result := CustomMessage('OutcomeUnchanged');
+  end
+  else if App = 'not-installed' then
+    Exit;
+  if Result = '' then
+    Result := CustomMessage('OutcomeUnverified');
+end;
+
+function WithOutcome(const Reason: String): String;
+begin
+  Result := Reason;
+  if OutcomeText <> '' then
+    Result := Reason + #13#10#13#10 + OutcomeText;
+end;
+
+{ Only a change between WinAutoTask's own runtime and the installed one needs an explanation. }
+function RuntimeChange(ToShared: Boolean): String;
+begin
+  Result := '';
+  if ToShared and (RtCurrent = AppBundled) then
+    Result := CustomMessage('ReadyToShared');
+#if Variant == "Offline"
+  if not ToShared and (RtCurrent = AppShared) then
+    Result := CustomMessage('ReadyToOwn');
+#endif
 end;
 
 function OperatorArgument(var Args: String): Boolean;
@@ -1310,8 +1485,13 @@ begin
   if (ReviewedStorage <> '') and (ReviewedStorage <> Storage) then
     Log('Installed .NET changed after the Ready page. Storage was ' + ReviewedStorage);
   Log('WinAutoTask storage: ' + Storage);
+  if RuntimeChange(Storage = 'shared') <> '' then
+    Log('WinAutoTask runtime changes. Previous private storage: ' + RtKept + '. New storage: ' + Storage);
   Extracting := True;
   try
+#else
+  if RuntimeChange(True) <> '' then
+    Log('WinAutoTask runtime changes. Previous private storage: ' + RtKept + '. New storage: shared');
 #endif
   try
     ExtractTemporaryFiles('{app}\*');
@@ -1327,7 +1507,7 @@ begin
   TempHelper := FindTempHelper;
   if not RunHelper(TempHelper, 'prepare' + Args, Code) then
   begin
-    Result := HelperFailureText(Code);
+    Result := WithOutcome(HelperFailureText(Code));
     Exit;
   end;
   Prepared := True;
@@ -1365,12 +1545,14 @@ begin
   end;
   RolledBack := RunHelper(TempHelper, 'rollback', RollbackCode);
   FailureExitCode := ExitInstallFailed;
-  if RolledBack then
+  if RolledBack and (OutcomeText <> '') then
+    FailureMessage := WithOutcome(HelperFailureText(Code))
+  else if RolledBack then
     FailureMessage := FmtMessage(CustomMessage('InstallRolledBack'), [HelperFailureText(Code)])
   else
   begin
     FailureExitCode := ExitInstallFailed + 1;
-    FailureMessage := FmtMessage(CustomMessage('RollbackFailed'), [HelperFailureText(RollbackCode)]);
+    FailureMessage := FmtMessage(CustomMessage('RollbackFailed'), [WithOutcome(HelperFailureText(RollbackCode))]);
   end;
   SuppressibleMsgBox(FailureMessage, mbCriticalError, MB_OK, IDOK);
 end;
@@ -1379,7 +1561,7 @@ end;
 function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,
   MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
 var
-  Account, Plan: String;
+  Account, Plan, Change: String;
 begin
   Account := ChosenAccount;
   if Account = '' then
@@ -1390,9 +1572,11 @@ begin
     Plan := FmtMessage(CustomMessage('ReadyShared'), [TenText])
   else
     Plan := FmtMessage(CustomMessage('ReadyDownload'), [TargetRuntime]);
+  Change := RuntimeChange(True);
 #else
   Storage := ResolveStorage(StorageChoice, RtUsable);
   ReviewedStorage := Storage;
+  Change := RuntimeChange(Storage = 'shared');
   if Storage = 'shared' then
     Plan := FmtMessage(CustomMessage('ReadyShared'), [TenText])
   else
@@ -1403,6 +1587,11 @@ begin
     Result := MemoDirInfo + NewLine + NewLine;
   Result := Result + CustomMessage('OperatorLabel') + NewLine + Space + Account + NewLine + NewLine +
     CustomMessage('ReadyRuntime') + NewLine + Space + Plan + NewLine + Space + CustomMessage('ReadyKeeps');
+  if Change <> '' then
+  begin
+    StringChangeEx(Change, #13#10, NewLine + Space, True);
+    Result := Result + NewLine + Space + Change;
+  end;
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
@@ -1431,10 +1620,19 @@ end;
 procedure DeinitializeSetup;
 var
   Code: Integer;
+  Text: String;
 begin
   { Restores the backup when setup was cancelled or failed after the existing installation was prepared. }
   if Prepared and not Installed and (FailureExitCode = 0) then
-    RunHelper(TempHelper, 'rollback', Code);
+  begin
+    if RunHelper(TempHelper, 'rollback', Code) then
+      Text := OutcomeText
+    else
+      Text := FmtMessage(CustomMessage('RollbackFailed'), [WithOutcome(HelperFailureText(Code))]);
+    { Unattended setup reads the result line in the setup log instead. }
+    if (Text <> '') and not WizardSilent then
+      MsgBox(Text, mbInformation, MB_OK);
+  end;
 end;
 
 function InitializeUninstall: Boolean;

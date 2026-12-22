@@ -19,6 +19,7 @@ public partial class Editor : Window
     readonly State state;
     readonly bool demo;
     readonly bool old;
+    readonly string? displayId;
     readonly CheckBox[] checks = new CheckBox[7];
     bool updating = true;
     public Schedule? Saved { get; private set; }
@@ -31,9 +32,12 @@ public partial class Editor : Window
     Trigger Condition => (Trigger)Repeat.SelectedIndex;
     readonly bool enabling;
     /// <param name="enabling">Opened from a switch or bulk action to turn on a schedule that needs review. The schedule starts turned on and needs explicit confirmation.</param>
-    public Editor(Schedule? r, State state, bool demo, bool enabling = false)
+    /// <param name="displayId">Snapshot.DisplayId, used only to say whether unattended use is approved. Null when unknown.</param>
+    public Editor(Schedule? r, State state, bool demo, bool enabling = false, string? displayId = null)
     {
-        this.state = state; this.demo = demo; old = r?.Revision > 0; this.enabling = enabling && r != null;
+        this.state = state; this.demo = demo; this.displayId = displayId; old = r?.Revision > 0; this.enabling = enabling && r != null;
+        // A copy is a new schedule. The mark of a running Home delay belongs to the original.
+        if (r is { Revision: 0, Delay: not null }) r = r with { Delay = null };
         Language = Ui.Xml;
         InitializeComponent();
         // Date pickers format and parse with their own Language. Set it before any date is assigned.
@@ -81,6 +85,7 @@ public partial class Editor : Window
             Update();
         };
         Repeat.SelectionChanged += (_, _) => { InitExtra(); Update(); };
+        ScreenTarget.PreviewMouseWheel += ScreenSelection.ScrollPage;
         ScreenTarget.SelectionChanged += (_, _) => Update();
         foreach (var box in new[] { RuleName, Value, ExtraValue }) box.TextChanged += (_, _) => Update();
         foreach (var box in checks.Concat([Admin, Warn, Force, EnabledBox, Consent]))
@@ -183,12 +188,27 @@ public partial class Editor : Window
         ScreenTarget.SelectedItem = options.First(o => o.Id == source.Display);
         ScreenTarget.IsEnabled = options.Count > 1;
     }
-    string ScreenText(Screens.ScreenChoice s)
+    string ScreenText(Screens.ScreenChoice s) => ScreenText(s, state.VerifiedDisplays);
+    internal static string ScreenText(Screens.ScreenChoice s, string[] approvals)
     {
         string name = s.Model.Length > 0 ? s.Model : T("이름 없는 화면");
         if (s.Primary) name = T("{0} · 주 화면", name);
         return T("{0} · {1}×{2} · 위치 {3}, {4}", name, s.Width, s.Height, s.Left, s.Top) + "  ·  " +
-            (DisplayTargets.Approved(state.VerifiedDisplays, s.Id) ? T("승인됨") : T("승인 필요"));
+            (DisplayTargets.Approved(approvals, s.Id) ? T("승인됨") : T("승인 필요"));
+    }
+    /// <summary>One line per open point of a chosen screen. Whether it can be used at all, while locked, and how it comes back on.</summary>
+    string ScreenNotes(Schedule r, DisplayReadiness check)
+    {
+        if (r.Display == null) return "";
+        List<string> lines = [check.Screen switch
+        {
+            ScreenCheck.Missing => T("지정 화면 확인 필요") + " · " + T("이 화면이 지금 연결되어 있지 않습니다. 연결되지 않은 동안 이 예약은 건너뜁니다."),
+            ScreenCheck.Unapproved => T("지정 화면 확인 필요") + " · " + T("저장할 때 이 PC에서 직접 확인한 결과를 승인해야 실행됩니다."),
+            _ => T("이 PC에서 승인된 화면입니다.")
+        }];
+        if (check.Unattended && !demo) lines.Add(T("잠금 중 사용 미확인 · 잠금·로그인 전에는 건너뜁니다."));
+        if (check.NoWayOn) lines.Add(T("이 화면을 다시 켜는 예약이 없습니다. 꺼진 뒤 직접 켜야 할 수 있습니다."));
+        return string.Join("\n", lines);
     }
     /// <summary>The draft as it would be saved. Calendar rules are dropped for non-calendar triggers.</summary>
     internal Schedule Read()
@@ -216,6 +236,7 @@ public partial class Editor : Window
             Dates = calendar ? DatesText() : "",
             OnlyDates = calendar && OnlyMode.IsChecked == true,
             SkipUntil = calendar ? source.SkipUntil : null,
+            Delay = calendar ? source.Delay : null,
             Display = MonitorKind ? ScreenTarget.SelectedItem is ScreenOption screen ? screen.Id : source.Display : null
         };
     }
@@ -252,13 +273,13 @@ public partial class Editor : Window
             Warn.Visibility = V(r.Power);
             Consent.Visibility = V(r.Enabled && Risk(r));
             if (!accept) Consent.IsChecked = false;
-            ScreenHint.Text = r.Display == null ? "" : screens.All(s => s.Id != r.Display) ?
-                T("이 화면이 지금 연결되어 있지 않습니다. 연결되지 않은 동안 이 예약은 건너뜁니다.") :
-                DisplayTargets.Approved(state.VerifiedDisplays, r.Display) ? T("이 PC에서 승인된 화면입니다.") :
-                T("저장할 때 이 PC에서 직접 확인한 결과를 승인해야 실행됩니다.");
+            var check = DisplayReadiness.Check(r, state.Rules, state.VerifiedDisplays, [.. screens.Select(s => s.Id)],
+                displayId, DateTimeOffset.Now, TimeZoneInfo.Local);
+            ScreenHint.Text = ScreenNotes(r, check);
             ScreenHint.Visibility = V(ScreenHint.Text.Length > 0);
             Help.Text = r.Monitor ? r.Display != null ?
                 T("선택한 화면에만 DDC/CI 명령을 보냅니다. 화면을 확인할 수 없으면 실행을 보류하며 모든 화면으로 대체하지 않습니다.") :
+                check.Unattended && !demo ? T("모든 모니터에 적용 · 잠금 중 사용 미확인 · 잠금·로그인 전에는 건너뜁니다.") :
                 T("모든 모니터에 적용 · 잠금·로그인 전에는 검증된 장비만 제어합니다.") :
                 r.Power ? (r.Warn ? T("예약 시각에 경고를 시작합니다. 60초 후 실행하며 1회 연기할 수 있습니다.") : T("취소 창 없이 실행합니다. 저장하지 않은 작업이 손실될 수 있습니다.")) :
                 r.Action == ActionKind.Wake ? T("PC 깨우기와 화면 켜기는 별도입니다.") : r.Action is ActionKind.Click or ActionKind.Keys ? T("현재 활성 화면에 전달됩니다. 잠금 상태에서는 건너뜁니다.") : "";
@@ -350,6 +371,8 @@ public partial class Editor : Window
             Update(true);
             if (!Save.IsEnabled || Read() != r) return;
         }
-        Saved = r; DialogResult = true;
+        // An unchanged record keeps its revision and with it a running Home delay. Any edit makes the skip a separate one.
+        Saved = state.Rules.Contains(r) ? r : r with { Delay = null };
+        DialogResult = true;
     }
 }

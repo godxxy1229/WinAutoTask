@@ -45,6 +45,10 @@ public sealed record Schedule
     public string? CalendarDates { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DateTimeOffset? SkipUntil { get; init; }
+    // Written by the Home delay together with SkipUntil. It holds what to put back and is valid for one revision only.
+    // Local to this PC and never exported. See DisplayDelay.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DelayMark? Delay { get; init; }
     // A physical screen ID from DisplayTargets for monitor actions. Null keeps the all-screen command and the format-1 layout.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Display { get; init; }
@@ -140,14 +144,20 @@ public sealed record LastEdit(Guid Id, DateTimeOffset At, EditKind Kind);
 public sealed record Incidents(int Failed, int Skipped, int Unknown);
 public sealed record Diagnostics(string Mode, string Detail, long UptimeSeconds, long SystemUptimeSeconds, double CpuPercent,
     long PrivateBytes, int Handles, int Threads, DateTimeOffset? LastBackup, string[] Backups, int RecentFailures, bool CanRestore,
-    DateTimeOffset? LastRecovery = null, DateTimeOffset? LastDisplayRecovery = null);
+    DateTimeOffset? LastRecovery = null, DateTimeOffset? LastDisplayRecovery = null, int? BackupRuleCount = null);
 public sealed record Snapshot(State Data, DateTimeOffset Started, DateTimeOffset Now, bool Demo, bool CanEdit,
     bool AgentOnline, string[] Issues, Entry[] History, string DisplayId, int ExternalCount, string? AgentError, bool ClockHold = false, Diagnostics? Diagnostics = null,
     Incidents? Attention = null, LastEdit[]? Edits = null,
     // Requested end of a timed pause that is overdue because the tray has not confirmed the paused generation.
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? ResumeWaitingSince = null,
     // Last tray check-in seen by this service instance.
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? LastAgentResponse = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? LastAgentResponse = null,
+    // Why an overdue timed pause has not ended. One of tray-confirmation, cancel-unconfirmed, task-scheduler or pending.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ResumeHoldReason = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool AgentLocked = false);
+// A key press tied to the schedule revision that was registered when the key was pressed.
+// A message without a revision reads as 0, which never matches a saved schedule.
+public sealed record HotkeyPress(Guid Id, int Revision);
 public sealed record Request(Operation Op)
 {
     public Guid RequestId { get; init; } = Guid.NewGuid();
@@ -156,7 +166,9 @@ public sealed record Request(Operation Op)
     public Preferences? Settings { get; init; }
     public DateTimeOffset? Until { get; init; }
     public Session? Session { get; init; }
+    // Older trays send schedule IDs here without a revision. Still readable, but never executed.
     public Guid[]? Keys { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public HotkeyPress[]? Pressed { get; init; }
     public Guid? Token { get; init; }
     public Result? Result { get; init; }
     public bool Defer { get; init; }

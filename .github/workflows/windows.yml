@@ -1,7 +1,7 @@
 name: Windows release checks
 on:
   push:
-    branches: [main, 'feature/beta11-arm64-reliability']
+    branches: [main, 'feature/beta14-reliability']
   pull_request:
   workflow_dispatch:
 
@@ -58,7 +58,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       WAT_NATIVE_ARCH: ${{ matrix.arch }}
-    timeout-minutes: 35
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
@@ -84,7 +84,7 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/Test-Package.ps1 -Arch $env:WAT_NATIVE_ARCH
-          $app="artifacts/beta11/$env:WAT_NATIVE_ARCH/Offline/app"
+          $app="artifacts/beta14/$env:WAT_NATIVE_ARCH/Offline/app"
           ./scripts/Test-Transport.ps1 -AppDirectory $app -TraceGc
           ./scripts/Test-Transport.ps1 -AppDirectory $app -TraceGc -TestGen0MiB 10
           ./scripts/Test-Transport.ps1 -AppDirectory $app -TraceGc -Schedules 9
@@ -100,11 +100,11 @@ jobs:
         run: |
           dotnet publish baseline/src/WinAutoTask.Service -r win-x64 -c Release --self-contained true -p:RestoreLockedMode=true -o artifacts/old-service
           if ($LASTEXITCODE) {exit 1}
-          ./scripts/Test-SandboxUpgrade.ps1 -PreviousApp artifacts/old-service -CurrentApp artifacts/beta11/arm64/Offline/app
+          ./scripts/Test-SandboxUpgrade.ps1 -PreviousApp artifacts/old-service -CurrentApp artifacts/beta14/arm64/Offline/app
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Windows-${{ matrix.arch }}
-          path: artifacts/beta11/${{ matrix.arch }}/release/*
+          path: artifacts/beta14/${{ matrix.arch }}/release/*
           if-no-files-found: error
           retention-days: 10
   install:
@@ -112,7 +112,7 @@ jobs:
     runs-on: ${{ matrix.os || 'windows-2025' }}
     env:
       WAT_NATIVE_ARCH: ${{ matrix.arch || 'x64' }}
-    timeout-minutes: 35
+    timeout-minutes: 45
     permissions:
       contents: read
       actions: read
@@ -124,8 +124,13 @@ jobs:
           - { first: Offline, source: clean }
           - { first: Setup, source: clean, os: windows-11-arm, arch: arm64 }
           - { first: Offline, source: clean, os: windows-11-arm, arch: arm64 }
+          - { first: Setup, source: beta.11 }
+          - { first: Offline, source: beta.11 }
+          - { first: Setup, source: beta.11, os: windows-11-arm, arch: arm64 }
+          - { first: Offline, source: beta.11, os: windows-11-arm, arch: arm64, storage: preserve }
           - { first: Setup, source: beta.8 }
           - { first: Offline, source: beta.8 }
+          - { first: Offline, source: beta.8, storage: preserve }
           - { first: Setup, source: beta.1 }
           - { first: Offline, source: beta.2 }
           - { first: Setup, source: beta.3 }
@@ -173,9 +178,15 @@ jobs:
             'beta.4' = 'f5f72ee75c68023e6296059a597d2b621f182e12'
             'beta.5' = 'ed68903bafa034839bf716d667d600d0e0aa9dab'
             'beta.8' = '0771706dddf70d5269e53ba9f687a8a5506a94e9'
+            'beta.11' = '355d60e244075de9b13ed1740548aba2109fccfa'
           }
           $source = $env:SOURCE
           if (!$revisions.ContainsKey($source)) { throw 'Unknown upgrade source' }
+          if ($source -eq 'beta.11') {
+            "revision=$($revisions[$source])" >> $env:GITHUB_OUTPUT
+            "installer=previous/artifacts/beta11/$env:WAT_NATIVE_ARCH/release/WinAutoTask-$env:FIRST-$env:WAT_NATIVE_ARCH.exe" >> $env:GITHUB_OUTPUT
+            return
+          }
           $flavor = switch ($source) { 'beta.1' { 'Offline' } 'beta.2' { 'Setup' } default { $env:FIRST } }
           $file = "WinAutoTask-$flavor-x64.exe"
           $tags = @(gh api "repos/$env:GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name')
@@ -220,7 +231,11 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/Get-Compiler.ps1
-          ./previous/scripts/Build.ps1
+          if ('${{ matrix.source }}' -eq 'beta.11') {
+            ./previous/scripts/Build.ps1 -Arch $env:WAT_NATIVE_ARCH -ParallelSourceTests
+          } else {
+            ./previous/scripts/Build.ps1
+          }
       - name: Install, test and verify state on an isolated Windows VM
         shell: pwsh
         env:
@@ -231,6 +246,10 @@ jobs:
         run: |
           $options = @{ Release = 'candidate'; First = $env:FIRST; Arch = $env:WAT_NATIVE_ARCH }
           if ($env:STORAGE -eq 'auto') { $options.AutoUpgrade = $true }
+          if ($env:STORAGE -eq 'preserve') {
+              $options.PreviousStorage = 'lzx'
+              $options.DefaultUpgrade = $true
+          }
           if ($env:SOURCE -eq 'storage') {
               $options.CompareStorage = $true
           } elseif ($env:SOURCE -ne 'clean') {

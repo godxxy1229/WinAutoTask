@@ -46,7 +46,8 @@ public partial class MainWindow
                 review++;
                 return old with { Enabled = false };
             }
-            return old;
+            // A Home delay that was still valid before the undone change can be cancelled again afterwards.
+            return DisplayDelay.Revert(old, saved);
         }).ToArray();
         if (review > 0 && !Confirm(T("실행 취소"), T("개별 확인이 필요한 예약 {0}건은 꺼진 상태로 복구합니다. 편집에서 다시 켜세요.", review),
             T("복구"))) return;

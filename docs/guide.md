@@ -10,16 +10,22 @@ Download the installer and `SHA256SUMS` from the same release. Compare the publi
 
 To explore safely, run `WinAutoTask.Desktop.exe --demo` from the installation folder. Keep the window open during simulation. The examples below use isolated schedules with simulated outcomes. Device, input and power commands are never sent in demo mode.
 
-## Using beta.11
+## Using beta.14
+
+- **Home** shows service connectivity and readiness separately. Check for a missing tray, a locked session, a missing screen approval or a delayed automatic resume. Older results have a date or a Yesterday label. Use **Apply** to confirm a language change.
+- **Pause all** previews the scheduled runs you will skip, including a run at the end time. An indefinite pause previews the next 24 hours. Turning everything off can lose the mix of enabled and disabled schedules.
+- **Import** can map all schedules for a missing screen to one local screen. Approvals stay on the original PC. Check locked use separately and verify that the same screen has a way to turn back on.
 
 - **Settings** keeps unsaved edits across tabs. Save becomes available after a change. Resolve edits to the same field by loading the latest values. Closing or changing language offers Save, Don't save, or Keep editing.
 - **Resume automation** previews the next schedule and power actions due within ten minutes. When automatic resume is on hold, check the last response time and start the tray at the local console. Missed schedules stay skipped.
-- **Home → Postpone for today** skips display-off runs through a chosen time. Earlier times mean tomorrow. Check the count before canceling as this clears other active display-off skips as well.
+- **Home → Postpone for today** skips display-off runs through a chosen time. Earlier times mean tomorrow. Cancel restores only skips changed by this delay. Separate skips and later edits are kept. Select any older skips of unknown origin individually. Midnight belongs to tomorrow.
 - In list view select schedules and set a day or range of days off. Review flagged items separately. Undo is available for 60 seconds.
 - **Target screen** defaults to all screens. Individual control is experimental and uses DDC/CI. Approve only after testing both directions on isolated equipment. Missing or duplicate serials, unavailable displays and unresponsive hardware limit support. A missing target skips the action. Individual power-on does not wake the Windows desktop. Clear screen approvals before replacing hardware. Unattended control requires separate verification of the entire setup.
 - **Diagnostics** lists OS build, native and app architecture, runtime, session and power capabilities reported by Windows. See the [environment test matrix](compatibility.md) for LTSC, IoT, RDP, lock, docks, unattended control and wake.
 
 ## Installation storage
+
+After an interrupted update check the reported app, service and automation states. For silent setup read the last `Result:` line in `%ProgramData%\WinAutoTask\setup.log`. If paused, review schedules before resuming manually.
 
 Setup shows the matching Windows Desktop Runtime it detected and what it plans to install. **Settings** shows the .NET version in use, whether it's shared or private to the app, and the app folder size. This figure excludes shared runtimes. Screenshots show the demo folder.
 
@@ -33,12 +39,12 @@ Removing a shared runtime can prevent the next app launch or service recovery. R
 
 | Unattended Offline option | Behavior |
 | --- | --- |
-| `/Storage=auto` (default) | Prefer the shared runtime, otherwise LZX |
+| `/Storage=auto` (explicit) | Prefer the shared runtime, otherwise LZX |
 | `/Storage=lzx` | Bundle the runtime and favor disk savings |
 | `/Storage=xpress4k` | Bundle the runtime and favor decompression speed |
 | `/Storage=none` | Bundle the runtime without compression |
 
-Automatic rechecks on upgrades. Choose a manual option to remain independent of the shared runtime. Bundled runtime patches require a new installer. Only app binaries on supported NTFS volumes are compressed. If compression fails, setup keeps a file only if it matches the source. Leave room for uncompressed files, staging and rollback during setup.
+An offline upgrade with no storage option keeps a recognized private runtime and compression setting. Pass `/Storage=auto` to reevaluate available runtimes. Choose a private option to remain independent of the shared runtime. Bundled runtime patches require a new installer. Only app binaries on supported NTFS volumes are compressed. If compression fails, setup keeps a file only if it matches the source. Leave room for uncompressed files, staging and rollback during setup.
 
 ## First schedule
 
@@ -99,6 +105,14 @@ Importing program settings is optional and off by default. The preview shows onl
 2. Import the JSON file and select **Match this file**. [Compare the lists](images/match-en.png) to see additions, changes, deletions and unchanged schedules. **Schedules missing from the file will be deleted.** Select **Add to list** to keep the existing list.
 3. Confirm changes and deletions. Review new or changed power actions, programs and simulated input individually before turning them on. Unchanged schedules keep their local IDs and skips. Review again if the file or PC settings changed during preview.
 4. The service verifies a backup before replacing the list. Automation remains paused. Review the result before resuming, or use **Diagnostics → Restore backup** to go back. Scheduled backups leave this copy intact for 24 hours. A new manual backup or another replacement supersedes it.
+
+## Recovery and clock changes
+
+When the live database is missing or empty and a backup remains, runs and new backups are suspended. Check the backup time and schedule count in **Diagnostics** before restoring. Restore pauses automation and clears local device approvals. Use a pre-upgrade copy for a downgrade. Databases with new delay metadata are unreadable by beta.11.
+
+While the service runs, a forward jump at least five minutes beyond elapsed uptime puts scheduling, automatic backups and cleanup on hold. Sleep counts toward elapsed uptime. Correct the clock, accept the time in **Diagnostics**, check the next run and resume. After a backward change you can also wait for the previous time.
+
+When `--check --strict` returns 5, read `reason=` for the hold cause. Values include `tray-confirmation`, `cancel-unconfirmed`, `task-scheduler` and `pending`.
 
 ## Using the app
 
@@ -176,10 +190,10 @@ $arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().
 ./scripts/Test-RuntimeCheck.ps1 -Arch $arch
 ./scripts/Build.ps1 -Arch $arch
 ./scripts/Test-Package.ps1 -Arch $arch
-./scripts/Test-Transport.ps1 -AppDirectory "artifacts/beta11/$arch/Offline/app" -Schedules 9 -Requests 100000 -TraceGc
+./scripts/Test-Transport.ps1 -AppDirectory "artifacts/beta14/$arch/Offline/app" -Schedules 9 -Requests 100000 -TraceGc
 ```
 
-The build uses locked NuGet dependencies, runs tests, and places both installers in `artifacts/beta11/<arch>/release`. For another run choose a new directory with `-Output artifacts/trial2` for build and package tests.
+The build uses locked NuGet dependencies, runs tests, and places both installers in `artifacts/beta14/<arch>/release`. For another run choose a new directory with `-Output artifacts/trial2` for build and package tests.
 
 - To check **data migration** with a previous service build, run `./scripts/Test-SandboxUpgrade.ps1 -PreviousApp artifacts/beta8/Offline/app`. Each version opens the same disposable database, isolated from your installation.
 - To measure **low load**, replace `-Requests 100000 -TraceGc` above with `-Requests 1 -ObserveSeconds 360`. The test reads the paused demo service every six seconds and checks for its first automatic backup.

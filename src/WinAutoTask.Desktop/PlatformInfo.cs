@@ -12,14 +12,7 @@ public partial class MainWindow
 {
     partial void UpdateResumeHold(Snapshot? s)
     {
-        string text = "";
-        if (s?.ResumeWaitingSince is { } since)
-        {
-            text = T("{0}부터 트레이의 중지 확인을 기다리고 있습니다. 이 PC에서 트레이를 실행하세요.",
-                Ui.Local(since, "MM.dd HH:mm"));
-            if (s.LastAgentResponse is { } last)
-                text += "  " + T("마지막 트레이 응답 {0}", Ui.Local(last, "MM.dd HH:mm:ss"));
-        }
+        string text = s == null ? "" : new Dashboard(s).HoldDetail;
         if (ResumeHold.Text == text) return;
         ResumeHold.Text = text;
         ResumeHold.Visibility = VisibleIf(text.Length != 0);

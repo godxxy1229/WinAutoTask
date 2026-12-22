@@ -166,7 +166,8 @@ partial class Program
         CheckOrder(Make(fresh));
         Expect(Make(fresh), null, "clean install");
         Expect(Make(fresh, diag: Mode("Normal", "")), null, "clean install with diagnostics");
-        Expect(Make(fresh, agent: false), "tray", "tray offline");
+        Expect(Make(fresh, agent: false), null, "tray offline with nothing to run");
+        Expect(Make(running, agent: false), "tray", "tray offline");
         Expect(Make(paused, agent: false, edit: false), "tray", "tray offline and read-only");
         Expect(Make(fresh, edit: false), "access", "read-only");
         Expect(Make(paused), "resume", "paused with schedules on");
@@ -551,6 +552,7 @@ partial class Program
     static async Task Run(MainWindow w)
     {
         CheckHomeRules();
+        CheckHomeText();
         CheckSettingDifferences();
         await Until(() => w.Connected, 20000, "sandbox engine did not answer within 20 s");
         await Task.Delay(300);
@@ -623,6 +625,8 @@ partial class Program
                 if (Visible(w, "HomeEmpty") != (today.Length == 0) || today.Intersect(new Dashboard(final).Recent).Any())
                     throw new Exception("Today repeats a completed run or has an inconsistent empty state");
                 CheckBanner(w, "home (populated)");
+                CheckRecentDay(w);
+                CheckPausePreview(w, final);
             }
             if (idx == 1)
             {
@@ -665,6 +669,7 @@ partial class Program
                 ((RadioButton)w.FindName("CardsMode")).IsChecked = true;
             }
             if (idx == 2 && !Visible(w, "Retention")) throw new Exception("history retention explanation hidden");
+            if (idx == 3) CheckLanguageChoice(w);
             if (idx == 4 && final.Diagnostics is { } diag && !((TextBlock)w.FindName("BackupInfo")).Text.Contains(I18n.T("보관 중 {0}개", diag.Backups.Length)))
             {
                 // Read the latest list in case a backup finished between snapshots.

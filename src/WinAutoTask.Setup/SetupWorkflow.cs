@@ -3,10 +3,14 @@ using System.Security.Principal;
 namespace WinAutoTask.Setup;
 
 /// <summary>Setup steps called by the Inno Setup script. Each step only touches WinAutoTask resources.</summary>
-public sealed class SetupWorkflow(SetupLayout layout, SetupLog log)
+public sealed class SetupWorkflow(SetupLayout layout, SetupLog log, SetupMachine? system = null)
 {
-    static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(90);
-    static readonly TimeSpan CloseGrace = TimeSpan.FromSeconds(10);
+    readonly SetupMachine machine = system ?? new SetupMachine(layout);
+
+    // Progress of this step, reported once when the setup run ends here.
+    string app = "unchanged", service = "unchanged", cause = "none";
+    string? before;
+    bool pauseSet;
 
     public void Run(SetupCommand command)
     {
@@ -14,15 +18,51 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log)
         {
             case "check": Check(command.ForUninstall); break;
             case "prepare":
-                if (ResolveOperator(command) == null && command.CurrentOperator)
-                    log.Write("No interactive operator selected. Assign membership in WinAutoTask Operators before using the desktop.");
-                Prepare();
+                try
+                {
+                    if (ResolveOperator(command) == null && command.CurrentOperator)
+                        log.Write("No interactive operator selected. Assign membership in WinAutoTask Operators before using the desktop.");
+                    Prepare();
+                }
+                catch (Exception e)
+                {
+                    cause = SetupResult.CauseOf(e);
+                    Report();
+                    throw;
+                }
                 break;
-            case "install": Install(command); break;
-            case "compact" when command.Storage is { } mode: PayloadCompression.Run(layout, log, mode); break;
-            case "rollback": Rollback(); break;
+            // The installer runs rollback after these fail, and rollback reports the result.
+            case "install": KeepCause(() => Install(command)); break;
+            case "compact" when command.Storage is { } mode: KeepCause(() => PayloadCompression.Run(layout, log, mode)); break;
+            case "rollback":
+                try { Rollback(); }
+                finally { Report(); }
+                break;
             case "uninstall": Uninstall(); break;
             default: throw new ArgumentException("Unknown command", nameof(command));
+        }
+    }
+
+    void Report() => log.Write(new SetupResult(app, service, Automation(), before ?? PauseState(), cause).ToString());
+
+    string PauseState() => !Directory.Exists(layout.DataDirectory) ? "new" : File.Exists(layout.PauseMarker) ? "paused" : "running";
+
+    string Automation()
+    {
+        var now = PauseState();
+        if (now == "new") return "none";
+        if (pauseSet) return now == "paused" ? "paused" : "unverified";
+        return now == (before ?? now) ? "unchanged" : "unverified";
+    }
+
+    void KeepCause(Action step)
+    {
+        try { step(); }
+        catch (Exception e)
+        {
+            try { SetupBackup.Pending(layout)?.RecordCause(SetupResult.CauseOf(e)); }
+            catch (Exception note) when (note is IOException or UnauthorizedAccessException or SetupReviewException) { }
+            throw;
         }
     }
 
@@ -33,10 +73,10 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log)
         FolderSecurity.RejectLinkedPath(layout.AppDirectory);
         FolderSecurity.RejectLinksInside(layout.AppDirectory);
         RequireRecognizableAppDirectory();
-        FolderSecurity.RequireTrustedExistingDataRoot(layout.DataRoot);
+        machine.RequireTrustedData();
         log.FileReady = Directory.Exists(layout.DataRoot);
-        ServiceRegistration.IsOurs(layout);
-        TaskRegistration.RequireOwnedOrAbsent(layout);
+        machine.ServiceIsOurs();
+        machine.RequireOwnTasks();
         log.Write("Checks passed.");
     }
 
@@ -44,32 +84,48 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log)
     public void Prepare()
     {
         Check(false);
-        FolderSecurity.Apply(layout.DataRoot, FolderSecurity.DataFolderAcl());
+        machine.SecureData();
         log.FileReady = true;
-        if (SetupBackup.Pending(layout) != null)
+        bool restart = false;
+        if (SetupBackup.Pending(layout) is { } interrupted)
         {
             log.Write("A previous setup did not finish. Restoring its backup first.");
-            Rollback();
+            before = interrupted.Before;
+            // Leave the old service stopped. It may be the reason for this repair, and it is replaced next.
+            restart = RestorePending(interrupted);
         }
-        bool hadService = ServiceRegistration.IsOurs(layout);
-        bool restart = hadService && ServiceRegistration.IsActive();
+        bool hadService = machine.ServiceIsOurs();
+        restart |= hadService && machine.ServiceIsActive();
         try
         {
-            TaskRegistration.Quiesce(layout);
-            ServiceRegistration.StopAndWait(StopTimeout);
-            RunningPrograms.Close(layout, CloseGrace);
+            machine.QuiesceTasks();
+            machine.StopService();
+            machine.ClosePrograms();
+            before ??= PauseState();
             WritePauseMarker();
-            var backup = SetupBackup.Create(layout, hadService, DateTime.UtcNow);
+            var backup = SetupBackup.Create(layout, hadService, DateTime.UtcNow, before);
             log.Write("Backup created: " + Path.GetFileName(backup.Directory));
         }
         catch
         {
             log.Write("Preparation failed. Restoring the previous state.");
-            if (SetupBackup.Pending(layout) != null) Rollback();
-            else if (hadService)
+            // Report the failure that stopped the update. A second failure here is logged and marks the result unverified.
+            try
             {
-                try { TaskRegistration.Register(layout); }
-                finally { if (restart) ServiceRegistration.Start(); }
+                if (SetupBackup.Pending(layout) is { } backup)
+                {
+                    if (RestorePending(backup)) StartAndNote();
+                }
+                else if (hadService)
+                {
+                    try { machine.RegisterTasks(); }
+                    finally { if (restart) StartAndNote(); }
+                }
+            }
+            catch (Exception recovery)
+            {
+                if (service != "stopped") app = "unverified";
+                log.Write("Recovery failed: " + recovery.GetType().Name + ": " + recovery.Message);
             }
             throw;
         }
@@ -93,13 +149,16 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log)
         if (FolderSecurity.HasUnexpectedWriters(layout.DataRoot)) throw new SetupReviewException("The data folder still allows other accounts to write.");
         WritePauseMarker();
 
-        ServiceRegistration.IsOurs(layout);
-        ServiceRegistration.CreateOrUpdate(layout);
+        machine.ServiceIsOurs();
+        machine.RegisterService();
         OperatorGroup.Ensure(ResolveOperator(command));
-        TaskRegistration.Register(layout);
-        ServiceRegistration.Start();
+        machine.RegisterTasks();
+        StartInstalledService();
+        before = SetupBackup.Pending(layout)?.Before;
         Commit();
+        app = "installed";
         log.Write("Installed. Automation is paused until an operator resumes it.");
+        Report();
     }
 
     /// <summary>Keeps the data copy, drops the previous program files and clears the pending marker.</summary>
@@ -123,46 +182,73 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log)
     /// <summary>Restores the pending backup. Without a previous service, removes what this setup registered.</summary>
     public void Rollback()
     {
-        if (SetupLayout.IsUnder(AppContext.BaseDirectory, layout.AppDirectory)) throw new SetupReviewException("Rollback must run from the setup temporary folder.");
-        FolderSecurity.RequireTrustedExistingDataRoot(layout.DataRoot);
+        app = "unverified";
+        machine.RequireTrustedData();
         log.FileReady = Directory.Exists(layout.DataRoot);
         var backup = SetupBackup.Pending(layout);
         if (backup == null)
         {
+            app = "unchanged";
             log.Write("Nothing to restore.");
             return;
         }
-        bool ours = ServiceRegistration.IsOurs(layout);
-        TaskRegistration.Quiesce(layout);
-        if (ours) ServiceRegistration.StopAndWait(StopTimeout);
-        RunningPrograms.Close(layout, CloseGrace);
+        before = backup.Before;
+        // No recorded failure means the update was canceled or stopped before the install step finished.
+        cause = backup.Cause ?? "stopped";
+        if (RestorePending(backup)) StartAndNote();
+    }
+
+    /// <summary>Restores files, data and registration, and leaves the service stopped. Returns whether a service was installed before.</summary>
+    bool RestorePending(SetupBackup backup)
+    {
+        if (SetupLayout.IsUnder(AppContext.BaseDirectory, layout.AppDirectory)) throw new SetupReviewException("Rollback must run from the setup temporary folder.");
+        app = "unverified";
+        bool ours = machine.ServiceIsOurs();
+        machine.QuiesceTasks();
+        if (ours) machine.StopService();
+        machine.ClosePrograms();
         backup.Restore(layout, log);
         WritePauseMarker();
         if (backup.HadService)
         {
-            if (!ours) ServiceRegistration.CreateOrUpdate(layout);
-            TaskRegistration.Register(layout);
-            ServiceRegistration.Start();
+            if (!ours) machine.RegisterService();
+            machine.RegisterTasks();
         }
         else
         {
-            TaskRegistration.Unregister(layout);
-            if (ours) ServiceRegistration.Delete();
+            machine.UnregisterTasks();
+            if (ours) machine.DeleteService();
         }
+        // Clear this before the service starts. If the start fails and the service runs again later,
+        // the next setup must not replace newer schedules with this backup.
         File.Delete(layout.PendingFile);
+        app = backup.HadService ? "restored" : "not-installed";
         log.Write("Previous state restored from " + Path.GetFileName(backup.Directory) + ".");
+        return backup.HadService;
+    }
+
+    internal void StartInstalledService()
+    {
+        StartAndNote();
+        if (service != "running" || !machine.ConfirmPausedEngine()) throw new EngineStartException();
+    }
+
+    void StartAndNote()
+    {
+        service = "stopped";
+        service = machine.StartService() ? "running" : "starting";
     }
 
     /// <summary>Unregisters the service and tasks. Data, backups and the operators group are kept.</summary>
     public void Uninstall()
     {
         Check(true);
-        bool ours = ServiceRegistration.IsOurs(layout);
-        TaskRegistration.Quiesce(layout);
-        if (ours) ServiceRegistration.StopAndWait(StopTimeout);
-        RunningPrograms.Close(layout, CloseGrace);
-        TaskRegistration.Unregister(layout);
-        if (ours) ServiceRegistration.Delete();
+        bool ours = machine.ServiceIsOurs();
+        machine.QuiesceTasks();
+        if (ours) machine.StopService();
+        machine.ClosePrograms();
+        machine.UnregisterTasks();
+        if (ours) machine.DeleteService();
         if (Directory.Exists(layout.DataDirectory)) WritePauseMarker();
         log.Write("Unregistered. Data, backups and the operators group were kept.");
     }
@@ -176,11 +262,15 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log)
         // Keep an unrecognized recovery marker for the service to diagnose.
         if (File.Exists(layout.PauseMarker))
         {
-            if (new FileInfo(layout.PauseMarker).Length > 7) return;
-            var flag = File.ReadAllBytes(layout.PauseMarker);
-            if (flag is not [1] && !flag.AsSpan().SequenceEqual("install"u8)) return;
+            var flag = new FileInfo(layout.PauseMarker).Length > 7 ? [] : File.ReadAllBytes(layout.PauseMarker);
+            if (flag is not [1] && !flag.AsSpan().SequenceEqual("install"u8))
+            {
+                pauseSet = true;
+                return;
+            }
         }
-        File.WriteAllText(layout.PauseMarker, SetupLayout.PauseReason);
+        SetupBackup.WriteThrough(layout.PauseMarker, SetupLayout.PauseReason);
+        pauseSet = true;
     }
 
     void RequireInstalledHelper()

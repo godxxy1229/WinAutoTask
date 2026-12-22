@@ -935,4 +935,69 @@
   <data name="화면별 승인 해제" xml:space="preserve"><value>Clear screen approvals</value></data>
   <data name="선택한 화면만 제어하는 예약은 다시 승인할 때까지 실행되지 않습니다. 전체 장비 검증 기록은 유지됩니다." xml:space="preserve"><value>Schedules for individual screens will wait for approval. Verification for the full display setup stays in place.</value></data>
   <data name="무인 제어와 화면별 승인을 모두 해제합니다." xml:space="preserve"><value>This clears both unattended and individual screen approvals.</value></data>
+  <data name="시스템 시각 변경 · 운영자 확인 필요" xml:space="preserve"><value>Clock changed · operator review required</value></data>
+  <data name="시각 변경으로 실행 차단 중" xml:space="preserve"><value>Runs on hold after a clock change</value></data>
+  <data name="시스템 시각이 크게 바뀌어 실행을 보류했습니다. 현재 시각이 올바른 경우에만 수락하세요." xml:space="preserve"><value>Runs are on hold after a clock change. Accept only if the current time is correct.</value></data>
+  <data name="백업에 예약 {0}건" xml:space="preserve"><value>Schedules in the backup · {0}</value></data>
+  <data name="자동 재개 보류 · 트레이 응답 확인 필요" xml:space="preserve"><value>Resume on hold · check tray response</value></data>
+  <data name="자동 재개 보류 · Windows 예약 확인 필요" xml:space="preserve"><value>Resume on hold · check Windows tasks</value></data>
+  <data name="자동 재개 보류 · 작업 취소 확인 필요" xml:space="preserve"><value>Resume on hold · check job cancellation</value></data>
+  <data name="건너뛴 모니터 끄기 {0}건 · 변경" xml:space="preserve"><value>Skipped display-off schedules {0} · Change</value></data>
+  <data name="건너뛰기를 취소할 예약 선택" xml:space="preserve"><value>Choose which skips to cancel</value></data>
+  <data name="지난 예약은 실행하지 않습니다." xml:space="preserve"><value>Past runs do not run.</value></data>
+  <data name="선택한 {0}건의 건너뛰기를 취소합니다." xml:space="preserve"><value>Skips to cancel: {0}</value></data>
+  <data name="취소할 예약을 선택하세요." xml:space="preserve"><value>Select the schedules to cancel.</value></data>
+  <data name="이번에 미룬 {0}건을 되돌립니다." xml:space="preserve"><value>Postponed schedules to restore: {0}</value></data>
+  <data name="그중 {0}건은 미루기 전의 건너뛰기로 돌아갑니다." xml:space="preserve"><value>Returning to an earlier skip: {0}</value></data>
+  <data name="따로 건너뛰었거나 나중에 수정한 {0}건은 유지합니다." xml:space="preserve"><value>Kept because they were skipped separately or edited later: {0}</value></data>
+  <data name="이미 {0}까지 미뤘습니다." xml:space="preserve"><value>Already postponed until {0}.</value></data>
+  <data name="지정 화면 확인 필요" xml:space="preserve"><value>Selected screen needs review</value></data>
+  <data name="잠금 중 사용 미확인 · 잠금·로그인 전에는 건너뜁니다." xml:space="preserve"><value>Not verified for a locked PC · Skipped while locked or signed out.</value></data>
+  <data name="이 화면을 다시 켜는 예약이 없습니다. 꺼진 뒤 직접 켜야 할 수 있습니다." xml:space="preserve"><value>No schedule turns this screen back on. You may have to turn it on by hand.</value></data>
+  <data name="모든 모니터에 적용 · 잠금 중 사용 미확인 · 잠금·로그인 전에는 건너뜁니다." xml:space="preserve"><value>All displays · Not verified for a locked PC · Skipped while locked or signed out.</value></data>
+  <data name="이 PC에 없는 화면" xml:space="preserve"><value>Screen not on this PC</value></data>
+  <data name="이 PC에서 승인 전" xml:space="preserve"><value>Not approved on this PC</value></data>
+  <data name="이 화면을 다시 켜는 예약 없음" xml:space="preserve"><value>No schedule turns this screen back on</value></data>
+  <data name="실행 보류" xml:space="preserve"><value>Held</value></data>
+  <data name="실행 보류 {0}건" xml:space="preserve"><value>{0} held</value></data>
+  <data name="잠금 중 사용 미확인 · 모니터 예약 {0}건은 잠금·로그인 전에는 건너뜁니다." xml:space="preserve"><value>Not verified for a locked PC · Display schedules skipped while locked or signed out: {0}</value></data>
+  <data name="이 PC에서 따로 구별할 수 있는 화면이 없습니다. 해당 예약은 실행을 보류하며 모든 화면으로 대체하지 않습니다." xml:space="preserve"><value>No screen on this PC can be identified on its own. These schedules are held and never fall back to all screens.</value></data>
+  <data name="이 PC에 없는 화면입니다. 바꿀 화면을 고르지 않으면 실행을 보류합니다. 승인하지 않은 화면은 가져온 뒤 편집에서 승인해야 실행됩니다." xml:space="preserve"><value>These screens are not on this PC. Schedules are held unless you choose a replacement. After importing, approve an unapproved screen in the editor before it can run.</value></data>
+  <data name="그대로 두기 · 실행 보류" xml:space="preserve"><value>Leave as is · Held</value></data>
+  <data name="파일의 화면 {0} · 예약 {1}건" xml:space="preserve"><value>Screen {0} in the file · Schedules: {1}</value></data>
+  <data name="지정 화면" xml:space="preserve"><value>Selected screen</value></data>
+  <data name="트레이 응답 대기" xml:space="preserve"><value>waiting for the tray</value></data>
+  <data name="트레이 연결 없음" xml:space="preserve"><value>tray not connected</value></data>
+  <data name="작업 취소 확인 대기" xml:space="preserve"><value>waiting for a task to cancel</value></data>
+  <data name="Windows 예약 확인 실패" xml:space="preserve"><value>Windows tasks not verified</value></data>
+  <data name="재개 조건 확인 중" xml:space="preserve"><value>Checking whether automation can resume</value></data>
+  <data name="{0}부터 트레이의 중지 확인을 기다리고 있습니다. 계속되면 트레이를 다시 시작하세요." xml:space="preserve"><value>Waiting since {0} for the tray to confirm the pause. If this continues, restart the tray app.</value></data>
+  <data name="{0}에 재개할 예정이었지만 진행 중이던 작업의 취소를 확인하지 못했습니다. 확인되면 자동으로 재개합니다." xml:space="preserve"><value>Automation was due to resume at {0}, but a running task has not confirmed that it was cancelled. It resumes automatically once confirmed.</value></data>
+  <data name="{0}에 재개할 예정이었지만 Windows 예약을 확인하지 못했습니다. ‘다시 확인’을 누르세요. 확인되면 자동으로 재개합니다." xml:space="preserve"><value>Automation was due to resume at {0}, but Windows tasks could not be verified. Select ‘Check again’. It resumes automatically once verified.</value></data>
+  <data name="{0}에 재개할 예정이었습니다. 계속되면 현재 상태를 확인한 뒤 직접 재개하세요." xml:space="preserve"><value>Automation was due to resume at {0}. If this continues, check the current state and resume manually.</value></data>
+  <data name="어제" xml:space="preserve"><value>Yesterday</value></data>
+  <data name="지정 화면 승인이 필요합니다" xml:space="preserve"><value>A selected screen needs approval</value></data>
+  <data name="이 PC에서 화면을 확인할 때까지 실행하지 않습니다." xml:space="preserve"><value>It will not run until the screen is checked on this PC.</value></data>
+  <data name="같은 상태의 예약은 모두 {0}건입니다." xml:space="preserve"><value>{0} schedules are affected in total.</value></data>
+  <data name="PC가 잠겨 있습니다" xml:space="preserve"><value>This PC is locked</value></data>
+  <data name="트레이는 연결되어 있지만 잠금을 해제해야 실행됩니다." xml:space="preserve"><value>The tray app is connected, but the PC must be unlocked for this to run.</value></data>
+  <data name="트레이가 중지를 확인하면 자동화를 재개합니다." xml:space="preserve"><value>Automation resumes once the tray app confirms the pause.</value></data>
+  <data name="켜진 예약 {0}건은 트레이가 있어야 실행됩니다." xml:space="preserve"><value>Enabled schedules that need the tray app to run: {0}</value></data>
+  <data name="다음 알림을 표시할 수 없습니다" xml:space="preserve"><value>The next notice cannot be shown</value></data>
+  <data name="다음 예약을 실행할 수 없습니다" xml:space="preserve"><value>The next schedule cannot run</value></data>
+  <data name="트레이가 실행되고 있지 않습니다." xml:space="preserve"><value>The tray app is not running.</value></data>
+  <data name="모니터 예약 {0}건은 트레이가 없으면 실행되지 않을 수 있습니다." xml:space="preserve"><value>Display schedules that may not run without the tray app: {0}</value></data>
+  <data name="외 {0}건 보기" xml:space="preserve"><value>Show {0} more</value></data>
+  <data name="표시 언어 적용" xml:space="preserve"><value>Apply display language</value></data>
+  <data name="{0}까지 건너뛸 예약이 없습니다." xml:space="preserve"><value>No scheduled runs to skip until {0}.</value></data>
+  <data name="{0}까지 {1}건을 건너뜁니다." xml:space="preserve"><value>Scheduled runs skipped until {0}: {1}</value></data>
+  <data name="다음 24시간에 건너뛸 예약이 없습니다." xml:space="preserve"><value>No scheduled runs to skip in the next 24 hours.</value></data>
+  <data name="다음 24시간에 {0}건을 건너뜁니다." xml:space="preserve"><value>Scheduled runs skipped in the next 24 hours: {0}</value></data>
+  <data name="건너뛴 예약은 재개한 뒤에도 실행하지 않습니다." xml:space="preserve"><value>Skipped runs are not made up after you resume.</value></data>
+  <data name="단축키·유휴 등 조건 예약 {0}건도 중지합니다." xml:space="preserve"><value>Hotkey, idle and other condition-based schedules also paused: {0}</value></data>
+  <data name="잠시 멈추려면 ‘모두 일시 중지’를 사용하세요." xml:space="preserve"><value>To stop for a while, use ‘Pause all’.</value></data>
+  <data name="다시 모두 켜도 지금 상태로 돌아가지 않습니다." xml:space="preserve"><value>Turning everything on again does not restore the current state.</value></data>
+  <data name="지금 꺼져 있는 예약 {0}건도 함께 켜집니다." xml:space="preserve"><value>Schedules that are off now and would also turn on: {0}</value></data>
+  <data name="개별 확인이 필요한 예약 {0}건은 꺼진 채 남습니다." xml:space="preserve"><value>Schedules that need individual review and would stay off: {0}</value></data>
+  <data name="Windows 예약을 확인하지 못했습니다. 운영자에게 점검을 요청하세요." xml:space="preserve"><value>Windows tasks could not be verified. Ask an operator to check them.</value></data>
 </root>

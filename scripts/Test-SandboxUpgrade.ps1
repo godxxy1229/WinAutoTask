@@ -4,7 +4,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$PreviousApp,
-    [string]$CurrentApp='artifacts\beta11\x64\Offline\app',
+    [string]$CurrentApp='artifacts\beta14\x64\Offline\app',
     [ValidateSet('0.2.0-beta.5','0.2.0-beta.8')][string]$PreviousVersion='0.2.0-beta.8'
 )
 $ErrorActionPreference = 'Stop'
@@ -52,16 +52,16 @@ try {
         New-Fixture
         $null = Invoke-ScheduleRequest @{Op='Backup'}
     }
-    Invoke-TestEngine $CurrentApp '0.2.0-beta.11' {
+    Invoke-TestEngine $CurrentApp '0.2.0-beta.14' {
         Confirm-Fixture
         Restore-TestSnapshot
-        Write-Output "PASS $PreviousVersion profile opened and snapshot restored on beta.11"
+        Write-Output "PASS $PreviousVersion profile opened and snapshot restored on beta.14"
         Test-OperationsFixture -Create
     }
-    Invoke-TestEngine $CurrentApp '0.2.0-beta.11' {
+    Invoke-TestEngine $CurrentApp '0.2.0-beta.14' {
         Test-OperationsFixture
         Restore-TestSnapshot
-        Write-Output 'PASS beta.11 restart, migration and pre-replacement restore'
+        Write-Output 'PASS beta.14 restart, migration and pre-replacement restore'
     }
 } finally {
     $path = (Resolve-Path -LiteralPath $tempRoot.FullName).Path
