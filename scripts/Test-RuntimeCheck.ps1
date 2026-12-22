@@ -69,6 +69,7 @@ if([IO.DriveInfo]::new([IO.Path]::GetPathRoot($samples)).DriveFormat -eq 'NTFS')
 [IO.File]::WriteAllText((Join-Path $samples 'note-other'),'Other')
 $test=@'
 #define RuntimeVersion "10.0.16"
+#define AppVersion "0.2.0-beta.14"
 #define RuntimeHost "builds.dotnet.microsoft.com"
 #define MinSharedPatch 16
 [Setup]
@@ -87,13 +88,22 @@ Compression=none
 '@
 $test+=[Environment]::NewLine + (Select-InnoBlock '[Languages]' '[Files]') + (Select-InnoBlock '[Code]' '{ The setup process')
 $test+=@'
-  Fixture, TestKept: String;
+  Fixture, TestKept, TestVersion: String;
+function PreviousAppFolder: String;
+begin
+  Result := 'fixture';
+end;
+function AppVersionIn(const Dir: String): String;
+begin
+  Result := TestVersion;
+end;
 function RuntimeRoot: String;
 begin
   Result := ExpandConstant('{src}\') + Fixture;
 end;
 '@
 $test+=[Environment]::NewLine + (Select-InnoBlock 'function LatestPatch(' 'function AppFolder:')
+$test+=[Environment]::NewLine + (Select-InnoBlock 'function NextPart(' 'function BundledVersionIn(')
 $test+=@'
 procedure ScanCurrentApp;
 begin
@@ -194,6 +204,16 @@ end;
 procedure InitializeWizard;
 begin
   Fixture := 'empty';
+  TestVersion := '0.2.0-beta.9';
+  Require(DowngradeText = '', 'numeric beta upgrade');
+  TestVersion := '0.2.0-beta.14';
+  Require(DowngradeText = '', 'reinstall');
+  TestVersion := '0.2.0-beta.15';
+  Require(DowngradeText <> '', 'newer beta');
+  TestVersion := '0.2.0';
+  Require(DowngradeText <> '', 'stable to beta');
+  TestVersion := '';
+  Require(DowngradeText = '', 'unknown version');
   CreateRuntimePage;
   Check('empty', False);
   Check('only8', False);
