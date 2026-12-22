@@ -9,8 +9,10 @@ public sealed record ShortRow(string Clock, string Name, string Detail, string S
 public sealed record NextStep(string Key, string Title, string Detail, string Action, Guid? Rule = null);
 // Keep one binding source per visible schedule. A three-second refresh must not
 // recreate switches, cancel animations, or change the grid's current selection.
-public sealed partial class RuleRow(Schedule rule, DateTimeOffset? date, string status, string detail = "", string lastEdit = "") : INotifyPropertyChanged
+public sealed partial class RuleRow(Schedule rule, DateTimeOffset? date, string status, string detail = "", string lastEdit = "", int? year = null) : INotifyPropertyChanged
 {
+    // The current year. Dates outside it show their own year.
+    int thisYear = year ?? DateTime.Today.Year;
     public Schedule Rule { get; private set; } = rule;
     public DateTimeOffset? Date { get; private set; } = date;
     public string Status { get; private set; } = status;
@@ -20,14 +22,15 @@ public sealed partial class RuleRow(Schedule rule, DateTimeOffset? date, string 
 
     internal void Update(RuleRow row)
     {
-        if (Rule == row.Rule && Date == row.Date && Status == row.Status && Detail == row.Detail && LastChange == row.LastChange) return;
+        if (Rule == row.Rule && Date == row.Date && Status == row.Status && Detail == row.Detail && LastChange == row.LastChange &&
+            thisYear == row.thisYear) return;
         (Rule, Date, Status) = (row.Rule, row.Date, row.Status);
-        (Detail, LastChange) = (row.Detail, row.LastChange);
+        (Detail, LastChange, thisYear) = (row.Detail, row.LastChange, row.thisYear);
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
     }
 
-    public string Next => Date is { } d ? Ui.Local(d, "MM.dd (ddd) HH:mm:ss") : Rule.Calendar ? "—" : T("조건 충족 시");
-    public string OccurrenceDay => Date is { } due ? Ui.Local(due, "MM.dd (ddd)") : "";
+    public string Next => Date is { } d ? DateText.Local(d, thisYear, "MM.dd (ddd) HH:mm:ss", compact: true) : Rule.Calendar ? "—" : T("조건 충족 시");
+    public string OccurrenceDay => Date is { } due ? DateText.Local(due, thisYear, "MM.dd (ddd)") : "";
     public string OccurrenceDetail => Rule.Name.Trim() == Rule.Label ? Frequency : Rule.Label + "  ·  " + Frequency;
     /// <summary>Accessible name of the row switch.</summary>
     public string Toggle => T("‘{0}’ 사용", Rule.Name);
@@ -58,7 +61,7 @@ public sealed class Dashboard(Snapshot s)
     public Occurrence? First => From is not { } after ? null :
         Rules.Where(r => r.Enabled && Eligible(r)).SelectMany(r => Planner.Next(r, after, TimeZoneInfo.Local))
             .OrderBy(o => o.Due).Cast<Occurrence?>().FirstOrDefault();
-    public string ResumeLabel => Timed ? T("{0} 재개 예정 · {1}분 남음", Ui.Local(s.Data.Until!.Value,
+    public string ResumeLabel => Timed ? T("{0} 재개 예정 · {1}분 남음", DateText.Local(s.Data.Until!.Value, Now.Year,
         s.Data.Until.Value.LocalDateTime.Date == Now.Date ? "HH:mm" : "MM.dd HH:mm"),
         Math.Ceiling((s.Data.Until.Value - Now).TotalMinutes)) : "";
     /// <summary>Reason token of a timed pause that is past its end. Null when no pause is overdue.</summary>
@@ -80,13 +83,13 @@ public sealed class Dashboard(Snapshot s)
         {
             if (Hold is not { } reason || reason == Readiness.Checking || reason == Readiness.SchedulerHold && CheckingWindows ||
                 s.Data.Until is not { } until) return "";
-            string since = Ui.Local(until, "MM.dd HH:mm");
+            string since = DateText.Local(until, Now.Year, "MM.dd HH:mm");
             return reason switch
             {
                 Readiness.TrayHold when s.AgentOnline =>
                     T("{0}부터 트레이의 중지 확인을 기다리고 있습니다. 계속되면 트레이를 다시 시작하세요.", since),
                 Readiness.TrayHold => T("{0}부터 트레이의 중지 확인을 기다리고 있습니다. 이 PC에서 트레이를 실행하세요.", since) +
-                    (s.LastAgentResponse is { } last ? "  " + T("마지막 트레이 응답 {0}", Ui.Local(last, "MM.dd HH:mm:ss")) : ""),
+                    (s.LastAgentResponse is { } last ? "  " + T("마지막 트레이 응답 {0}", DateText.Local(last, Now.Year, "MM.dd HH:mm:ss")) : ""),
                 Readiness.CancelHold => T("{0}에 재개할 예정이었지만 진행 중이던 작업의 취소를 확인하지 못했습니다. 확인되면 자동으로 재개합니다.", since),
                 Readiness.SchedulerHold when !s.CanEdit => T("Windows 예약을 확인하지 못했습니다. 운영자에게 점검을 요청하세요."),
                 Readiness.SchedulerHold => T("{0}에 재개할 예정이었지만 Windows 예약을 확인하지 못했습니다. ‘다시 확인’을 누르세요. 확인되면 자동으로 재개합니다.", since),
@@ -113,7 +116,7 @@ public sealed class Dashboard(Snapshot s)
     ShortRow Row(Entry e) => new(Ui.Local(e.Due, "HH:mm:ss"),
         Rules.FirstOrDefault(r => r.Id == e.Id)?.Name ?? e.Label, (e.Demo && !e.Reason.StartsWith(T("모의 실행"), StringComparison.CurrentCultureIgnoreCase) ? T("모의 실행") + " · " : "") + e.Label + "  ·  " + e.Reason, e.Result, Day(e.Due));
     string Day(DateTimeOffset at) => at.LocalDateTime.Date == Now.Date ? "" :
-        at.LocalDateTime.Date == Now.Date.AddDays(-1) ? T("어제") : Ui.Local(at, "MM.dd (ddd)");
+        at.LocalDateTime.Date == Now.Date.AddDays(-1) ? T("어제") : DateText.Local(at, Now.Year, "MM.dd (ddd)", compact: true);
     public ShortRow[] Recent => s.History.Take(3).Select(Row).ToArray();
     // Completed runs already appear in Recent. Here only show today's remaining occurrences.
     const int Shown = 5;
@@ -154,7 +157,7 @@ public sealed class Dashboard(Snapshot s)
         }
     }
     static string Others(RunRisk risk) => risk.Count > 1 ? " " + T("같은 상태의 예약은 모두 {0}건입니다.", risk.Count) : "";
-    string Planned(RunRisk risk) => (risk.Next is { } o ? Ui.Local(o.Due, (o.Due.LocalDateTime.Date == Now.Date ? "" : "MM.dd (ddd) ") +
+    string Planned(RunRisk risk) => (risk.Next is { } o ? DateText.Local(o.Due, Now.Year, (o.Due.LocalDateTime.Date == Now.Date ? "" : "MM.dd (ddd) ") +
         (o.Due.Second == 0 ? "HH:mm" : "HH:mm:ss")) + " " : "") + risk.Rule.Name;
     NextStep? TrayStep
     {
@@ -197,9 +200,10 @@ public sealed class Dashboard(Snapshot s)
     public RuleRow[] Filter(string text, int filter, bool timeline)
     {
         var edits = s.Edits?.ToDictionary(e => e.Id);
-        var rows = timeline ? Upcoming.Select(o => new RuleRow(o.Rule, o.Due, Waiting(o))) :
+        int year = Now.Year;
+        var rows = timeline ? Upcoming.Select(o => new RuleRow(o.Rule, o.Due, Waiting(o), year: year)) :
             Rules.Select(r => new RuleRow(r, r.Enabled ? Planner.Next(r, Now, TimeZoneInfo.Local).Select(o => (DateTimeOffset?)o.Due).FirstOrDefault() : null,
-                Ui.OnOff(r.Enabled), Detail(r), ChangeLabel(edits?.GetValueOrDefault(r.Id))));
+                Ui.OnOff(r.Enabled), Detail(r), ChangeLabel(edits?.GetValueOrDefault(r.Id)), year));
         var matches = rows.Where(o => (filter == 0 || o.Rule.Enabled == (filter == 1)) &&
             (o.Rule.Name + " " + o.Rule.Label).Contains(text.Trim(), StringComparison.CurrentCultureIgnoreCase));
         // Stable OrderBy preserves stored order for ties. Only the timeline sorts by occurrence.
@@ -211,10 +215,10 @@ public sealed class Dashboard(Snapshot s)
                 o.Rule.Trigger == Trigger.Hotkey ? 0 : o.Rule.Minutes).ToArray();
     }
 
-    string Detail(Schedule r) => r.SkipUntil > Now ? T("{0}까지 건너뜀", Ui.Local(r.SkipUntil.Value, "MM.dd HH:mm")) :
+    string Detail(Schedule r) => r.SkipUntil > Now ? T("{0}까지 건너뜀", DateText.Local(r.SkipUntil.Value, Now.Year, "MM.dd HH:mm")) :
         r.Dates.Length == 0 ? "" : r.OnlyDates ? T("지정일만") : T("예외일 있음");
-    static string ChangeLabel(LastEdit? e) => e == null ? "" : T("마지막 변경 {0} · {1}",
-        Ui.Local(e.At, "MM.dd HH:mm"), e.Kind switch {
+    string ChangeLabel(LastEdit? e) => e == null ? "" : T("마지막 변경 {0} · {1}",
+        DateText.Local(e.At, Now.Year, "MM.dd HH:mm"), e.Kind switch {
             EditKind.Added => T("추가"), EditKind.Enabled => T("켬"), EditKind.Disabled => T("끔"),
             EditKind.Skipped => T("건너뛰기"), _ => T("편집") });
 }

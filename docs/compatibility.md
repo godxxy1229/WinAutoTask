@@ -10,7 +10,7 @@ Distinct approved screens may run concurrently. An all-screen command conflicts 
 | --- | --- |
 | Windows 11 x64 | 주 배포 대상 · Primary client. Installer minimum for x64 is build 17763. |
 | Windows 11 Arm64 | 시험판 · Native preview, build 22000+. Windows Arm64 CI checks native execution and installers. An x64-only .NET installation does not satisfy Arm64 setup. |
-| Windows Server 2025 x64 | CI 환경 · Automated test host. No general Server Core or multi-user RDS support claim. |
+| Windows Server 2022 / 2025 x64 | CI 환경 · Installation and upgrade checks. No general Server Core or multi-user RDS support claim. |
 | Windows 10 Enterprise LTSC 2019 / 2021 x64 | 현장 검증 대상 · Check the exact build and edition before use. |
 | Windows 11 IoT Enterprise LTSC 2024 | 현장 검증 대상 · Test on the actual kiosk image, including write filters and shell policies. |
 | Ubuntu 24.04 Arm64 | 공용 규칙 시험 · Core library CI only. No Linux desktop, tray or service package. |

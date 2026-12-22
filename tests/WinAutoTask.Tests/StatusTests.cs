@@ -142,18 +142,73 @@ public sealed partial class EngineTests
         var bootRule = r with { Trigger = Trigger.AfterBoot, Minutes = 540, Action = ActionKind.MonitorOn };
         Assert.Null(Send(Operation.Save, [bootRule]).Error);
         Assert.Null(Send(Operation.Resume).Error);
-        Assert.Equal(250, engine.DelayMilliseconds);
-        Step(1000);
+        Assert.Equal(1000, engine.DelayMilliseconds);
+        Step(825);
+        Assert.Equal(175, engine.DelayMilliseconds);
+        Step(175);
         Assert.Equal(1000, engine.DelayMilliseconds);
         Assert.Single(Read().History);
         Assert.Null(Send(Operation.Save, [bootRule with { Minutes = 541 }]).Error);
-        Assert.Equal(250, engine.DelayMilliseconds);
+        Assert.Equal(1000, engine.DelayMilliseconds);
         for (int i = 0; i < 60; i++) Step(1000);
         Assert.Equal(2, Read().History.Length);
         Assert.Equal(1000, engine.DelayMilliseconds);
         Assert.Equal(0, calls);
     }
 
+    [Fact]
+    public void ExtendPauseWithoutResumingOrOverridingAnotherOperatorsStop()
+    {
+        Ready();
+        var until = clock.Now.AddMinutes(1);
+        Assert.Null(Send(Operation.Pause, until: until).Error);
+        var extend = new Request(Operation.Pause) { Version = db.Current.Version, Until = until.AddHours(1) };
+        Assert.Null(engine.Handle(extend, op).Error);
+        Step(60000);
+        Assert.True(db.Current.Paused);
+        Assert.Equal(extend.Until, db.Current.Until);
+        Assert.Equal(Outcome.Skipped, Assert.Single(Read().History).Status);
+        var stale = new Request(Operation.Pause) { Version = db.Current.Version, Until = until.AddHours(2) };
+        Assert.Null(Send(Operation.Pause).Error);
+        Assert.NotNull(engine.Handle(stale, op).Error);
+        Assert.True(db.Current.Paused);
+        Assert.Null(db.Current.Until);
+        Assert.Equal(0, calls);
+    }
+    [Fact]
+    public void OnlyIndefinitePausesBatchIdleCheckpoints()
+    {
+        var start = db.Checkpoint;
+        Step(299000);
+        Assert.Equal(start, db.Checkpoint);
+        Step(1000);
+        Assert.Equal(clock.Now, db.Checkpoint);
+        Step(10000);
+        engine.FlushPausedCursor();
+        Assert.Equal(clock.Now, db.Checkpoint);
+        Assert.Null(Send(Operation.Pause, until: clock.Now.AddMinutes(2)).Error);
+        Step(30000);
+        Assert.Equal(clock.Now, db.Checkpoint);
+    }
+    [Fact]
+    public void PausingStopsFastInputPollingButKeepsTheResumeDeadline()
+    {
+        var idle = r with { Action = ActionKind.MonitorOff, Trigger = Trigger.Idle, Minutes = 10 };
+        foreach (var rule in new[] { idle, HotkeyRule })
+        {
+            Assert.Null(Send(Operation.Save, [rule]).Error);
+            Assert.Equal(1000, engine.DelayMilliseconds);
+            Assert.Null(Send(Operation.Resume).Error);
+            Assert.Equal(250, engine.DelayMilliseconds);
+            Assert.Null(Send(Operation.Pause, until: clock.Now.AddMinutes(1)).Error);
+            Assert.Equal(1000, engine.DelayMilliseconds);
+            Step(59800);
+            Assert.Equal(200, engine.DelayMilliseconds);
+            Step(200);
+            Assert.Equal(250, engine.DelayMilliseconds);
+            Assert.Null(Send(Operation.Pause).Error);
+        }
+    }
     [Fact]
     public void PausedStartupIsQuietButInitialFaultsAreReported()
     {

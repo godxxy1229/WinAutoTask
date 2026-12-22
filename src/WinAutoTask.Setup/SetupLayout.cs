@@ -16,6 +16,8 @@ public sealed record SetupLayout(string AppDirectory, string DataRoot)
     public const string ScheduleFolderName = "Schedules";
     public const string ManagedAuthor = "WinAutoTask.Managed.v1";
     public const string PauseReason = "install";
+    /// <summary>File in the data folder that names the newest version that may have written it.</summary>
+    public const string DataVersionName = "data-version";
     public const int KeptBackups = 1;
 
     /// <summary>SCM recovery: reset after one day, restart after 5, 30 and 120 seconds.</summary>
@@ -83,4 +85,11 @@ public sealed record SetupLayout(string AppDirectory, string DataRoot)
 
     public static bool IsBackupName(string name) =>
         System.Text.RegularExpressions.Regex.IsMatch(name, @"^\d{8}T\d{6}Z(-\d+)?$");
+
+    /// <summary>
+    /// Data kept from before the last version change. Setups up to beta.14 delete every folder that matches IsBackupName
+    /// except their own, so this name must never match it.
+    /// </summary>
+    public static bool IsPreviousDataName(string name) =>
+        System.Text.RegularExpressions.Regex.IsMatch(name, @"^previous-[0-9A-Za-z.-]+-\d{8}T\d{6}Z(-\d+)*$");
 }

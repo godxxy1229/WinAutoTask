@@ -43,11 +43,7 @@ public partial class MainWindow
     {
         if (!CanEdit || model is not { } s) return;
         var picker = new DelayPicker(s);
-        var dialog = Dialogs.Create(this, T("모니터 끄기 미루기"), T("선택한 시각까지 모니터 끄기만 건너뜁니다."), T("적용"), T("취소"),
-            DialogTone.Question, picker, 480);
-        picker.Changed = () => dialog.PrimaryButton.IsEnabled = picker.Ready;
-        picker.Changed();
-        if (!dialog.Ask() || !picker.Ready) return;
+        if (!picker.CreateDialog(this).Ask() || !picker.Ready) return;
         // Recompute against the moment of confirmation. A run that started meanwhile is never skipped after the fact.
         var now = DateTimeOffset.Now;
         var plan = picker.Cancelling ? DisplayDelay.Cancel(s.Data, now, picker.Picked)
@@ -82,6 +78,8 @@ internal sealed class DelayPicker : StackPanel
     internal Guid[] Picked => [.. picks.Where(p => p.IsChecked == true).Select(p => (Guid)p.Tag)];
     internal IReadOnlyList<CheckBox> Picks => picks;
     internal Action? Changed;
+    /// <summary>What the primary button does with the current choice.</summary>
+    internal string ActionLabel => !Cancelling ? T("모니터 끄기 미루기") : active.Length > 0 ? T("미루기 취소") : T("건너뛰기 취소");
 
     internal DelayPicker(Snapshot snapshot)
     {
@@ -133,6 +131,16 @@ internal sealed class DelayPicker : StackPanel
         AutomationProperties.SetLiveSetting(summary, AutomationLiveSetting.Polite);
         hours.Changed = minutes.Changed = Refresh;
         Refresh();
+    }
+
+    /// <summary>The primary button always names the current choice, because one of the choices is itself a cancel.</summary>
+    internal FluentDialog CreateDialog(Window? owner)
+    {
+        var dialog = Dialogs.Create(owner, T("모니터 끄기 미루기"), T("선택한 시각까지 모니터 끄기만 건너뜁니다."), ActionLabel, T("돌아가기"),
+            DialogTone.Question, this, 480);
+        Changed = () => { dialog.PrimaryButton.IsEnabled = Ready; Dialogs.Rename(dialog.PrimaryButton, ActionLabel); };
+        Changed();
+        return dialog;
     }
 
     void Refresh()

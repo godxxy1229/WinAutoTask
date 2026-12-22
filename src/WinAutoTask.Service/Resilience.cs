@@ -119,7 +119,7 @@ public sealed partial class Coordinator
     }
     void Protect(bool recoverable)
     {
-        recovery = null;
+        DropRecovery();
         if(recoverable) restricted=true;
         if(fault && (!transient || recoverable))return;
         if(recoverable)
@@ -149,6 +149,7 @@ public sealed partial class Coordinator
         {
             if (!store.RetryOpen) { transient=false; return false; }
             store.OpenOrDiagnose(Now,uptime());
+            newBoot |= store.NewBoot;
             if (store.Unavailable)
             {
                 restricted |= store.DiskFull;
@@ -173,12 +174,16 @@ public sealed partial class Coordinator
         {
             // A durable pause is safe to show to the operator even when its provenance is unclear.
             fault=transient=false;
+            DropRecovery();
             Anchor(Now);
             Rebuild(); Reconcile();
             return false;
         }
         if(!store.Probe()) { Protect(false); return false; }
         var time=Now;
+        long run=awake(),up=uptime();
+        // The PC can also suspend while the writes above wait.
+        ObserveWake(time);
         ObserveRollback(time, recovering: true);
         if(highWater==null && time>cursor)Missed(cursor,time,"서비스 또는 시계 공백");
         foreach(var (id,j) in pending.ToArray())
@@ -186,8 +191,10 @@ public sealed partial class Coordinator
         fault=transient=false;
         attempts=0;
         if (highWater==null) store.RecordRecovery(time);
-        recovery = null;
+        ContinueRecovery(time,up);
         Anchor(time);
+        // Pair the clocks with that time. The writes above can wait for the store.
+        (lastAwake,lastUptime)=(run,up);
         Rebuild();Reconcile();
         return true;
     }
@@ -200,12 +207,39 @@ public sealed partial class Coordinator
                 if(fault||transient)return 500;
                 if(highWater!=null)return 1000;
                 if(pending.Count>0)return 250;
-                // A completed after-boot condition cannot change until the next boot or an edit.
-                // Keep fast checks for pending boot deadlines, idle conditions and hotkeys.
+                // Wake for real deadlines even while paused so the boundary between
+                // skipped and runnable slots stays precise. Don't poll inactive inputs.
+                var now = Now;
+                double delay = 1000;
+                if (queue.TryPeek(out _, out var due)) delay = Math.Min(delay, (due - now).TotalMilliseconds);
+                if (State.Paused && State.Until is { } resume && resume > now)
+                    delay = Math.Min(delay, (resume - now).TotalMilliseconds);
+                long? up = null;
                 foreach (var r in State.Rules)
-                    if (r.Enabled && !r.Calendar && (r.Trigger != Trigger.AfterBoot || !afterBoot.Contains(r.Id))) return 250;
-                if(queue.TryPeek(out _,out var due))return (int)Math.Clamp((due-Now).TotalMilliseconds,50,1000);
-                return 1000;
+                {
+                    if (!r.Enabled || r.Calendar) continue;
+                    if (r.Trigger == Trigger.AfterBoot)
+                    {
+                        if (!afterBoot.Contains(r.Id))
+                            delay = Math.Min(delay, r.Minutes * 60000L - (up ??= uptime()));
+                    }
+                    else if (!blocked && Eligible(r)) delay = Math.Min(delay, 250);
+                }
+                return (int)Math.Clamp(delay, 50, 1000);
+            }
+        }
+    }
+    internal void FlushPausedCursor()
+    {
+        lock (gate)
+        {
+            if (fault || transient || highWater != null || !State.Paused || State.Until != null ||
+                store.Checkpoint == cursor) return;
+            // Persist the last processed instant, never an unobserved reading from the clock.
+            try { store.Cursor(cursor); }
+            catch (Exception e) when (e is SqliteException or IOException or UnauthorizedAccessException)
+            {
+                Audit.Log("Paused cursor unavailable at stop");
             }
         }
     }
@@ -274,7 +308,7 @@ public sealed partial class Coordinator
             nextMaintenance=Now.AddMinutes(5);
             zoneCheck=default;
             highWater=null;
-            Anchor(Now);recovery=null;
+            Anchor(Now);DropRecovery();
             replies.Clear();replyOrder.Clear();afterBoot.Clear();idleEpoch.Clear();notices.Clear();announced.Clear();
             Rebuild();Reconcile();
             Audit.Log("Backup restored paused");

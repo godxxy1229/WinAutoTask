@@ -11,6 +11,14 @@ public sealed class SetupRecoveryTests : IDisposable
     {
         public bool Registered = true, Active = true, TasksReady = true;
         public int Starts;
+        public string Package = "0.2.0-beta.14";
+        public override SetupVersion? PackageVersion => SetupVersion.Parse(Package);
+        // The fake service program holds its version as text.
+        public override SetupVersion? ProgramVersion(string directory)
+        {
+            var file = Path.Combine(directory, "WinAutoTask.Service.exe");
+            return File.Exists(file) ? SetupVersion.Parse(File.ReadAllText(file)) : null;
+        }
         public override bool ConfirmPausedEngine() => false;
         public Exception? StartError, CloseError;
         public override void RequireTrustedData() { }
@@ -199,11 +207,199 @@ public sealed class SetupRecoveryTests : IDisposable
     public void CausesAreFixedWords()
     {
         Assert.Equal("review", SetupResult.CauseOf(new SetupReviewException("x")));
+        Assert.Equal("downgrade", SetupResult.CauseOf(new SetupDowngradeException(SetupVersion.Parse("2.0.0")!, SetupVersion.Parse("1.0.0")!)));
         Assert.Equal("stop-timeout", SetupResult.CauseOf(new TimeoutException()));
         Assert.Equal("file-mismatch", SetupResult.CauseOf(new InvalidDataException()));
         Assert.Equal("access-denied", SetupResult.CauseOf(new UnauthorizedAccessException()));
         Assert.Equal("windows-1053", SetupResult.CauseOf(new Win32Exception(1053)));
         Assert.Equal("file-error", SetupResult.CauseOf(new IOException()));
         Assert.Equal("unexpected", SetupResult.CauseOf(new InvalidOperationException()));
+    }
+
+    // The parts of a successful install that decide which data is kept.
+    void Upgrade(string version, string? data = null)
+    {
+        machine.Package = version;
+        Step("prepare");
+        Directory.CreateDirectory(layout.AppDirectory);
+        File.WriteAllText(layout.ServiceExe, version);
+        var log = new SetupLog(layout);
+        var workflow = new SetupWorkflow(layout, log, machine);
+        workflow.RecordDataVersion();
+        workflow.Commit();
+        if (data != null) File.WriteAllText(State, data);
+    }
+
+    // Setups up to beta.14 check no version, write no version and delete every other folder they recognize.
+    void OlderSetup(string version)
+    {
+        var backup = SetupBackup.Create(layout, true, DateTime.UtcNow);
+        File.WriteAllText(layout.ServiceExe, version);
+        File.Delete(layout.PendingFile);
+        Directory.Delete(backup.AppCopy, true);
+        foreach (var other in Directory.GetDirectories(layout.BackupRoot))
+        {
+            if (other != backup.Directory && System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(other), @"^\d{8}T\d{6}Z(-\d+)?$"))
+                Directory.Delete(other, true);
+        }
+    }
+
+    string[] Backups(bool previous) => Directory.GetDirectories(layout.BackupRoot).Select(d => Path.GetFileName(d)!)
+        .Where(previous ? SetupLayout.IsPreviousDataName : SetupLayout.IsBackupName).ToArray();
+
+    void AssertPrevious(string version, string data)
+    {
+        var name = Assert.Single(Backups(true));
+        Assert.StartsWith("previous-" + version + "-", name);
+        Assert.False(SetupLayout.IsBackupName(name));
+        var copy = Path.Combine(layout.BackupRoot, name, "Data");
+        Assert.Equal(data, File.ReadAllText(Path.Combine(copy, "state.db")));
+        // Restored by hand, this copy must still open paused.
+        Assert.Equal(SetupLayout.PauseReason, File.ReadAllText(Path.Combine(copy, "paused")));
+        Assert.Single(Backups(false));
+        Assert.Equal(2, Directory.GetDirectories(layout.BackupRoot).Length);
+    }
+
+    [Fact]
+    public void DataFromBeforeTheVersionChangeSurvivesReinstallsAndAnOlderSetup()
+    {
+        File.WriteAllText(layout.ServiceExe, "0.2.0-beta.11");
+        File.WriteAllText(State, "beta.11 data");
+        Directory.CreateDirectory(Path.Combine(layout.DataDirectory, "measure"));
+        File.WriteAllText(Path.Combine(layout.DataDirectory, "measure", "health.csv"), "large");
+        Upgrade("0.2.0-beta.14", "beta.14 data");
+        AssertPrevious("0.2.0-beta.11", "beta.11 data");
+        Assert.False(Directory.Exists(Path.Combine(layout.BackupRoot, Backups(true)[0], "Data", "measure")));
+        Upgrade("0.2.0-beta.14");
+        AssertPrevious("0.2.0-beta.11", "beta.11 data");
+        OlderSetup("0.2.0-beta.11");
+        AssertPrevious("0.2.0-beta.11", "beta.11 data");
+        // beta.11 cannot convert the newer data, so upgrading again must not replace the readable copy with it.
+        Upgrade("0.2.0-beta.14");
+        AssertPrevious("0.2.0-beta.11", "beta.11 data");
+        Upgrade("0.2.0-beta.15");
+        AssertPrevious("0.2.0-beta.14", "beta.14 data");
+    }
+
+    [Fact]
+    public void DataRestoredByHandIsKeptAtTheNextUpgrade()
+    {
+        File.WriteAllText(layout.ServiceExe, "0.2.0-beta.11");
+        Upgrade("0.2.0-beta.14", "beta.14 data");
+        OlderSetup("0.2.0-beta.11");
+        Directory.Delete(layout.DataDirectory, true);
+        SetupBackup.CopyTree(Path.Combine(layout.BackupRoot, Assert.Single(Backups(true)), "Data"), layout.DataDirectory);
+        File.WriteAllText(State, "edited on beta.11");
+        Upgrade("0.2.0-beta.14");
+        AssertPrevious("0.2.0-beta.11", "edited on beta.11");
+    }
+
+    [Fact]
+    public void UninstallingFirstStillKeepsTheRightData()
+    {
+        // Data of an earlier version without its programs has no recorded version.
+        File.WriteAllText(State, "earlier data");
+        Directory.Delete(layout.AppDirectory, true);
+        Upgrade("0.2.0-beta.14", "beta.14 data");
+        AssertPrevious("unknown", "earlier data");
+        Directory.Delete(layout.AppDirectory, true);
+        Upgrade("0.2.0-beta.14");
+        AssertPrevious("unknown", "earlier data");
+        Upgrade("0.2.0-beta.15", "beta.15 data");
+        AssertPrevious("0.2.0-beta.14", "beta.14 data");
+        // Going back after an uninstall must keep the copy that the older version can read.
+        Directory.Delete(layout.AppDirectory, true);
+        Upgrade("0.2.0-beta.14");
+        Upgrade("0.2.0-beta.14");
+        AssertPrevious("0.2.0-beta.14", "beta.14 data");
+    }
+
+    [Fact]
+    public void RolledBackUpdateKeepsNoSeparateCopyAndRestoresTheVersionNote()
+    {
+        File.WriteAllText(layout.ServiceExe, "0.2.0-beta.14");
+        machine.Package = "0.2.0-beta.15";
+        Step("prepare");
+        new SetupWorkflow(layout, new SetupLog(layout), machine).RecordDataVersion();
+        Assert.Equal("0.2.0-beta.15", SetupVersion.OfData(layout.DataDirectory)!.ToString());
+        Step("rollback");
+        Assert.Null(SetupVersion.OfData(layout.DataDirectory));
+        Assert.Empty(Backups(true));
+        Upgrade("0.2.0-beta.14");
+        Assert.Empty(Backups(true));
+        Assert.Single(Backups(false));
+    }
+
+    [Fact]
+    public void FailedSeparateCopyIsRetriedBeforeItsBackupIsPruned()
+    {
+        File.WriteAllText(layout.ServiceExe, "0.2.0-beta.11");
+        File.WriteAllText(State, "beta.11 data");
+        Step("prepare");
+        File.WriteAllText(layout.ServiceExe, "0.2.0-beta.14");
+        var backup = SetupBackup.Pending(layout)!;
+        var workflow = new SetupWorkflow(layout, new SetupLog(layout), machine);
+        workflow.RecordDataVersion();
+        using (File.Open(Path.Combine(backup.DataCopy, "state.db"), FileMode.Open, FileAccess.Read, FileShare.None))
+            workflow.Commit();
+        Assert.Null(SetupBackup.Pending(layout));
+        Assert.Empty(Backups(true));
+        Assert.False(Directory.Exists(backup.AppCopy));
+        File.WriteAllText(State, "beta.14 data");
+        Upgrade("0.2.0-beta.14");
+        AssertPrevious("0.2.0-beta.11", "beta.11 data");
+        Assert.False(Directory.Exists(backup.Directory));
+    }
+
+    [Theory]
+    [InlineData("0.2.0-beta.10", "0.2.0-beta.9", true)]
+    [InlineData("0.2.0-beta.9", "0.2.0-beta.10", false)]
+    [InlineData("0.2.0-beta.14+65182c6", "0.2.0-beta.14", false)]
+    [InlineData("0.2.0", "0.2.0-beta.14", true)]
+    [InlineData("not a version", "0.2.0-beta.1", false)]
+    public void DirectDowngradeStopsBeforeAnyChange(string installed, string package, bool blocked)
+    {
+        File.WriteAllText(layout.ServiceExe, installed);
+        machine.Package = package;
+        if (!blocked)
+        {
+            Step("prepare");
+            Assert.NotNull(SetupBackup.Pending(layout));
+            return;
+        }
+        Assert.Throws<SetupDowngradeException>(() => Step("prepare"));
+        Assert.Equal("Result: app=unchanged service=unchanged automation=unchanged before=running cause=downgrade", Assert.Single(Results()));
+        Assert.Equal(installed, File.ReadAllText(layout.ServiceExe));
+        Assert.False(File.Exists(layout.PauseMarker) || Directory.Exists(layout.BackupRoot));
+        Assert.True(machine.Active && machine.TasksReady);
+    }
+
+    [Fact]
+    public void InterruptedUpdateIsComparedWithTheVersionInItsBackup()
+    {
+        File.WriteAllText(layout.ServiceExe, "0.2.0-beta.14");
+        machine.Package = "0.2.0-beta.15";
+        Step("prepare");
+        File.WriteAllText(layout.ServiceExe, "0.2.0-beta.15");
+        machine.Package = "0.2.0-beta.11";
+        Assert.Throws<SetupDowngradeException>(() => Step("prepare"));
+        Assert.Equal("0.2.0-beta.15", File.ReadAllText(layout.ServiceExe));
+        machine.Package = "0.2.0-beta.14";
+        Step("prepare");
+        Assert.Equal("0.2.0-beta.14", File.ReadAllText(Path.Combine(SetupBackup.Pending(layout)!.AppCopy, "WinAutoTask.Service.exe")));
+    }
+
+    [Fact]
+    public void VersionsFollowSemanticOrder()
+    {
+        string[] ordered = ["0.2.0-alpha", "0.2.0-beta", "0.2.0-beta.2", "0.2.0-beta.9", "0.2.0-beta.10", "0.2.0-beta.x", "0.2.0", "0.2.1-beta.1", "0.10.0", "1.0.0"];
+        for (int i = 0; i < ordered.Length; i++)
+            for (int j = 0; j < ordered.Length; j++)
+                Assert.Equal(i.CompareTo(j), Math.Sign(SetupVersion.Parse(ordered[i])!.CompareTo(SetupVersion.Parse(ordered[j]))));
+        foreach (var text in new[] { null, "", "0.2", "0.2.0.0", "0.2.0-", "0.2.0-beta.", "0.2.0-beta.01", "v0.2.0", @"0.2.0-..\x" })
+            Assert.Null(SetupVersion.Parse(text));
+        // Read from a real program file, as setup does for the installed version.
+        File.Copy(typeof(SetupVersion).Assembly.Location, Path.Combine(layout.AppDirectory, "WinAutoTask.Service.dll"));
+        Assert.Equal(SetupVersion.Package!.ToString(), SetupVersion.OfPrograms(layout.AppDirectory)!.ToString());
     }
 }

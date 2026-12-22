@@ -80,9 +80,12 @@ public static class WinAutoTaskIdle {
                     using var e = args.NewEvent;
                     int id = Convert.ToInt32(e["ProcessID"]);
                     h = OpenProcess(0x1000 | 0x100000, false, id);
-                    if (h.IsInvalid || !queue.TryAdd(new StartInfo { Id = id, Handle = h,
+                    // WMI may deliver a valid start after a fast helper has already
+                    // exited. Keep the event for independent PID/time correlation.
+                    if (h.IsInvalid) { h.Dispose(); h = null; Missed++; }
+                    if (!queue.TryAdd(new StartInfo { Id = id, Handle = h,
                         Parent = Convert.ToInt32(e["ParentProcessID"]), Name = (string)e["ProcessName"],
-                        Utc = DateTime.FromFileTimeUtc(Convert.ToInt64(e["TIME_CREATED"])) })) Missed++;
+                        Utc = DateTime.FromFileTimeUtc(Convert.ToInt64(e["TIME_CREATED"])) })) { if (h != null) Missed++; }
                     else h = null;
                 } catch (Exception) { Missed++; }
                 finally { h?.Dispose(); }
@@ -93,7 +96,7 @@ public static class WinAutoTaskIdle {
             lock(queue) { if (closed) return; closed = true; }
             watcher.EventArrived -= Arrived;
             watcher.Dispose();
-            while (queue.TryTake(out var item)) { item.Handle.Dispose(); Missed++; }
+            while (queue.TryTake(out var item)) { if (item.Handle != null) { item.Handle.Dispose(); Missed++; } }
             queue.Dispose();
         }
     }
@@ -162,6 +165,16 @@ function Join-WatRuns([object[]]$Reported,[object[]]$Observed,[double]$Tolerance
             Exit=[long]$row.Exit;WallMs=[long]$row.WallMs;CpuMs=[long]$row.CpuMs;PeakWorkingSetMiB=$row.PeakWorkingSetMiB}
     }
 }
+function Get-WatMatchedStarts([object[]]$Reported,[object[]]$Starts){
+    # Reuse the one-to-one match. Never count a delayed start as an extra CPU sample.
+    if(!$Reported.Count -or !$Starts.Count){return 0}
+    $events=@(foreach($s in $Starts){
+        if($s.Name -eq 'WinAutoTask.Service.exe'){
+            [pscustomobject]@{Utc=$s.Utc;ProcessId=$s.ProcessId;Role='Start';CpuMs=0;WallMs=0;Exit=0;PeakWorkingSetMiB=$null}
+        }
+    })
+    return @(Join-WatRuns $Reported $events | Where-Object {$_.Source -eq 'self-report' -and $_.AlsoObserved}).Count
+}
 function Get-WatRunSummary([object[]]$Runs,[string]$Role,[double]$ElapsedMinutes){
     $set=@($Runs | Where-Object {$_ -and $_.Role -eq $Role})
     $cpu=@($set | ForEach-Object {[double]$_.CpuMs})
@@ -221,6 +234,7 @@ New-Item -ItemType Directory -Path $Output | Out-Null
 $watch=[WinAutoTaskIdle+Watch]::new()
 $created=$false
 $tracked=@{}
+$starts=New-Object Collections.Generic.List[object]
 $short=New-Object Collections.Generic.List[object]
 $samples=New-Object Collections.Generic.List[object]
 $startupMs=$null
@@ -254,6 +268,8 @@ try{
             $id=$arrival.Id
             $parent=$arrival.Parent
             $handle=$arrival.Handle
+            $starts.Add([pscustomobject]@{Utc=$arrival.Utc.ToString('O');ProcessId=$id;Name=$arrival.Name;HandleCaptured=($null -ne $handle)})
+            if($null -eq $handle){$arrival=$watch.Next(0);continue}
             try{
                 $line=''
                 try{$line=[string](Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$id" -ErrorAction Stop).CommandLine}catch{}
@@ -321,6 +337,8 @@ $reported=@(
     foreach($row in @(Read-WatCsv 'display.csv' $skip['display.csv'])){[pscustomobject]@{Role='Display';Row=$row}}
 )
 $runs=@(Join-WatRuns $reported $short.ToArray() | Sort-Object StartedUtc)
+$matchedStarts=Get-WatMatchedStarts $reported $starts.ToArray()
+$starts | Export-Csv -LiteralPath (Join-Path $Output 'starts.csv') -Encoding UTF8
 $runs | Export-Csv -LiteralPath (Join-Path $Output 'runs.csv') -Encoding UTF8
 $short | Export-Csv -LiteralPath (Join-Path $Output 'short-lived.csv') -Encoding UTF8
 $samples | Export-Csv -LiteralPath (Join-Path $Output 'samples.csv') -Encoding UTF8
@@ -370,6 +388,9 @@ $summary=[ordered]@{
     ShortLivedCpuMsTotal=($byRole | Where-Object {$_.Role -notin 'WinAutoTask.Agent.exe','WinAutoTask.Desktop.exe'} | Measure-Object CpuMsTotal -Sum).Sum
     ShortLivedCpuMsObserved=$(if($short.Count){($short | Where-Object { $_.Role -notin 'Probe','Service' } | Measure-Object CpuMs -Sum).Sum}else{0})
     ShortLivedMissed=$watch.Missed
+    ProcessStarts=$starts.Count
+    MatchedHelperStarts=$matchedStarts
+    CompletedObservations=$short.Count
     PipeAccepted=$(if($lastCounter){[long]$lastCounter.accepted}else{$null})
     PipeServed=$(if($lastCounter){[long]$lastCounter.served}else{$null})
     PipeRequestFaults=$(if($lastCounter){[long]$lastCounter.request_faults}else{$null})
@@ -387,7 +408,9 @@ if($Smoke){
     if($summary.HealthCpuMsP95 -ne $null -and $summary.HealthCpuMsP95 -gt $MaxHealthCpuMs){$failures.Add('health CPU p95 ' + $summary.HealthCpuMsP95 + ' ms')}
     if($first -and $last -and ($last.Handles-$first.Handles) -gt $MaxHandleGrowth){$failures.Add('service handle growth ' + ($last.Handles-$first.Handles))}
     if($Restart -and -not $counters){$failures.Add('service counters missing')}
-    if($Minutes -ge 2 -and $health.Count -ge 2 -and !$short.Count){$failures.Add('no process starts captured by the observer')}
+    if($Minutes -ge 2 -and $health.Count -ge 2 -and !$short.Count -and !$matchedStarts){
+        $failures.Add('no completed processes or matching helper starts captured by the observer')
+    }
 }
 $summary.SmokeFailures=@($failures)
 $summary | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $Output 'summary.json') -Encoding UTF8

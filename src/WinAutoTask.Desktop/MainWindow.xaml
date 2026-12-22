@@ -354,6 +354,12 @@
         <TextBlock Style="{StaticResource Sub}" Text="{l:T 자동화}"/>
         <TextBlock x:Name="AutoStatus" Text="{l:T '확인 중'}" FontSize="21" FontWeight="SemiBold" Margin="0,7,0,4"/>
         <TextBlock x:Name="CountInfo" Style="{StaticResource Sub}"/>
+        <!-- Changes the end of a timed pause without resuming. Follows the visibility and enabled state of KeepPaused. -->
+        <Button x:Name="ChangePause" Visibility="{Binding Visibility, ElementName=KeepPaused}" IsEnabled="{Binding IsEnabled, ElementName=KeepPaused}"
+         HorizontalAlignment="Left" Foreground="{DynamicResource Blue}"
+         Padding="6,4" Margin="-6,4,0,0" Background="Transparent" BorderThickness="0" Click="ChangePauseClick">
+         <TextBlock Text="{l:T '중지 기간 변경'}" TextWrapping="Wrap"/>
+        </Button>
         <Button x:Name="KeepPaused" Visibility="Collapsed" HorizontalAlignment="Left" Foreground="{DynamicResource Blue}"
          Padding="6,4" Margin="-6,4,0,0" Background="Transparent" BorderThickness="0" Click="KeepPausedClick">
          <TextBlock Text="{l:T '자동 재개 취소'}" TextWrapping="Wrap"/>

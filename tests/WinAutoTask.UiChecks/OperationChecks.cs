@@ -25,7 +25,7 @@ partial class Program
         var first = At(15, ActionKind.MonitorOff) with { Name = korean ? "로비 모니터 끄기" : "Lobby display off" };
         var later = At(40, ActionKind.MonitorOff) with { Name = korean ? "회의실 모니터 끄기" : "Meeting room display off" };
         var on = At(90, ActionKind.MonitorOn) with { Name = korean ? "로비 모니터 켜기" : "Lobby display on" };
-        await send(new(Operation.Pause) { Until = now.AddHours(1) });
+        await send(new(Operation.Pause) { Version = view.Data.Version, Until = now.AddHours(1) });
         await send(new(Operation.Save) { Rules = [first, later, on], Version = (await Read()).Data.Version });
         w.Width = 1100;
         ((RadioButton)w.NavBar.Children[0]).IsChecked = true;
@@ -76,6 +76,7 @@ partial class Program
         await Task.Delay(500);
         RuleRow First() => w.List.Items.OfType<RuleRow>().Single(row => row.Rule.Id == first.Id);
         await CheckDayOffs(w, first.Id, later.Id);
+        await CheckUndoExpiry(w);
         w.List.SelectedItems.Clear();
         w.List.SelectedItem = First();
         if (!Visible(w, "LastChangeLabel") || !Visible(w, "SkipButton")) throw new Exception("Missing edit metadata or skip command");

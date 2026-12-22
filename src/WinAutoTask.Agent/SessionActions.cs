@@ -19,6 +19,7 @@ internal static class SessionActions
     [DllImport("user32.dll")] static extern nint GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool ExitWindowsEx(uint flags, uint reason);
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out Point point);
     [DllImport("user32.dll")] static extern uint SendInput(uint count, Input[] input, int size);
     // Windows x64 and Arm64 INPUT layout. Both unions begin at byte 8.
     [StructLayout(LayoutKind.Explicit, Size = 40)]
@@ -74,15 +75,7 @@ internal static class SessionActions
             var hwnd = GetForegroundWindow();
             if (hwnd == 0 || IsLocked()) return Result.Skip(Invalid);
             ct.ThrowIfCancellationRequested();
-            if (rule.Action == ActionKind.Click)
-            {
-                var pair = rule.Value.Split('.');
-                var point = new Point(int.Parse(pair[0]), int.Parse(pair[1]));
-                if (!Screen.AllScreens.Any(s => s.Bounds.Contains(point)) || !SetCursorPos(point.X, point.Y)
-                    || Cursor.Position != point || GetForegroundWindow() != hwnd || !Available) return Result.Skip(Invalid);
-                if (!Send(new() { MouseFlags = 2 })) return Result.Fail(Permission);
-                return Send(new() { MouseFlags = 4 }) ? Result.Ok(Done) : Result.Unknown(AgentMessages.Timeout);
-            }
+            if (rule.Action == ActionKind.Click) return Click(rule, hwnd);
             if (InputKeys.Sequence(rule.Value) is not { } seq) return Result.Fail(Invalid);
             for (int n = 0; n < seq.Count; n++)
             {
@@ -107,6 +100,21 @@ internal static class SessionActions
             return Result.Ok(Done);
         }
         finally { inputGate.Release(); }
+    }
+    // The cursor is moved once. If it is anywhere else at the last check, the user may be moving it, so nothing is clicked.
+    // The button events carry no coordinates and act at the cursor.
+    static Result Click(Rule rule, nint window)
+    {
+        if (ClickTarget.Parse(rule.Value) is not { } point || ClickTarget.Survey() is not { } screens) return Result.Skip(Invalid);
+        if (ClickTarget.Refusal(point, rule.PhysicalClick, screens) is { } reason)
+        {
+            if (reason == ClickScale) AgentLog.Note("click-held:scale");
+            return Result.Skip(reason);
+        }
+        if (!ClickTarget.InPixels(() => SetCursorPos(point.X, point.Y) && GetForegroundWindow() == window && Available
+            && GetCursorPos(out var cursor) && cursor == point)) return Result.Skip(Invalid);
+        if (!Send(new() { MouseFlags = 2 })) return Result.Fail(Permission);
+        return Send(new() { MouseFlags = 4 }) ? Result.Ok(Done) : Result.Unknown(AgentMessages.Timeout);
     }
 
     const uint Synchronize = 0x00100000, QueryLimited = 0x1000, TerminateAccess = 0x0001;

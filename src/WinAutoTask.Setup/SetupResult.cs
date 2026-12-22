@@ -13,6 +13,7 @@ public sealed record SetupResult(string App, string Service, string Automation, 
     public static string CauseOf(Exception e) => e switch
     {
         SetupReviewException => "review",
+        SetupDowngradeException => "downgrade",
         EngineStartException => "engine-start",
         TimeoutException => "stop-timeout",
         InvalidDataException => "file-mismatch",

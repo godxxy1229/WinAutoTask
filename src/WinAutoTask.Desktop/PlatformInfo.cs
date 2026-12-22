@@ -28,7 +28,8 @@ public partial class MainWindow
         string runtime = File.Exists(Path.Combine(AppContext.BaseDirectory, "coreclr.dll")) ? T("앱 전용") : T("공용");
         PlatformInfo.Text = T("Windows 빌드 {0} · OS {1} · 앱 {2}", Environment.OSVersion.Version.Build.ToString(),
             RuntimeInformation.OSArchitecture, RuntimeInformation.ProcessArchitecture) +
-            " · " + T(".NET {0} · {1}", Environment.Version, runtime) + "\n" + session + "\n" + DevicePower.Describe();
+            " · " + T(".NET {0} · {1}", Environment.Version, runtime) + " · SQLite " + PlatformVersions.WindowsSqlite() +
+            "\n" + session + "\n" + DevicePower.Describe();
     }
 }
 

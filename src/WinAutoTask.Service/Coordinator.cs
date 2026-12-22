@@ -75,6 +75,7 @@ public sealed partial class Coordinator : IAsyncDisposable
         this.awake = awake ?? (() => clock.GetUtcNow().ToUnixTimeMilliseconds());
         started = Now;
         Anchor(started);
+        ObserveStart();
         restricted=store.Limited;
         fault=store.Unavailable;
         var old = store.Checkpoint;
@@ -97,7 +98,7 @@ public sealed partial class Coordinator : IAsyncDisposable
         if (store.ReplacedAt is { } replaced && replaced <= started && started - replaced < TimeSpan.FromDays(1))
             nextMaintenance = replaced.AddDays(1);
         Rebuild();
-        ScheduleDisplayRecovery(started, false);
+        ScheduleDisplayRecovery();
         if (sync == null) Reconcile();
     }
     public async ValueTask DisposeAsync()
@@ -248,8 +249,20 @@ public sealed partial class Coordinator : IAsyncDisposable
                 return SessionRequest(req, peer);
             }
             if (!peer.Operator) return new("운영자 권한이 필요합니다.");
+            // A storage wait refuses the change, but an operator acted after the wake. Keep the displays as they are.
+            if ((fault || transient) && req.Op != Operation.Reconcile) DropRecovery();
             if(req.Op==Operation.Restore)return Restore(req);
             if (replies.TryGetValue(req.RequestId, out var cached)) return new(cached.Error);
+            // A stop without a deadline always wins. A timed stop also authorizes
+            // future execution, so a stale dialog must never shorten another hold.
+            if (req.Op == Operation.Pause && req.Until != null)
+            {
+                if (req.Version != State.Version || pauseRequested)
+                    return new("설정이 변경됐습니다. 새로 고친 뒤 다시 시도하세요.");
+                if (highWater != null) return new(ClockIssue);
+                if (store.Uncertain || restricted || fault)
+                    return new("보호 중에는 자동 재개를 설정할 수 없습니다.");
+            }
             if (fault||transient)
             {
                 if(req.Op==Operation.Pause)
@@ -285,7 +298,7 @@ public sealed partial class Coordinator : IAsyncDisposable
         if (leap >= 300_000 && now > clockSample) store.RequireClockReview();
         else if (now >= clockSample.AddSeconds(-2)) return;
         highWater = clockSample;
-        recovery = null;
+        DropRecovery();
         if (!store.ClockReview) store.Cursor(clockSample);
         foreach (var (id, job) in pending.ToArray())
         {
@@ -364,7 +377,12 @@ public sealed partial class Coordinator : IAsyncDisposable
         bool newRecoveryBoundary = next.RecoverMonitor != State.RecoverMonitor || next.Paused != State.Paused ||
             req.Op is Operation.Pause or Operation.Resume or Operation.AcceptClock or Operation.RevokeDisplay ||
             !next.Rules.Where(r => r.Monitor && r.Calendar).SequenceEqual(State.Rules.Where(r => r.Monitor && r.Calendar));
-        if (newRecoveryBoundary) next = next with { RecoveryFrom = next.RecoverMonitor ? now : null };
+        if (newRecoveryBoundary)
+        {
+            next = next with { RecoveryFrom = next.RecoverMonitor ? now : null };
+            // The operator's decision holds even if the writes below fail.
+            DropRecovery();
+        }
         // A temporary exception affects future occurrences only. Retain a dispatch
         // already in progress (including a delayed power prompt) and unrelated jobs.
         bool StillApplies(Schedule old) => next.Rules.Any(r => r.Id == old.Id && DisplayDelay.SameWork(old, r));
@@ -393,7 +411,6 @@ public sealed partial class Coordinator : IAsyncDisposable
         pauseRequested = false;
         requestedUntil = null;
         if (req.Op == Operation.Replace) nextMaintenance = now.AddDays(1);
-        if (newRecoveryBoundary) recovery = null;
         if(req.Op==Operation.Resume && restricted && req.Version>=0){store.Unrestrict();restricted=false;}
         Audit.Log(req.Op + " rev=" + State.Version + " count=" + State.Rules.Length);
         if (reset)
@@ -443,8 +460,15 @@ public sealed partial class Coordinator : IAsyncDisposable
         lock (gate)
         {
             var now = Now;
+            ObserveWake(now);
             CheckBackground(now);
-            if((fault||transient) && !TryRecover())return;
+            if (fault || transient)
+            {
+                if (!TryRecover()) return;
+                // Its writes can be slow. Go on from the current time so that delay is not taken for a clock gap.
+                now = Now;
+                ObserveWake(now);
+            }
             ObserveRollback(now);
             if (highWater is { } mark)
             {
@@ -456,7 +480,7 @@ public sealed partial class Coordinator : IAsyncDisposable
             {
                 if (clock == TimeProvider.System) TimeZoneInfo.ClearCachedData();
                 var local = clock.LocalTimeZone;
-                if (zone.Id != local.Id || !zone.HasSameRules(local)) { zone = local; Anchor(now); recovery = null; Rebuild(); Reconcile(); }
+                if (zone.Id != local.Id || !zone.HasSameRules(local)) { zone = local; Anchor(now); DropRecovery(); Rebuild(); Reconcile(); }
                 zoneCheck = now.AddMinutes(1);
             }
             var monotonic = awake();
@@ -475,12 +499,14 @@ public sealed partial class Coordinator : IAsyncDisposable
             {
                 Missed(cursor, now, "서비스 또는 시계 공백", resumed);
                 recovery = null;
-                if (resumed) ScheduleDisplayRecovery(now, true);
+                if (resumed) ScheduleDisplayRecovery();
                 cursor = now;
                 Rebuild();
                 foreach (var (id, j) in pending.ToArray())
                     if (j.Work == null && (j.Prompt || !j.Sent && j.Target <= now)) Complete(id, Result.Skip("복귀 후 만료"));
             }
+            // A wake that is still unplanned here followed an edit, a hold or a clock change.
+            origin = null;
             List<Occurrence> due = [];
             while (queue.TryPeek(out var o, out var when) && when <= now)
             {
@@ -505,6 +531,8 @@ public sealed partial class Coordinator : IAsyncDisposable
             }
             if (!blocked && (gap && State.Rules.Any(r => r.Enabled && Registrar.RequiresNextSlot(r, previousTick)) ||
                 due.Any(o => Registrar.RequiresNextSlot(o.Rule, previousTick)))) Reconcile();
+            // Before any write can fail, so a storage wait cannot bring back an older display state.
+            foreach (var o in due) SupersedeRecovery(o.Rule);
             foreach (var o in due)
             {
                 if (!store.Claim(o, now)) continue;
@@ -515,13 +543,16 @@ public sealed partial class Coordinator : IAsyncDisposable
                 if (reason != null) { store.Finish(o, Result.Skip(reason), now); continue; }
                 Start(o);
             }
-            if (recovery != null) RecoverDisplay(now, due);
+            if (recovery != null) RecoverDisplay(now);
             ProcessJobs(now);
             if (now >= cursor) cursor = now;
             clockSample = now;
             lastAwake = monotonic;
             lastUptime = up;
-            if (store.Checkpoint == null || now - store.Checkpoint >= TimeSpan.FromSeconds(30) || due.Count > 0) store.Cursor(now);
+            // Only an indefinite pause has no automatic transition to runnable work.
+            // Changes, due slots and controlled shutdown still persist the cursor.
+            var interval = State.Paused && State.Until == null ? TimeSpan.FromMinutes(5) : TimeSpan.FromSeconds(30);
+            if (store.Checkpoint == null || now - store.Checkpoint >= interval || due.Count > 0) store.Cursor(now);
             if (now >= nextMaintenance && !backupReserved && backup == null && highWater == null)
             {
                 backup = store.BackupAsync(now, true);

@@ -72,8 +72,11 @@ public static class ScheduleChanges
         catch (JsonException) { throw new InvalidDataException(T("JSON 내용을 읽을 수 없습니다. 항목 이름과 값, 같은 항목의 중복을 확인하세요.")); }
     }
 
-    /// <summary>A schedule without the temporary state of this PC. Use it for an export and for everything read from a file.</summary>
-    public static Schedule Portable(Schedule rule) => rule with { SkipUntil = null, Delay = null };
+    /// <summary>
+    /// A schedule without the state of this PC. Use it for an export and for everything read from a file.
+    /// A confirmed click position is valid only for the screens where it was confirmed.
+    /// </summary>
+    public static Schedule Portable(Schedule rule) => rule with { SkipUntil = null, Delay = null, PhysicalClick = false };
 
     /// <summary>
     /// Points the schedules of a file at screens of this PC. A key is a screen ID from the file and its value a local screen ID.
@@ -326,7 +329,7 @@ public static class ScheduleChanges
     // What a schedule does and when. Local bookkeeping and the temporary skip are not part of it.
     static Schedule Plain(Schedule rule) => rule with
     {
-        Id = Guid.Empty, Enabled = false, Revision = 0, Name = "", SkipUntil = null, Delay = null, Dates = rule.Dates
+        Id = Guid.Empty, Enabled = false, Revision = 0, Name = "", SkipUntil = null, Delay = null, PhysicalClick = false, Dates = rule.Dates
     };
     // The start date of a weekly schedule does not make it a different schedule.
     static Schedule Identity(Schedule rule) => Plain(rule) with { Start = rule.Trigger == Trigger.Weekly ? DateOnly.MinValue : rule.Start };

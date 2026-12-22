@@ -38,7 +38,7 @@ internal static class Program
                     Console.WriteLine(line);
                     return code;
                 }
-                Console.WriteLine($"connected=true operator={view.CanEdit} paused={view.Data.Paused} agent={view.AgentOnline} mode={view.Diagnostics?.Mode}");
+                Console.WriteLine($"connected=true operator={view.CanEdit} paused={view.Data.Paused} agent={view.AgentOnline} mode={view.Diagnostics?.Mode} build={Environment.OSVersion.Version.Build} sqlite={PlatformVersions.WindowsSqlite()}");
                 return 0;
             }
             catch (Exception e)
@@ -114,7 +114,7 @@ internal sealed class Worker(bool demo, IHostApplicationLifetime lifetime) : Bac
             var events = demo ? null : new StatusEvents(StatusEvents.WriteSystem);
             using var cancel = CancellationTokenSource.CreateLinkedTokenSource(stopping);
             var listener = server.Listen(cancel.Token);
-            long last = Environment.TickCount64, sampled = 0;
+            long last = Environment.TickCount64, beat = last, sampled = 0;
             try
             {
                 while (!stopping.IsCancellationRequested)
@@ -127,8 +127,17 @@ internal sealed class Worker(bool demo, IHostApplicationLifetime lifetime) : Bac
                     if ((now - last) >= 30000)
                     {
                         engine.DiskStatus(Space());
-                        try{history?.Beat(DateTimeOffset.UtcNow);}catch(Exception e) when(e is IOException or UnauthorizedAccessException){Audit.Log("Restart sentinel unavailable");}
                         last = now;
+                    }
+                    // The restart history spans ten minutes. Keep disk checks independent.
+                    if (history != null && now - beat >= 120000)
+                    {
+                        try { history.Beat(DateTimeOffset.UtcNow); beat = now; }
+                        catch(Exception e) when(e is IOException or UnauthorizedAccessException)
+                        {
+                            beat = now - 90000; // retry in 30 seconds
+                            Audit.Log("Restart sentinel unavailable");
+                        }
                     }
                     engine.SafeTick();
                     if (events != null && now - sampled >= 1000) { sampled = now; events.Sample(engine.Status, now); }
@@ -141,6 +150,7 @@ internal sealed class Worker(bool demo, IHostApplicationLifetime lifetime) : Bac
                 try { await listener.WaitAsync(TimeSpan.FromSeconds(5)); }
                 catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
                 catch (TimeoutException) when (stopping.IsCancellationRequested) { Audit.Log("Pipe drain deadline on stop"); }
+                if (stopping.IsCancellationRequested) engine.FlushPausedCursor();
             }
         }
         catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }

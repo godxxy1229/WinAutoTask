@@ -153,7 +153,7 @@ public sealed partial class RuleRow
         {
             string action = Rule.Name.Trim() == Rule.Label ? "" : Rule.Label;
             string day = !Rule.Calendar || !Rule.Enabled ? "" : Date is { } due
-                ? Ui.Local(due, "MM.dd (ddd)") : T("실행 예정 없음");
+                ? DateText.Local(due, thisYear, "MM.dd (ddd)", compact: Detail.Length > 0) : T("실행 예정 없음");
             if (Detail.Length > 0) return Detail + (day.Length == 0 ? "" : "  ·  " + day);
             return action.Length == 0 ? day : day.Length == 0 ? action : day + "  ·  " + action;
         }

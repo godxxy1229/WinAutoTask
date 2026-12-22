@@ -3,6 +3,7 @@ using System.IO;
 using System.Text;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
@@ -46,8 +47,20 @@ public partial class MainWindow
     {
         if (!CanEdit || model?.Data is not { Paused: true, Until: { } whenDue } current) return;
         if (Confirm(T("자동 재개 취소"), T("{0} 자동 재개를 취소하고 직접 재개할 때까지 중지합니다.", Ui.Local(whenDue, "MM.dd HH:mm")),
-            T("중지 유지"), DialogTone.Question))
+            T("자동 재개 취소"), DialogTone.Question, T("돌아가기")))
             await Change(new(Operation.Pause) { Version = current.Version });
+    }
+    /// <summary>
+    /// Replaces the end of a timed pause with one request, so automation never resumes in between. The request carries the
+    /// version the dialog was opened with. The service then refuses a new end when the pause ended or anything else changed
+    /// meanwhile. A pause without an end is always accepted.
+    /// </summary>
+    async void ChangePauseClick(object sender, RoutedEventArgs e)
+    {
+        if (!CanEdit || model is not { Data: { Paused: true, Until: not null } } s) return;
+        var picker = new PausePicker(s);
+        if (picker.CreateDialog(this).Ask())
+            await Change(new(Operation.Pause) { Version = s.Data.Version, Until = picker.Confirmed() });
     }
     async void PauseClick(object sender, RoutedEventArgs e)
     {
@@ -60,7 +73,8 @@ public partial class MainWindow
             return;
         }
         var picker = new PausePicker(model);
-        if (!Dialogs.Confirm(this, T("모두 일시 중지"), T("예약, 전원 작업, 단축키와 반복 입력을 중지합니다.\n이미 전달된 요청은 취소하지 못할 수 있습니다."), picker, T("중지"), tone: DialogTone.Question)) return;
+        if (!Dialogs.Confirm(this, T("모두 일시 중지"), T("예약, 전원 작업, 단축키와 반복 입력을 중지합니다.\n이미 전달된 요청은 취소하지 못할 수 있습니다."), picker, T("중지"),
+            tone: DialogTone.Question, cancel: T("돌아가기"))) return;
         await Change(new(Operation.Pause) { Version = s.Version, Until = picker.Confirmed() });
     }
     async void LeaveMonitorClick(object sender, RoutedEventArgs e)
@@ -516,9 +530,15 @@ static class Dialogs
     }
     /// <summary>Modal confirmation with an input. A CheckBox input must be ticked before the action button is enabled.</summary>
     public static bool Confirm(Window owner, string title, string message, FrameworkElement? input, string action, double width = 510,
-        DialogTone tone = DialogTone.Warning)
+        DialogTone tone = DialogTone.Warning, string? cancel = null)
     {
         if (Answer is { } answer) return answer(title + "\n" + message);
-        return Create(owner, title, message, action, T("취소"), tone, input, width).Ask();
+        return Create(owner, title, message, action, cancel ?? T("취소"), tone, input, width).Ask();
+    }
+    /// <summary>Renames a dialog button when the choice in the dialog changes what it does.</summary>
+    internal static void Rename(Button button, string label)
+    {
+        if (button.Content is TextBlock text) text.Text = label;
+        AutomationProperties.SetName(button, label);
     }
 }

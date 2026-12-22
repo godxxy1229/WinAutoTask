@@ -8,6 +8,7 @@ using Microsoft.Win32;
 using Validation = WinAutoTask.Core.Validation;
 using WinAutoTask.Core;
 using Trigger = WinAutoTask.Core.Trigger;
+using ClickTarget = WinAutoTask.Windows.ClickTarget;
 using Screens = WinAutoTask.Windows.Screens;
 using static WinAutoTask.Core.I18n;
 
@@ -27,6 +28,10 @@ public partial class Editor : Window
     public string? ApproveScreen { get; private set; }
     sealed record ScreenOption(string? Id, string Text) { public override string ToString() => Text; }
     Screens.ScreenChoice[] screens = [];
+    /// <summary>The coordinate an operator confirmed as a physical pixel. Any other coordinate needs its own confirmation.</summary>
+    string? confirmedClick;
+    /// <summary>UI check hook. Reads the layout only and never moves the cursor.</summary>
+    internal static Func<ClickTarget.Area[]?> ReadScreens = ClickTarget.Survey;
     static Visibility V(bool yes) => yes ? Visibility.Visible : Visibility.Collapsed;
     ActionKind Action => (ActionKind)Kind.SelectedIndex;
     Trigger Condition => (Trigger)Repeat.SelectedIndex;
@@ -36,8 +41,8 @@ public partial class Editor : Window
     public Editor(Schedule? r, State state, bool demo, bool enabling = false, string? displayId = null)
     {
         this.state = state; this.demo = demo; this.displayId = displayId; old = r?.Revision > 0; this.enabling = enabling && r != null;
-        // A copy is a new schedule. The mark of a running Home delay belongs to the original.
-        if (r is { Revision: 0, Delay: not null }) r = r with { Delay = null };
+        // A copy is a new schedule. The mark of a running Home delay and a confirmed click position belong to the original.
+        if (r?.Revision == 0) r = r with { Delay = null, PhysicalClick = false };
         Language = Ui.Xml;
         InitializeComponent();
         // Date pickers format and parse with their own Language. Set it before any date is assigned.
@@ -50,6 +55,7 @@ public partial class Editor : Window
         var t = DateTime.Now.AddMinutes(10);
         source = r == null ? new Schedule { Name = Korean.ActionName(ActionKind.MonitorOff), Time = new TimeOnly(t.Hour, t.Minute), Enabled = true } :
             this.enabling ? r with { Enabled = true } : r;
+        confirmedClick = source.PhysicalClick ? source.Value : null;
         RuleName.Text = source.Name;
         Kind.ItemsSource = Enum.GetValues<ActionKind>().Select(Korean.ActionName).ToArray();
         Kind.SelectedIndex = (int)source.Action;
@@ -233,6 +239,7 @@ public partial class Editor : Window
             Warn = Warn.IsChecked == true,
             Elevated = Admin.Visibility == Visibility.Visible && Admin.IsChecked == true,
             Force = Force.Visibility == Visibility.Visible && Force.IsChecked == true,
+            PhysicalClick = Action == ActionKind.Click && Value.Text.Trim() == confirmedClick,
             Dates = calendar ? DatesText() : "",
             OnlyDates = calendar && OnlyMode.IsChecked == true,
             SkipUntil = calendar ? source.SkipUntil : null,
@@ -242,6 +249,21 @@ public partial class Editor : Window
     }
     /// <summary>Schedules that need explicit confirmation before they run. Includes everything Core will not quick-enable.</summary>
     static bool Risk(Schedule r) => !ScheduleChanges.CanQuickEnable(r);
+    /// <summary>What a click coordinate means, and what stands in its way on the screens connected now.</summary>
+    string ClickNotes(Schedule r)
+    {
+        List<string> lines = [T("주 화면의 왼쪽 위를 0.0으로 하는 실제 픽셀 위치를 클릭합니다. 배율은 적용하지 않습니다. 잠금 상태에서는 건너뜁니다.")];
+        if (ClickTarget.Parse(r.Value) is not { } point || ReadScreens() is not { } areas) return lines[0];
+        if (ClickTarget.Refusal(point, r.PhysicalClick, areas) == AgentMessages.ClickScale)
+        {
+            lines.Add(T("배율이 다른 화면의 좌표입니다. 실제 픽셀 위치를 확인하고 저장해야 실행됩니다."));
+            // A saved coordinate may have been chosen for the scaled position. Show where that was.
+            if (old && r.Value == source.Value && ClickTarget.Earlier(point, areas) is { } before)
+                lines.Add(T("이전 버전 기준으로는 실제 픽셀 {0}.{1} 근처입니다.", before.X, before.Y));
+        }
+        if (ClickTarget.Refusal(point, true, areas) != null) lines.Add(T("지금 연결된 화면 밖의 좌표입니다. 이 배치에서는 건너뜁니다."));
+        return string.Join("\n", lines);
+    }
     void Update(bool accept = false)
     {
         if (updating) return;
@@ -254,7 +276,7 @@ public partial class Editor : Window
                 ActionKind.Sound => T("로컬 WAV 파일"),
                 ActionKind.Notice => T("알림 문구"),
                 ActionKind.Keys => T("키 조합 / 횟수 / 간격(초)   예) Ctrl.C/3/1"),
-                ActionKind.Click => T("화면 좌표   예) 120.300"),
+                ActionKind.Click => T("화면 좌표 (실제 픽셀)   예) 120.300"),
                 ActionKind.RandomShutdown => T("지연 상한 (분)"),
                 _ => FileKind ? T("프로그램 전체 경로") : ""
             };
@@ -282,7 +304,8 @@ public partial class Editor : Window
                 check.Unattended && !demo ? T("모든 모니터에 적용 · 잠금 중 사용 미확인 · 잠금·로그인 전에는 건너뜁니다.") :
                 T("모든 모니터에 적용 · 잠금·로그인 전에는 검증된 장비만 제어합니다.") :
                 r.Power ? (r.Warn ? T("예약 시각에 경고를 시작합니다. 60초 후 실행하며 1회 연기할 수 있습니다.") : T("취소 창 없이 실행합니다. 저장하지 않은 작업이 손실될 수 있습니다.")) :
-                r.Action == ActionKind.Wake ? T("PC 깨우기와 화면 켜기는 별도입니다.") : r.Action is ActionKind.Click or ActionKind.Keys ? T("현재 활성 화면에 전달됩니다. 잠금 상태에서는 건너뜁니다.") : "";
+                r.Action == ActionKind.Wake ? T("PC 깨우기와 화면 켜기는 별도입니다.") : r.Action == ActionKind.Click ? ClickNotes(r) :
+                r.Action == ActionKind.Keys ? T("현재 활성 화면에 전달됩니다. 잠금 상태에서는 건너뜁니다.") : "";
             Help.Visibility = V(Help.Text.Length > 0);
             var error = Validation.All([.. state.Rules.Where(x => x.Id != r.Id), r], state.Settings);
             if (CheckDates(r) is { } dateError) error = dateError;
@@ -363,10 +386,18 @@ public partial class Editor : Window
         // Real schedules with a risky action use the danger style. Demo schedules only warn.
         if (r.Enabled && Risk(r))
         {
-            if (!Dialogs.Ask(this, T("예약 확인"),
-                r.When + " · " + r.Label + (r.Dates.Length > 0 ? " · " + DateSummary() : "") + "\n" +
-                (demo ? T("모의 모드입니다.") : T("실제로 실행되는 예약입니다.")),
-                T("저장"), demo ? DialogTone.Warning : DialogTone.Danger)) return;
+            string body = r.When + " · " + r.Label + (r.Dates.Length > 0 ? " · " + DateSummary() : "") + "\n" +
+                (demo ? T("모의 모드입니다.") : T("실제로 실행되는 예약입니다."));
+            var tone = demo ? DialogTone.Warning : DialogTone.Danger;
+            if (r is { Action: ActionKind.Click, PhysicalClick: false })
+            {
+                // The only place that marks a click as confirmed. The mark is tied to this coordinate, see Read.
+                var seen = new CheckBox { Content = new TextBlock { Text = T("이 PC에서 클릭할 실제 픽셀 위치가 {0}임을 확인했습니다.", r.Value), TextWrapping = TextWrapping.Wrap } };
+                if (!Dialogs.Confirm(this, T("예약 확인"), body + "\n\n" + ClickNotes(r), seen, T("저장"), tone: tone)) return;
+                confirmedClick = r.Value;
+                r = r with { PhysicalClick = true };
+            }
+            else if (!Dialogs.Ask(this, T("예약 확인"), body, T("저장"), tone)) return;
             // A one-time occurrence can expire while the confirmation dialog is open.
             Update(true);
             if (!Save.IsEnabled || Read() != r) return;

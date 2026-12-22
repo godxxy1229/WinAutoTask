@@ -8,21 +8,39 @@ namespace WinAutoTask.Desktop;
 
 public partial class MainWindow
 {
-    // One local undo. No timer or second copy of the profile on disk. A remote
+    // One local undo without a second copy of the profile on disk. A remote
     // edit, a pause, or an unconfirmed save invalidates the operation.
     sealed record UndoState(long Version, long Expires, Schedule[] Rules);
     UndoState? undo;
+    readonly System.Windows.Threading.DispatcherTimer undoTimer = new();
+    /// <summary>How long an undo is offered. Only the offscreen checks shorten it.</summary>
+    internal int UndoMilliseconds { get; set; } = 60000;
 
     void RememberUndo(State? before)
     {
+        undoTimer.Stop();
         undo = before != null && viewVersion == before.Version + 1 && index == 1 && CanEdit
-            ? new(viewVersion, Environment.TickCount64 + 60000, before.Rules) : null;
+            ? new(viewVersion, Environment.TickCount64 + UndoMilliseconds, before.Rules) : null;
         UpdateUndo();
+        // Keep only the latest snapshot. A pending delay per edit would retain every
+        // version of the rule list for a minute during repeated changes.
+        if (undo != null)
+        {
+            undoTimer.Interval = TimeSpan.FromMilliseconds(UndoMilliseconds + 50);
+            undoTimer.Start();
+        }
     }
     void UpdateUndo()
     {
-        if (!connected || model?.CanEdit != true || undo is { } step &&
-            (step.Version != model.Data.Version || step.Expires < Environment.TickCount64)) undo = null;
+        if (undo is { } step && (!connected || model?.CanEdit != true ||
+            step.Version != model.Data.Version || step.Expires <= Environment.TickCount64))
+        {
+            // The message goes with its button. Note() replaces the undo first, so a newer message is never closed here.
+            undo = null;
+            undoTimer.Stop();
+            ChangeNote.Text = "";
+            NoteBar.Visibility = Visibility.Collapsed;
+        }
         UndoButton.Visibility = VisibleIf(undo != null);
         UndoButton.IsEnabled = CanEdit;
         // Controls() runs this after every refresh, connection change and save. The Home delay link and the
@@ -50,10 +68,11 @@ public partial class MainWindow
             return DisplayDelay.Revert(old, saved);
         }).ToArray();
         if (review > 0 && !Confirm(T("실행 취소"), T("개별 확인이 필요한 예약 {0}건은 꺼진 상태로 복구합니다. 편집에서 다시 켜세요.", review),
-            T("복구"))) return;
+            T("복구"), cancel: T("돌아가기"))) return;
         if (rules.Any(r => r.Enabled && !ScheduleChanges.CanQuickEnable(r) && current.TryGetValue(r.Id, out var saved) &&
             saved.SkipUntil > model.Now && (r.SkipUntil == null || r.SkipUntil < saved.SkipUntil)) &&
-            !Confirm(T("건너뛰기 취소"), T("다음 예약부터 다시 실행합니다. 지난 예약은 실행하지 않습니다."), T("건너뛰기 취소"))) return;
+            !Confirm(T("건너뛰기 취소"), T("다음 예약부터 다시 실행합니다. 지난 예약은 실행하지 않습니다."), T("건너뛰기 취소"),
+                cancel: T("돌아가기"))) return;
         UpdateUndo();
         if (undo != step) return;
         if (await Change(new(Operation.Save) { Version = step.Version, Rules = rules }))
@@ -69,23 +88,22 @@ public partial class MainWindow
         if (!CanEdit || model is not { } snapshot) return;
         var plan = SkipPlan.Create(snapshot.Data, rule.Id, snapshot.Now, TimeZoneInfo.Local);
         if (plan.Skipped is not [var item]) { Info(T("건너뛸 예정이 없습니다.")); return; }
-        if (!Confirm(T("이번 실행만 건너뛰기"), T("{0}\n{1} 실행만 건너뜁니다.", rule.Name, Ui.Local(item.Due, "yyyy-MM-dd HH:mm:ss")), T("건너뛰기"), DialogTone.Question)) return;
+        string after = SkipPicker.After(SkipPreview.Create(plan, snapshot.Now, TimeZoneInfo.Local), snapshot.Now.LocalDateTime.Year);
+        if (!Confirm(T("이번 실행만 건너뛰기"), T("{0}\n{1} 실행만 건너뜁니다.", rule.Name, Ui.Local(item.Due, "yyyy-MM-dd HH:mm:ss")) + "\n" + after,
+            T("건너뛰기"), DialogTone.Question, T("돌아가기"))) return;
         await ApplySkip(snapshot.Data, plan, false);
     }
     async void ClearSkip(Schedule rule)
     {
-        if (!CanEdit || model is not { } s || !Confirm(T("건너뛰기 취소"), T("‘{0}’의 다음 예약부터 다시 실행합니다. 지난 예약은 실행하지 않습니다.", rule.Name), T("건너뛰기 취소"))) return;
+        if (!CanEdit || model is not { } s || !Confirm(T("건너뛰기 취소"), T("‘{0}’의 다음 예약부터 다시 실행합니다. 지난 예약은 실행하지 않습니다.", rule.Name),
+            T("건너뛰기 취소"), cancel: T("돌아가기"))) return;
         await ApplySkip(s.Data, SkipPlan.Create(s.Data, rule.Id, s.Now, TimeZoneInfo.Local, clear: true), true);
     }
     async void SkipOptions(Schedule rule, bool fromList = false)
     {
         if (!CanEdit || model is not { } s) return;
         var picker = new SkipPicker(s, rule, fromList);
-        var dialog = Dialogs.Create(this, T("건너뛰기"), rule.Name + "  ·  " + rule.When, T("적용"), T("취소"),
-            DialogTone.Question, picker, 510);
-        picker.Changed = () => dialog.PrimaryButton.IsEnabled = picker.Plan is { Changed: > 0 };
-        picker.Changed();
-        if (!dialog.Ask() || picker.Plan is not { Changed: > 0 } plan) return;
+        if (!picker.Dialog(this).Ask() || picker.Plan is not { Changed: > 0 } plan) return;
         await ApplySkip(s.Data, plan, picker.Clearing);
     }
     async Task ApplySkip(State state, SkipPlan plan, bool clearing)
@@ -109,8 +127,13 @@ internal sealed class SkipPicker : StackPanel
     readonly DatePicker date = new() { Width = 160, VerticalAlignment = VerticalAlignment.Center, Margin = new(0, 4, 12, 4) };
     readonly ClockField hours = new() { Width = 72 }, minutes = new() { Width = 72 };
     readonly TextBlock summary = new() { TextWrapping = TextWrapping.Wrap, Margin = new(0, 10, 0, 0) };
+    readonly TextBlock warning = new() { TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold, Margin = new(0, 6, 0, 2) };
     readonly WrapPanel end = new() { Margin = new(0, 6, 0, 2) };
     internal SkipPlan? Plan { get; private set; }
+    /// <summary>Null while nothing is skipped and while a skip is being cancelled.</summary>
+    internal SkipPreview? Preview { get; private set; }
+    internal string Text => summary.Text;
+    internal string Warning => warning.Text;
     internal bool Clearing => mode.SelectedIndex == 3;
     internal Action? Changed;
 
@@ -128,6 +151,8 @@ internal sealed class SkipPicker : StackPanel
         AutomationProperties.SetName(mode, T("건너뛰기 기간"));
         AutomationProperties.SetName(date, T("종료 날짜"));
         AutomationProperties.SetLiveSetting(summary, AutomationLiveSetting.Polite);
+        AutomationProperties.SetLiveSetting(warning, AutomationLiveSetting.Polite);
+        warning.SetResourceReference(TextBlock.ForegroundProperty, "Alert");
         var suggested = Planner.Next(rule, snapshot.Now, TimeZoneInfo.Local).FirstOrDefault();
         var local = suggested.Rule == null || suggested.Due.Year > 2099 ? now.AddHours(1) : suggested.Due.LocalDateTime.AddHours(1);
         date.DisplayDateStart = now.Date;
@@ -143,7 +168,8 @@ internal sealed class SkipPicker : StackPanel
         end.Children.Add(date); end.Children.Add(time);
         group.Content = new TextBlock { Text = T("같은 기간의 모든 모니터 끄기 예약에 적용"), TextWrapping = TextWrapping.Wrap };
         group.Visibility = rule.Action == ActionKind.MonitorOff ? Visibility.Visible : Visibility.Collapsed;
-        Children.Add(mode); Children.Add(end); Children.Add(group); Children.Add(summary);
+        // The warning sits right under the end date, so it stays in view when the dialog is short.
+        Children.Add(mode); Children.Add(end); Children.Add(warning); Children.Add(group); Children.Add(summary);
         hours.Changed = minutes.Changed = Refresh;
         date.SelectedDateChanged += (_, _) => Refresh();
         date.DateValidationError += (_, e) => { e.ThrowException = false; date.SelectedDate = null; };
@@ -152,6 +178,22 @@ internal sealed class SkipPicker : StackPanel
         group.Unchecked += (_, _) => Refresh();
         Refresh();
     }
+
+    /// <summary>The dialog around this picker. The action button names a cancelled skip, so the other button only goes back.</summary>
+    internal FluentDialog Dialog(Window? owner)
+    {
+        var dialog = Dialogs.Create(owner, T("건너뛰기"), rule.Name + "  ·  " + rule.When, T("적용"), T("돌아가기"),
+            DialogTone.Question, this, 510);
+        Changed = () =>
+        {
+            Dialogs.Rename(dialog.PrimaryButton, Clearing ? T("건너뛰기 취소") : T("적용"));
+            AutomationProperties.SetHelpText(dialog.PrimaryButton, Warning);
+            dialog.PrimaryButton.IsEnabled = Plan is { Changed: > 0 };
+        };
+        Changed();
+        return dialog;
+    }
+
     void Refresh()
     {
         bool custom = mode.SelectedIndex == 2;
@@ -163,21 +205,36 @@ internal sealed class SkipPicker : StackPanel
         DateTimeOffset? through = mode.SelectedIndex switch
         {
             1 => Planner.Resolve(DateOnly.FromDateTime(now.LocalDateTime), new TimeOnly(23, 59, 59), zone),
-            2 when date.SelectedDate is { } d && hours.Number is { } h && minutes.Number is { } m =>
+            2 when date.SelectedDate is { Year: <= 2099 } d && hours.Number is { } h && minutes.Number is { } m =>
                 Planner.Resolve(DateOnly.FromDateTime(d), new TimeOnly(h, m), zone),
             _ => null
         };
         bool invalid = mode.SelectedIndex is 1 or 2 && (through == null || through <= now);
         Plan = invalid ? null : SkipPlan.Create(snapshot.Data, rule.Id, now, zone, through,
             group.IsEnabled && group.IsChecked == true, Clearing);
+        Preview = Plan is { Changed: > 0 } plan && !Clearing ? SkipPreview.Create(plan, now, zone, through) : null;
+        warning.Text = Preview is { Long: true } ? T("일주일 넘게 건너뜁니다. 종료 날짜와 연도를 확인하세요.") : "";
+        warning.Visibility = warning.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         summary.Text = invalid ? T("미래의 유효한 날짜와 시각을 입력하세요.") :
             Plan is not { Changed: > 0 } ? T("건너뛸 예정이 없습니다.") :
-            Clearing ? T("다음 예약부터 다시 실행합니다. 지난 예약은 실행하지 않습니다.") :
-            T("대상 {0}건 · {1}까지", Plan.Changed, Ui.Local(through ?? Plan.Skipped[0].Due, "yyyy-MM-dd HH:mm:ss")) +
-            "\n" + string.Join("\n", Plan.Skipped.Take(4).Select(o => Ui.Local(o.Due, "MM.dd HH:mm:ss") + "   " + o.Rule.Name)) +
-            (Plan.Changed > 4 ? "\n" + T("외 {0}건", Plan.Changed - 4) : "");
+            Preview is not { } preview ? T("다음 예약부터 다시 실행합니다. 지난 예약은 실행하지 않습니다.") :
+            Describe(Plan.Changed, preview, through ?? Plan.Skipped[0].Due, now.LocalDateTime.Year);
         summary.SetResourceReference(TextBlock.ForegroundProperty, Plan is { Changed: > 0 } ? "Ink" : "Alert");
         if (Window.GetWindow(this) is FluentDialog { IsLoaded: true } window) window.SizeToContent = SizeToContent.Height;
         Changed?.Invoke();
     }
+
+    static string Describe(int schedules, SkipPreview preview, DateTimeOffset end, int year)
+    {
+        int more = preview.Runs - preview.First.Length;
+        return T("대상 {0}건 · {1}까지", schedules, Ui.Local(end, "yyyy-MM-dd (ddd) HH:mm:ss")) + "\n" +
+            T("건너뛸 실행 {0:N0}회", preview.Runs) + "\n" +
+            string.Join("\n", preview.First.Select(o => DateText.Local(o.Due, year, "MM.dd HH:mm:ss") + "   " + o.Rule.Name)) +
+            (more > 0 ? "\n" + T("외 {0}건", more.ToString("N0", Ui.Culture)) : "") + "\n" + After(preview, year);
+    }
+
+    /// <summary>When the skipped schedules run again.</summary>
+    internal static string After(SkipPreview preview, int year) => preview.Next is { } next
+        ? T("건너뛴 뒤 다음 실행 · {0} · {1}", DateText.Local(next.Due, year, "MM.dd (ddd) HH:mm:ss"), next.Rule.Name)
+        : T("건너뛴 뒤 예정된 실행이 없습니다.");
 }

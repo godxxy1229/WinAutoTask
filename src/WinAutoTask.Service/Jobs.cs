@@ -150,7 +150,8 @@ public sealed partial class Coordinator
                 if (press is not { Revision: > 0 } ||
                     hotkeys.FirstOrDefault(r => r.Id == press.Id && r.Revision == press.Revision) is not { } rule) continue;
                 var o = new Occurrence(rule, now, "key/" + req.RequestId.ToString("N"));
-                if (store.Claim(o, now)) { SupersedeRecovery(rule); Start(o); }
+                SupersedeRecovery(rule);
+                if (store.Claim(o, now)) Start(o);
             }
             while (notices.TryDequeue(out var n)) if (n.Expires >= now && n.Generation == State.Generation) tasks.Add(n);
             foreach (var (id, j) in pending)

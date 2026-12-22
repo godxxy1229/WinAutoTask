@@ -9,6 +9,7 @@ public static class Program
     public const int NeedsReview = 2;
     public const int Failed = 3;
     public const int NotElevated = 4;
+    public const int NewerInstalled = 5;
 
     public static int Main(string[] args)
     {
@@ -35,6 +36,11 @@ public static class Program
         {
             log.Write("Needs review: " + e.Message);
             return NeedsReview;
+        }
+        catch (SetupDowngradeException e)
+        {
+            log.Write("Nothing was changed. " + e.Message);
+            return NewerInstalled;
         }
         catch (Exception e)
         {

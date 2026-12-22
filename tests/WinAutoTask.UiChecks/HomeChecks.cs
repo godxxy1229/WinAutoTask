@@ -130,8 +130,20 @@ partial class Program
         if (picker.Confirmed() != moment.AddHours(1)) throw new Exception("A stale pause end would be refused by the service");
         moment = now;
         var dialog = Dialogs.Create(w, T("모두 일시 중지"), T("예약, 전원 작업, 단축키와 반복 입력을 중지합니다.\n이미 전달된 요청은 취소하지 못할 수 있습니다."),
-            T("중지"), T("취소"), DialogTone.Question, picker, 510);
+            T("중지"), T("돌아가기"), DialogTone.Question, picker, 510);
         InspectWorkday(dialog, "pause", () => picker.Preview.Runs.Length == 2);
+        var until = now.AddMinutes(15);
+        var editing = new PausePicker(view with { Data = view.Data with { Paused = true, Until = until } }, () => moment);
+        var change = editing.CreateDialog(w);
+        moment = now.AddMinutes(2);
+        if (editing.Confirmed() != until.AddHours(1) || editing.ActionLabel != T("중지 기간 변경"))
+            throw new Exception("Extension must start from the existing resume time");
+        InspectWorkday(change, "extend-pause", () => editing.Preview.Runs.Length == 2);
+        editing.Length.SelectedIndex = editing.Length.Items.Count - 1;
+        if (editing.Confirmed() != null || editing.ActionLabel != T("자동 재개 취소") ||
+            System.Windows.Automation.AutomationProperties.GetName(change.PrimaryButton) != T("자동 재개 취소") ||
+            change.CancelButton?.IsCancel != true)
+            throw new Exception("Automatic resume cancellation must differ from closing the dialog");
     }
 
     /// <summary>Browsing languages saves nothing and rebuilds nothing. Apply is never pressed here because it writes the user's preference.</summary>

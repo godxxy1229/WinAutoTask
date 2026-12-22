@@ -4,6 +4,10 @@
 
 ## Before you install
 
+- **Downgrades** · Setup refuses to overwrite a known newer version. Older installers may still allow this. Save current data separately and verify the old data copy on an isolated machine before rolling back.
+- **Mouse clicks** · The top left of the primary screen is `0.0`. When scaling could change the target, edit the schedule, verify the physical pixel location and save. JSON transfer clears this confirmation.
+- **Service recovery** · The health task retries a failed start up to five times after its own recovery stop. Check event 102 if the service stays offline. Intentional stops are preserved. To cancel pending recovery when the service is already stopped, disable its startup type.
+
 Choose the x64 installer or the Windows 11 Arm64 preview (build 22000 or later). An x64 runtime cannot satisfy the Arm64 installer. Use a local interactive session. Interactive actions may be skipped while signed out, locked or using a remote desktop. The x64 installer requires Windows build 17763 or later. Runtime support also depends on the OS edition. See [Microsoft's support matrix](https://learn.microsoft.com/dotnet/core/install/windows).
 
 Download the installer and `SHA256SUMS` from the same release. Compare the published hash with `Get-FileHash .\WinAutoTask-Setup-x64.exe` using the filename you chose. For releases with GitHub attestations, check provenance with `gh attestation verify <file> --repo godxxy1229/WinAutoTask`. The installers are unsigned. Follow your organization's software approval policy.
@@ -14,6 +18,8 @@ To explore safely, run `WinAutoTask.Desktop.exe --demo` from the installation fo
 
 - **Home** shows service connectivity and readiness separately. Check for a missing tray, a locked session, a missing screen approval or a delayed automatic resume. Older results have a date or a Yesterday label. Use **Apply** to confirm a language change.
 - **Pause all** previews the scheduled runs you will skip, including a run at the end time. An indefinite pause previews the next 24 hours. Turning everything off can lose the mix of enabled and disabled schedules.
+- **Change pause duration** extends an existing timed pause without briefly resuming. **Extend by 1 hour** adds time to the current deadline. **Cancel automatic resume** keeps automation paused until you resume it. **Go back** leaves the timer unchanged.
+- **Skip** shows the number of affected schedules, the number of skipped runs and the first run afterwards. Dates in another year include the year. Undo and the accompanying message disappear together after 60 seconds.
 - **Import** can map all schedules for a missing screen to one local screen. Approvals stay on the original PC. Check locked use separately and verify that the same screen has a way to turn back on.
 
 - **Settings** keeps unsaved edits across tabs. Save becomes available after a change. Resolve edits to the same field by loading the latest values. Closing or changing language offers Save, Don't save, or Keep editing.
@@ -146,6 +152,7 @@ Live data resides in `%ProgramData%\WinAutoTask\Data`. Demo data resides in `%LO
 | Duplicate prevention | Schedule and occurrence identifiers with timestamps for 400 days, without result details. |
 | Diagnostics | About five minutes after service start and every 24 hours thereafter. Automatic and manual backups share one verified snapshot. |
 | Recovery copies | One pre-install data folder and one pre-restore database, stored separately. These can include earlier history. |
+| Previous version | One extra copy of existing data under `%ProgramData%\WinAutoTask\Backup\previous-<version>-<time>\Data`. Reinstalling the same version preserves this copy. |
 | App logs | Two 512 KiB service files, two 256 KiB agent files and two 256 KiB setup files. |
 
 A manual backup in Diagnostics verifies a database copy before replacing the previous snapshot. It includes schedules, preferences, execution records and duplicate prevention data. External programs, WAV files, Windows settings and personal documents are excluded. Restoring while paused replaces schedules, preferences and history, clears hardware approvals and keeps automation paused until explicit review and resume.

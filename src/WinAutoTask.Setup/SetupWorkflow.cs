@@ -75,9 +75,19 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log, SetupMachine
         RequireRecognizableAppDirectory();
         machine.RequireTrustedData();
         log.FileReady = Directory.Exists(layout.DataRoot);
+        if (!forUninstall) RejectDowngrade();
         machine.ServiceIsOurs();
         machine.RequireOwnTasks();
         log.Write("Checks passed.");
+    }
+
+    /// <summary>An older version may not read data that the installed version saved. An unknown version is not blocked.</summary>
+    void RejectDowngrade()
+    {
+        // An interrupted update leaves the previous version only in its backup.
+        var installed = machine.ProgramVersion(SetupBackup.Pending(layout)?.AppCopy ?? layout.AppDirectory);
+        if (installed != null && machine.PackageVersion is { } package && package.CompareTo(installed) < 0)
+            throw new SetupDowngradeException(installed, package);
     }
 
     /// <summary>Before files are copied: stop everything, pause, and back up data and the previous program files.</summary>
@@ -148,6 +158,7 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log, SetupMachine
         FolderSecurity.RejectLinksInside(layout.DataRoot);
         if (FolderSecurity.HasUnexpectedWriters(layout.DataRoot)) throw new SetupReviewException("The data folder still allows other accounts to write.");
         WritePauseMarker();
+        RecordDataVersion();
 
         machine.ServiceIsOurs();
         machine.RegisterService();
@@ -162,21 +173,61 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log, SetupMachine
     }
 
     /// <summary>Keeps the data copy, drops the previous program files and clears the pending marker.</summary>
-    void Commit()
+    internal void Commit()
     {
         var backup = SetupBackup.Pending(layout);
         if (backup == null) return;
         File.Delete(layout.PendingFile);
-        try
+        bool kept = CleanUp(() =>
+        {
+            if (ReplacedVersion(backup) is { } version) backup.RecordPrevious(version);
+            if (SetupBackup.KeepPreviousData(layout, backup.Directory) is { } name)
+                log.Write("Data from before the version change is kept separately: " + name);
+        });
+        CleanUp(() =>
         {
             if (Directory.Exists(backup.AppCopy)) Directory.Delete(backup.AppCopy, true);
+            // Until the separate copy exists, an older backup may hold the only data the previous version can read.
             // Do not evict a rollback source on a failed upgrade or a clock rollback.
-            SetupBackup.Prune(layout, SetupLayout.KeptBackups, backup.Directory);
+            if (kept) SetupBackup.Prune(layout, SetupLayout.KeptBackups, backup.Directory);
+        });
+    }
+
+    bool CleanUp(Action step)
+    {
+        try
+        {
+            step();
+            return true;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or SetupReviewException)
         {
-            log.Write("Completed backup cleanup deferred until pruning.");
+            log.Write("Completed backup cleanup deferred until pruning. " + e.GetType().Name);
+            return false;
         }
+    }
+
+    /// <summary>
+    /// The version whose data this update replaced, "unknown" when nothing recorded it, or null when the version
+    /// did not go up. A reinstall must not push out the copy that an earlier version can still read.
+    /// </summary>
+    string? ReplacedVersion(SetupBackup backup)
+    {
+        var database = new FileInfo(Path.Combine(backup.DataCopy, "state.db"));
+        if (!database.Exists || database.Length == 0) return null;
+        // An older setup can run over newer data without converting it, so the newer of the two wrote the data.
+        var program = machine.ProgramVersion(backup.AppCopy);
+        var data = SetupVersion.OfData(backup.DataCopy);
+        var previous = data?.CompareTo(program) > 0 ? data : program;
+        if (previous == null) return SetupBackup.UnknownVersion;
+        return previous.CompareTo(machine.PackageVersion) < 0 ? previous.ToString() : null;
+    }
+
+    /// <summary>Notes the newest version that may write this data, before its service starts. Rollback restores the old note.</summary>
+    internal void RecordDataVersion()
+    {
+        if (machine.PackageVersion is not { } package || package.CompareTo(SetupVersion.OfData(layout.DataDirectory)) <= 0) return;
+        SetupBackup.WriteThrough(Path.Combine(layout.DataDirectory, SetupLayout.DataVersionName), package.ToString());
     }
 
     /// <summary>Restores the pending backup. Without a previous service, removes what this setup registered.</summary>

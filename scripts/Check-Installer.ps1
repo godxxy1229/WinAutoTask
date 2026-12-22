@@ -67,6 +67,7 @@ function Invoke-InstallerCheck([string]$Flavor,[string]$Storage='lzx',[string]$E
     }
     $status=& (Join-Path $folder 'WinAutoTask.Service.exe') --check
     if ($LASTEXITCODE -or $status -notmatch 'connected=true operator=True paused=True .*mode=Normal') {throw "Installed service IPC check failed: $status"}
+    if ($status -notmatch 'build=\d+ sqlite=3\.\d+\.\d+'){throw "Missing native platform versions: $status"}
     Write-Host "PASS $Flavor installed paused, service confirmed $status"
 }
 function Unregister-TestInstallation {
@@ -77,6 +78,20 @@ function Unregister-TestInstallation {
     if((Get-Service WinAutoTask -ErrorAction SilentlyContinue) -or (Test-Path (Join-Path $folder 'WinAutoTask.Service.exe')) -or !(Test-Path (Join-Path $data 'state.db'))){throw 'Uninstall did not preserve only data'}
 }
 . "$PSScriptRoot\Check-Storage.ps1"
+function Get-TransitionSnapshot {
+    $root=Join-Path $env:ProgramData 'WinAutoTask\Backup'
+    $copies=@(Get-ChildItem -LiteralPath $root -Directory -Filter 'previous-*')
+    if($copies.Count -ne 1 -or $copies[0].Name -notlike "previous-$PreviousVersion-*"){
+        throw "Expected one rollback data copy for $PreviousVersion"
+    }
+    $saved=Join-Path $copies[0].FullName 'Data'
+    if(!(Test-Path -LiteralPath (Join-Path $saved 'paused')) -or (Test-Path -LiteralPath (Join-Path $saved 'measure'))){
+        throw 'The rollback data must open paused and exclude measurement logs'
+    }
+    $db=Get-Item -LiteralPath (Join-Path $saved 'state.db')
+    if(!$db.Length){throw 'Rollback database is empty'}
+    return $copies[0].Name + '/' + (Get-FileHash -LiteralPath $db.FullName).Hash
+}
 if($CompareStorage){
     Invoke-StorageComparison
     Unregister-TestInstallation
@@ -89,6 +104,13 @@ if ($Previous) {
     elseif($AutoUpgrade){ Invoke-InstallerCheck 'Offline' 'auto' 'shared' }
     else{ Invoke-InstallerCheck $First }
     Confirm-Fixture
+    if($PreviousVersion -eq '0.2.0-beta.11'){
+        $original=Get-TransitionSnapshot
+        Invoke-InstallerCheck $First
+        Confirm-Fixture
+        if((Get-TransitionSnapshot) -ne $original){throw 'Reinstall rotated the last compatible rollback copy'}
+        Write-Host "PASS reinstall preserves a single unchanged $PreviousVersion rollback copy"
+    }
     if($DefaultUpgrade){ Test-StoragePolicy $PreviousStorage }
     Test-OperationsFixture -Create
     Write-Output "PASS cross-version upgrade $PreviousVersion to beta.14 ($First)"

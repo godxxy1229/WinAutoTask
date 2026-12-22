@@ -278,6 +278,8 @@ english.HelperElevation=This setup must run as an administrator on 64-bit Window
 korean.HelperElevation=이 설치 프로그램은 64비트 Windows에서 관리자 권한으로 실행해야 합니다.
 english.HelperFailed=A WinAutoTask setup step failed (code %1). See %2 for details.
 korean.HelperFailed=WinAutoTask 설치 단계가 실패했습니다(코드 %1). 자세한 내용은 %2에서 확인하세요.
+english.DowngradeBlocked=WinAutoTask %1 is already installed. This installer contains the older version %2, so nothing was changed.%n%nAn older version may not be able to read your current schedules. Use an installer for %1 or later.
+korean.DowngradeBlocked=WinAutoTask %1 버전이 이미 설치되어 있습니다. 이 설치 파일은 더 오래된 %2 버전이므로 아무것도 변경하지 않았습니다.%n%n이전 버전에서는 현재 예약을 읽지 못할 수 있습니다. %1 버전 이상의 설치 파일을 사용하세요.
 english.ExtractFailed=Setup could not unpack its own files, so WinAutoTask was not changed. Download the installer again and retry.%n%n%1
 korean.ExtractFailed=설치 파일의 내용을 풀지 못해 WinAutoTask를 변경하지 않았습니다. 설치 파일을 다시 받아 실행하세요.%n%n%1
 #if Variant == "Lite"
@@ -659,6 +661,123 @@ begin
     Result := Backup + Name + '\App';
 end;
 
+{ Version of the program files in a folder, or an empty string. The uninstall entry is not used here,
+  because an update that was rolled back leaves its newer version there. }
+function AppVersionIn(const Dir: String): String;
+var
+  Json: AnsiString;
+  Text: String;
+  P: Integer;
+begin
+  Result := '';
+  if not LoadStringFromFile(AddBackslash(Dir) + 'WinAutoTask.Service.deps.json', Json) then Exit;
+  Text := String(Json);
+  P := Pos('"WinAutoTask.Service/', Text);
+  if P = 0 then Exit;
+  Text := Copy(Text, P + 21, 65);
+  Result := Copy(Text, 1, Pos('"', Text) - 1);
+end;
+
+{ Takes the text before the next dot. }
+function NextPart(var Rest: String): String;
+var
+  P: Integer;
+begin
+  P := Pos('.', Rest);
+  if P = 0 then P := Length(Rest) + 1;
+  Result := Copy(Rest, 1, P - 1);
+  Delete(Rest, 1, P);
+end;
+
+{ 1 for a number, 2 for a word and 0 for text that a semantic version cannot contain. }
+function PartKind(const Part: String): Integer;
+var
+  I: Integer;
+begin
+  Result := 0;
+  if Part = '' then Exit;
+  Result := 1;
+  for I := 1 to Length(Part) do
+    if Pos(Part[I], '0123456789') = 0 then
+    begin
+      Result := 2;
+      if Pos(Lowercase(Part[I]), 'abcdefghijklmnopqrstuvwxyz-') = 0 then
+      begin
+        Result := 0;
+        Exit;
+      end;
+    end;
+  if (Result = 1) and (Length(Part) > 1) and (Part[1] = '0') then Result := 0;
+end;
+
+function SplitRelease(const Value: String; var Core, Labels: String): Boolean;
+var
+  P, I: Integer;
+  Rest: String;
+begin
+  Core := Value;
+  Labels := '';
+  P := Pos('-', Value);
+  if P > 0 then
+  begin
+    Core := Copy(Value, 1, P - 1);
+    Labels := Copy(Value, P + 1, Length(Value));
+  end;
+  Result := (P = 0) or (Labels <> '');
+  Rest := Core;
+  for I := 1 to 3 do
+    if PartKind(NextPart(Rest)) <> 1 then Result := False;
+  if Rest <> '' then Result := False;
+  Rest := Labels;
+  while Rest <> '' do
+    if PartKind(NextPart(Rest)) = 0 then Result := False;
+end;
+
+{ Numbers come before words, and the longer of two numbers is larger. }
+function CompareParts(A, B: String): Integer;
+var
+  Left, Right: String;
+begin
+  Result := 0;
+  while (Result = 0) and ((A <> '') or (B <> '')) do
+  begin
+    Left := NextPart(A);
+    Right := NextPart(B);
+    Result := PartKind(Left) - PartKind(Right);
+    if (Result = 0) and (PartKind(Left) = 1) then Result := Length(Left) - Length(Right);
+    if Result = 0 then Result := CompareStr(Left, Right);
+  end;
+end;
+
+{ Semantic version order, so beta.9 comes before beta.10 and a beta before its release. Matches
+  SetupVersion in the setup helper. Returns 0 when either version is not recognized. }
+function CompareReleases(const A, B: String): Integer;
+var
+  CoreA, CoreB, LabelsA, LabelsB: String;
+begin
+  Result := 0;
+  if not SplitRelease(A, CoreA, LabelsA) or not SplitRelease(B, CoreB, LabelsB) then Exit;
+  Result := CompareParts(CoreA, CoreB);
+  if (Result <> 0) or (LabelsA = LabelsB) then Exit;
+  if LabelsA = '' then Result := 1
+  else if LabelsB = '' then Result := -1
+  else Result := CompareParts(LabelsA, LabelsB);
+end;
+
+{ Why this installer may not replace the installed version, or an empty string. An unknown version
+  is not blocked. The setup helper repeats the check before it changes anything. }
+function DowngradeText: String;
+var
+  Current: String;
+begin
+  Result := '';
+  if PreviousAppFolder = '' then Exit;
+  Current := AppVersionIn(PreviousAppFolder);
+  if CompareReleases(Current, '{#AppVersion}') <= 0 then Exit;
+  Log('Blocked a downgrade from ' + Current + ' to {#AppVersion}');
+  Result := FmtMessage(CustomMessage('DowngradeBlocked'), [Current, '{#AppVersion}']);
+end;
+
 { Reads the runtime version recorded by the previous self-contained build, if any. }
 function BundledVersionIn(const Dir: String): String;
 var
@@ -863,14 +982,24 @@ begin
   else
     Result := CustomMessage('RtLzx');
 end;
-
-function InitializeSetup: Boolean;
-begin
-  ScanCurrentApp;
-  Result := StorageMode <> '';
-  if not Result then SuppressibleMsgBox(CustomMessage('StorageInvalid'), mbError, MB_OK, IDOK);
-end;
 #endif
+
+{ Runs before the wizard, any download and any change to the installed version. }
+function InitializeSetup: Boolean;
+var
+  Blocked: String;
+begin
+  Blocked := DowngradeText;
+#if Variant == "Offline"
+  if Blocked = '' then
+  begin
+    ScanCurrentApp;
+    if StorageMode = '' then Blocked := CustomMessage('StorageInvalid');
+  end;
+#endif
+  Result := Blocked = '';
+  if not Result then SuppressibleMsgBox(Blocked, mbError, MB_OK, IDOK);
+end;
 
 { Runtime check page. Each row is a short bold label followed by wrapped text. }
 function RuntimeKey(const Name: String): TNewStaticText;
@@ -1268,6 +1397,10 @@ end;
 
 function HelperFailureText(Code: Integer): String;
 begin
+  Result := '';
+  if Code = 5 then
+    Result := DowngradeText;
+  if Result <> '' then Exit;
   if Code < 0 then
     Result := CustomMessage('HelperMissing')
   else if Code = 2 then

@@ -1,5 +1,9 @@
 # Idle cost measurement (O2)
 
+`starts.csv` records start notifications and whether the observer acquired a process handle. `MatchedHelperStarts` counts matches to self-reports by PID and start time. `CompletedObservations` counts external exit samples. If `ShortLivedMissed` is high, short jobs without self-reports may cost more than the recorded total.
+
+Run `-TraceGc` and `-ObserveSeconds` separately on the sandbox service. Observations of 300 seconds or more enforce a default 0.2% CPU limit, adjustable with `-MaxIdleCpuPercent`.
+
 Measurement is opt-in. Nothing is recorded unless an administrator creates `%ProgramData%\WinAutoTask\Data\measure`. Service logs hold only times, process IDs, exit codes, event names and counters. They contain no schedule names, paths, command lines, display IDs, user names or keys. Nothing is sent over the network.
 
 ## What is measured

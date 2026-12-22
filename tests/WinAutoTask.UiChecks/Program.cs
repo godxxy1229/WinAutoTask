@@ -562,6 +562,7 @@ partial class Program
         CheckFirstRun(w);
         await CheckResume(w, true);
         await CheckEditor();
+        await CheckClickConfirmation();
         async Task<Response> Send(Request req)
         {
             var res = (await Transport.Call(req, true)).Localized();
@@ -627,6 +628,7 @@ partial class Program
                 CheckBanner(w, "home (populated)");
                 CheckRecentDay(w);
                 CheckPausePreview(w, final);
+                CheckLongSkip(w, final);
             }
             if (idx == 1)
             {

@@ -16,7 +16,7 @@ foreach($name in 'Measure.ps1','Measure-Idle.ps1','Measure-Report.ps1'){
 }
 
 # Measure-Idle.ps1 needs elevation and an installed service. Load only its pure functions.
-$wanted='Get-WatPercentile','ConvertTo-WatUtc','Join-WatRuns','Get-WatRunSummary'
+$wanted='Get-WatPercentile','ConvertTo-WatUtc','Join-WatRuns','Get-WatMatchedStarts','Get-WatRunSummary'
 $found=@($idle.FindAll({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $wanted -contains $node.Name},$true))
 Assert-WatEqual $wanted.Count $found.Count 'functions in Measure-Idle.ps1'
 foreach($function in $found){. ([scriptblock]::Create($function.Extent.Text))}
@@ -40,6 +40,10 @@ $observed=@(
     (New-WatObserved 'Probe' 400 1 30)
 )
 $runs=@(Join-WatRuns $reported $observed)
+Assert-WatEqual 2 (Get-WatMatchedStarts $reported $observed) 'independent start events match process ID and time'
+Assert-WatEqual 0 (Get-WatMatchedStarts $reported @()) 'empty observer is not coverage'
+Assert-WatEqual 0 (Get-WatMatchedStarts $reported @($observed[3])) 'recycled PID is not a match'
+Assert-WatEqual 1 (Get-WatMatchedStarts $reported @($observed[0],$observed[0])) 'duplicate starts are counted once'
 Assert-WatEqual 8 $runs.Count 'combined run count'
 $health=Get-WatRunSummary $runs 'Health' 10
 Assert-WatEqual '4/3/1/920/92/220' (@($health.Runs,$health.SelfReported,$health.ObservedOnly,$health.CpuMsTotal,$health.CpuMsPerMinute,$health.CpuMsP50) -join '/') 'health runs count once'

@@ -2,9 +2,11 @@
 param([Parameter(Mandatory)][string]$AppDirectory,[ValidateRange(1,5000000)][int]$Requests=100000,
     [ValidateRange(0,128)][int]$TestGen0MiB=0, [switch]$TraceGc,
     [ValidateRange(0,256)][int]$Schedules=0,
-    [ValidateRange(0,3600)][int]$ObserveSeconds=0)
+    [ValidateRange(0,3600)][int]$ObserveSeconds=0,
+    [ValidateRange(0.001,100)][double]$MaxIdleCpuPercent=0.2)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
+if ($ObserveSeconds -and $TraceGc) {throw 'Measure low-load CPU and trace GC in separate runs.'}
 $previous=$env:WAT_TEST_PROFILE
 $id=[guid]::NewGuid().ToString('N')
 $env:WAT_TEST_PROFILE=$id
@@ -112,6 +114,9 @@ try {
         $utilization=100*$idles[-1].CpuMs/($sw.Elapsed.TotalMilliseconds*[Environment]::ProcessorCount)
         "Observed service CPU {0:N4}% across {1} logical CPUs" -f $utilization,[Environment]::ProcessorCount
         if($ObserveSeconds -ge 330 -and $idles[-1].Backups -ne 1){throw 'First automatic backup missing'}
+        if($ObserveSeconds -ge 300 -and $utilization -gt $MaxIdleCpuPercent){
+            throw "Sandbox low-load CPU exceeded $MaxIdleCpuPercent% over $ObserveSeconds seconds"
+        }
     }
     if (!$proc.WaitForExit(20000) -or $proc.ExitCode -ne 0){throw 'Sandbox did not exit cleanly'}
     if($TraceGc){

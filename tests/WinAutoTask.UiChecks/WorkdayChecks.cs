@@ -31,8 +31,7 @@ partial class Program
             Action = ActionKind.MonitorOff, Name = korean ? "안내 화면" : "Lobby display" };
         var view = sandbox with { Now = day, Data = sandbox.Data with { Paused = false, Until = null, Rules = [Off(0), Off(25)] } };
         var picker = new DelayPicker(view);
-        var dialog = Dialogs.Create(w, T("모니터 끄기 미루기"), T("선택한 시각까지 모니터 끄기만 건너뜁니다."),
-            T("적용"), T("취소"), DialogTone.Question, picker, 480);
+        var dialog = picker.CreateDialog(w);
         InspectWorkday(dialog, "delay", () => picker.Ready && picker.Through?.LocalDateTime == day.Date.AddHours(22));
 
         var until = new DateTimeOffset(day.Date.AddHours(22));
@@ -43,16 +42,17 @@ partial class Program
             result.Children.OfType<RadioButton>().Last().IsChecked = true;
             return result;
         }
-        FluentDialog Show(DelayPicker content) => Dialogs.Create(w, T("모니터 끄기 미루기"), T("선택한 시각까지 모니터 끄기만 건너뜁니다."),
-            T("적용"), T("취소"), DialogTone.Question, content, 480);
+        FluentDialog Show(DelayPicker content) => content.CreateDialog(w);
         // A running delay next to a separate skip. The cancel covers the delay only.
         var own = Cancel(Held(0, false), Held(25, true));
-        InspectWorkday(Show(own), "delay-cancel", () => own.Ready && own.Cancelling && own.Picks.Count == 0);
+        InspectWorkday(Show(own), "delay-cancel", () => own.Ready && own.Cancelling && own.Picks.Count == 0 &&
+            own.ActionLabel == T("미루기 취소"));
         // Skips without an origin. Nothing is chosen in advance.
         var unknown = Cancel(Held(0, false), Held(25, false));
         if (unknown.Ready || unknown.Picks.Count != 2 || unknown.Picked.Length != 0) throw new Exception("Skips of unknown origin must be chosen one by one");
         unknown.Picks[1].IsChecked = true;
-        InspectWorkday(Show(unknown), "delay-choose", () => unknown.Ready && unknown.Picked.Length == 1);
+        InspectWorkday(Show(unknown), "delay-choose", () => unknown.Ready && unknown.Picked.Length == 1 &&
+            unknown.ActionLabel == T("건너뛰기 취소"));
     }
 
     static async Task CheckDayOffs(MainWindow w, Guid first, Guid second)

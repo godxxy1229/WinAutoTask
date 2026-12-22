@@ -11,6 +11,8 @@ public class SetupMachine(SetupLayout layout)
     static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(60);
     static readonly TimeSpan CloseGrace = TimeSpan.FromSeconds(10);
 
+    public virtual SetupVersion? PackageVersion => SetupVersion.Package;
+    public virtual SetupVersion? ProgramVersion(string directory) => SetupVersion.OfPrograms(directory);
     public virtual void RequireTrustedData() => FolderSecurity.RequireTrustedExistingDataRoot(layout.DataRoot);
     public virtual void SecureData() => FolderSecurity.Apply(layout.DataRoot, FolderSecurity.DataFolderAcl());
     public virtual bool ServiceIsOurs() => ServiceRegistration.IsOurs(layout);

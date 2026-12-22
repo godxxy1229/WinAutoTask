@@ -7,12 +7,59 @@ public sealed partial class Coordinator
     sealed record DisplayRequest(Schedule Rule, string Slot, DateTimeOffset Ready, DateTimeOffset Expires, long InputBoundary);
     // One request per screen. A request for every screen comes first and later screen commands follow it.
     DisplayRequest[]? recovery;
+    // The first tick after a suspend, or the start of this process. Tick and InputBoundary are system uptimes.
+    sealed record RecoveryOrigin(DateTimeOffset At, long Tick, long InputBoundary, bool Resume);
+    // Set until the displays are planned. It outlives a storage wait, so a late plan still uses the original time.
+    RecoveryOrigin? origin;
+    // A failed open can already have recorded this boot. The next attempt no longer sees it as new.
+    bool newBoot;
+    long seenAwake, seenUptime;
+
+    void ObserveStart()
+    {
+        origin = new(started, lastUptime, 0, false);
+        newBoot = store.NewBoot;
+        (seenAwake, seenUptime) = (lastAwake, lastUptime);
+    }
+
+    // Runs on every tick, including those that cannot write. The scheduling cursor stays behind during a storage wait.
+    void ObserveWake(DateTimeOffset now)
+    {
+        long run = awake(), up = uptime(), ran = run - seenAwake;
+        // Include the input that woke the machine, even if it preceded the first tick or a blocked write delayed that tick.
+        if (up - seenUptime - ran > 1200) origin = new(now, up, Math.Max(0, up - Math.Max(2000, ran)), true);
+        (seenAwake, seenUptime) = (run, up);
+    }
+
+    void DropRecovery()
+    {
+        recovery = null;
+        origin = null;
+    }
+
+    // The store accepts writes again. Call before the clocks are anchored to the end of the wait.
+    void ContinueRecovery(DateTimeOffset now, long up)
+    {
+        bool Matches(DateTimeOffset at, long tick) => Math.Abs((now - at).TotalMilliseconds - (up - tick)) <= 1200;
+        // A wall clock change during the wait makes the original times unusable.
+        if (!Matches(clockSample, lastUptime) || origin is { } from && !Matches(from.At, from.Tick)) DropRecovery();
+        var after = origin?.At ?? cursor;
+        ScheduleDisplayRecovery();
+        if (recovery == null) return;
+        // Commands that came due during the wait were recorded as missed. They still replace an older display state.
+        foreach (var o in Planner.Range(State.Rules.Where(r => r.Monitor), after, now, zone, maxPerRule: 1, includeSkips: true))
+            SupersedeRecovery(o.Rule);
+    }
 
     // Reconstruct a display state only. Never replay other missed work, one-shots,
     // a skipped transition, or anything that predates an edit or manual pause.
-    void ScheduleDisplayRecovery(DateTimeOffset now, bool resume)
+    void ScheduleDisplayRecovery()
     {
-        if (!State.RecoverMonitor || blocked || restricted || store.Uncertain || !resume && !store.NewBoot) return;
+        // Until the store opens, neither the opt-in nor a new boot is known.
+        if (transient || origin is not { } from) return;
+        DropRecovery();
+        if (!State.RecoverMonitor || blocked || restricted || store.Uncertain || !from.Resume && !newBoot) return;
+        var now = from.At;
         var since = now.AddHours(-24);
         if (State.RecoveryFrom is { } boundary && boundary > since) since = boundary;
         if (since >= now) return;
@@ -20,8 +67,7 @@ public sealed partial class Coordinator
         if (plan.Length == 0) return;
         var ready = now.AddSeconds(3);
         if (started.AddSeconds(State.Settings.StartWait) > ready) ready = started.AddSeconds(State.Settings.StartWait);
-        var tick = uptime();
-        var origin = resume ? "resume/" + tick : "start";
+        var source = from.Resume ? "resume/" + from.Tick : "start";
         List<DisplayRequest> requests = [];
         foreach (var last in plan)
         {
@@ -30,9 +76,7 @@ public sealed partial class Coordinator
             // A screen command that follows an all-screen command keeps time to run after it.
             var expires = ready.AddSeconds(last.Rule.Display != null && plan[0].Rule.Display == null ? 120 : 90);
             if (expires > cutoff) expires = cutoff;
-            // Include the input that woke the machine, even if it preceded the first tick.
-            requests.Add(new(last.Rule, $"display/{store.Boot}/{origin}/{last.Key}", ready,
-                expires, resume ? Math.Max(0, tick - 2000) : 0));
+            requests.Add(new(last.Rule, $"display/{store.Boot}/{source}/{last.Key}", ready, expires, from.InputBoundary));
         }
         recovery = requests.Count == 0 ? null : [.. requests];
     }
@@ -45,10 +89,9 @@ public sealed partial class Coordinator
         if (rest.Length != recovery.Length) recovery = rest.Length == 0 ? null : rest;
     }
 
-    void RecoverDisplay(DateTimeOffset now, List<Occurrence> due)
+    void RecoverDisplay(DateTimeOffset now)
     {
         if (blocked || restricted || !State.RecoverMonitor || store.Uncertain) recovery = null;
-        foreach (var o in due) SupersedeRecovery(o.Rule);
         if (recovery is not { } requests) return;
         List<DisplayRequest> waiting = [];
         foreach (var request in requests)

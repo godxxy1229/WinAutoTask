@@ -68,12 +68,17 @@ public static class HealthPolicy
     }
 }
 
-// Executed by the product-owned health task as SYSTEM. Never starts a deliberately stopped service.
+// Executed by the product-owned health task as SYSTEM. Never starts a deliberately stopped service. It only finishes a
+// restart that it requested itself, as recorded in PendingRestart.
 internal static class Health
 {
     static readonly string Root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "WinAutoTask", "Data");
+    static readonly string PendingPath = Path.Combine(Root, "health-restart"), MarkerPath = Path.Combine(Root, "watchdog-restart"),
+        AgentPath = Path.Combine(Root, "health-agent");
+    static readonly TimeSpan AgentWatch = TimeSpan.FromSeconds(5);
     static string Self => Environment.ProcessPath ?? "";
     static long Now => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+    static long Uptime => Environment.TickCount64 / 1000;
 
     public static async Task<int> Check()
     {
@@ -87,14 +92,21 @@ internal static class Health
         using (var id = WindowsIdentity.GetCurrent())
             if (!id.IsSystem) return 4;
         if (!HealthPolicy.SamePath(Self, Transport.Sibling("Service"))) return 4;
-        if (InMaintenance()) return 0;
+        if (InMaintenance())
+        {
+            DropPending("maintenance");
+            return 0;
+        }
         using var control = new ServiceController(Transport.ServiceName);
         try
         {
-            // Stopped, stopping, paused or starting: an operator, the installer or SCM owns the transition.
+            // Stopping, paused or starting: an operator, the installer or SCM owns the transition.
+            // Stopped: the same, unless this check requested the stop and its restart is still pending.
+            if (control.Status == ServiceControllerStatus.Stopped) return FinishRestart(control);
             if (control.Status != ServiceControllerStatus.Running) return 0;
         }
         catch (InvalidOperationException) { return 1; }
+        DropPending("service is running");
         int pid = Transport.ServicePid();
         if (pid <= 0 || !Directory.Exists(Root)) return 1;
         var checkpoint = Path.Combine(Root, "health.txt");
@@ -116,13 +128,16 @@ internal static class Health
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return 2; }
             if (failures < HealthPolicy.FailuresBeforeRestart) return 1;
             try { return Recover(control, pid, now, failures == HealthPolicy.FailuresBeforeRestart); }
-            catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or IOException or UnauthorizedAccessException)
-            {
-                Audit.Open(Root);
-                Audit.Log("Health recovery error " + e.GetType().Name);
-                return 1;
-            }
+            catch (Exception e) when (IsRecoveryError(e)) { return RecoveryError(e); }
         }
+    }
+    static bool IsRecoveryError(Exception e) =>
+        e is InvalidOperationException or System.ComponentModel.Win32Exception or IOException or UnauthorizedAccessException;
+    static int RecoveryError(Exception e)
+    {
+        Audit.Open(Root);
+        Audit.Log("Health recovery error " + e.GetType().Name);
+        return 1;
     }
 
     static int Recover(ServiceController control, int pid, long now, bool first)
@@ -152,13 +167,25 @@ internal static class Health
             return 3;
         }
         File.WriteAllLines(historyPath, recent.Append(now).TakeLast(HealthPolicy.MaxRecoveries).Select(HealthPolicy.Seconds));
-        var marker = Path.Combine(Root, "watchdog-restart");
-        File.WriteAllText(marker, HealthPolicy.Seconds(now));
+        // Both files exist before the stop. If this process ends early or the start fails, a later run finishes the restart.
+        var pending = new PendingRestart(now, (int)control.StartType, 0, Uptime);
+        File.WriteAllText(PendingPath, pending.ToString());
+        File.WriteAllText(MarkerPath, HealthPolicy.Seconds(now));
         Audit.Log("Health: service unresponsive. Graceful restart requested.");
-        bool requested = true;
+        int refused = 0;
         try { control.Stop(false); }
-        catch (InvalidOperationException) { requested = false; }
-        bool exited = process.WaitForExit(requested ? 15000 : 2000);
+        catch (InvalidOperationException e) { refused = ErrorCode(e); }
+        if (refused != 0)
+        {
+            control.Refresh();
+            if (PendingRestart.StoppedElsewhere(refused, control.Status == ServiceControllerStatus.Running))
+            {
+                Audit.Log("Health: another stop is in progress. No action.");
+                ForgetRestart();
+                return 1;
+            }
+        }
+        bool exited = process.WaitForExit(refused == 0 ? 15000 : 2000);
         if (!exited)
         {
             control.Refresh();
@@ -171,7 +198,9 @@ internal static class Health
             if (!exited)
             {
                 Audit.Log("Health: process did not exit.");
-                if (Transport.ServicePid() == pid) TryDelete(marker);
+                // An accepted stop can still finish later, and then the restart is due. Otherwise this instance keeps running.
+                control.Refresh();
+                if (Transport.ServicePid() == pid && control.Status == ServiceControllerStatus.Running) ForgetRestart();
                 return 1;
             }
         }
@@ -180,23 +209,85 @@ internal static class Health
         catch (System.ServiceProcess.TimeoutException) { }
         control.Refresh();
         if (control.Status != ServiceControllerStatus.Stopped) return 1;
-        if (InMaintenance() || control.StartType == ServiceStartMode.Disabled)
+        return InMaintenance() ? DropPending("maintenance") : FinishRestart(control);
+    }
+
+    // Starts the stopped service only when the last stop was requested by this check and nothing has changed since.
+    static int FinishRestart(ServiceController control)
+    {
+        if (!File.Exists(PendingPath)) return 0;
+        try
         {
-            Audit.Log("Health: restart skipped (maintenance or disabled).");
-            return 1;
+            // A file that cannot be read right now is not evidence. The next run checks again.
+            string? text = ReadText(PendingPath), marker = ReadText(MarkerPath);
+            if (text == null || marker == null && File.Exists(MarkerPath)) return 1;
+            var pending = PendingRestart.Parse(text);
+            var step = PendingRestart.Next(pending, marker, (int)control.StartType, Uptime);
+            if (step == RestartStep.Wait) return 1;
+            if (step == RestartStep.Exhausted) return ReportExhausted(pending!);
+            if (step != RestartStep.Start) return DropPending(step.ToString());
+            Audit.Open(Root);
+            if (!HealthPolicy.SamePath(HealthPolicy.ImageExecutable(ServiceImagePath()), Self))
+            {
+                Audit.Log("Health: service image mismatch. No action.");
+                ForgetRestart();
+                return 5;
+            }
+            return StartPending(control, pending! with { Attempts = pending.Attempts + 1, LastUptime = Uptime });
         }
+        catch (Exception e) when (IsRecoveryError(e)) { return RecoveryError(e); }
+    }
+
+    static int StartPending(ServiceController control, PendingRestart pending)
+    {
+        // Recorded before the attempt, so a start that ends this process still counts.
+        File.WriteAllText(PendingPath, pending.ToString());
         try
         {
             control.Start();
             control.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(30));
+            TryDelete(PendingPath);
             Audit.Log("Health: service restarted.");
         }
         catch (Exception e) when (e is InvalidOperationException or System.ServiceProcess.TimeoutException)
         {
-            Audit.Log("Health: restart pending " + e.GetType().Name);
+            Audit.Log("Health: restart pending " + e.GetType().Name + " " + ErrorCode(e) +
+                ". Attempt " + pending.Attempts + " of " + PendingRestart.MaxStarts + ".");
         }
         return 1;
     }
+
+    // The record stays, so every later run reports code 3 until the service starts or an operator steps in.
+    static int ReportExhausted(PendingRestart pending)
+    {
+        if (pending.Attempts > PendingRestart.MaxStarts) return 3;
+        File.WriteAllText(PendingPath, (pending with { Attempts = PendingRestart.MaxStarts + 1 }).ToString());
+        Audit.Open(Root);
+        Audit.Log("Health: start limit reached. Manual check required.");
+        try
+        {
+            EventLog.WriteEntry("WinAutoTask", "상태 확인 작업이 응답 없는 서비스를 중지한 뒤 다시 시작하지 못했습니다. 서비스를 직접 시작하세요.\r\n" +
+                "The health check stopped an unresponsive service and could not start it again. Start the service manually.\r\n" +
+                "attempts=" + PendingRestart.MaxStarts, EventLogEntryType.Error, 102);
+        }
+        catch (Exception e) { Audit.Log("Event log unavailable " + e.GetType().Name); }
+        return 3;
+    }
+
+    static int DropPending(string reason)
+    {
+        if (!File.Exists(PendingPath)) return 0;
+        TryDelete(PendingPath);
+        Audit.Open(Root);
+        Audit.Log("Health: pending restart cleared (" + reason + ").");
+        return 0;
+    }
+    static void ForgetRestart()
+    {
+        TryDelete(PendingPath);
+        TryDelete(MarkerPath);
+    }
+    static int ErrorCode(Exception e) => e.InnerException is System.ComponentModel.Win32Exception w ? w.NativeErrorCode : -1;
 
     static bool InMaintenance()
     {
@@ -238,25 +329,101 @@ internal static class Health
     {
         try { File.Delete(file); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
-    // Starts the product agent in the console session when no verified agent runs there.
+    // Starts the product agent in the console session when no verified agent runs there. An agent task that runs in
+    // another session, such as a disconnected one, does not count.
     static void EnsureAgent()
     {
         try
         {
             int session = Transport.WTSGetActiveConsoleSessionId();
-            if (session <= 0) return;
+            // Nobody is signed in at the console. The logon trigger handles the next sign-in.
+            if (session <= 0 || SessionInfo.SignIn(session) is not { } signIn) return;
             string agent = Transport.Sibling("Agent");
-            var processes = Process.GetProcessesByName("WinAutoTask.Agent");
-            try { if (processes.Any(p => p.SessionId == session && HealthPolicy.SamePath(ImageOf(p), agent))) return; }
-            finally { foreach (var p in processes) p.Dispose(); }
+            var launches = AgentLaunch.Read(ReadLines(AgentPath));
+            var last = AgentLaunch.Find(launches, session, signIn);
+            if (AgentAge(agent, session) is { } age)
+            {
+                if (last != null && age >= AgentLaunch.Settled) SaveLaunches(AgentLaunch.Replace(launches, session, null));
+                return;
+            }
+            if (last?.Due(Uptime) == false) return;
             using var ts = new TaskService();
             using var task = ts.GetTask(@"\WinAutoTask\Agent");
-            if (task == null || !task.Enabled || task.State == TaskState.Running) return;
-            var actions = task.Definition.Actions;
-            if (actions.Count == 1 && actions[0] is ExecAction action && HealthPolicy.SamePath(action.Path, agent))
-                task.RunEx(TaskRunFlags.UseSessionId, session, null)?.Dispose();
+            if (task == null || !task.Enabled) return;
+            var definition = task.Definition;
+            if (definition.Actions.Count != 1 || definition.Actions[0] is not ExecAction action || !HealthPolicy.SamePath(action.Path, agent)) return;
+            // Recorded before the launch. Without a record, a failing agent would be started again every minute.
+            var launch = new AgentLaunch(session, signIn, (last?.Count ?? 0) + 1, Uptime);
+            SaveLaunches(AgentLaunch.Replace(launches, session, launch));
+            Audit.Open(Root);
+            string result;
+            try
+            {
+                // Any other policy could end or queue behind the agent of another signed-in user.
+                if (task.State == TaskState.Running && definition.Settings.MultipleInstances != TaskInstancesPolicy.Parallel)
+                    result = "task is busy in another session";
+                else
+                {
+                    task.RunEx(TaskRunFlags.UseSessionId, session, null)?.Dispose();
+                    var (running, exit) = WatchAgent(agent, session);
+                    if (exit != null && !running) SaveLaunches(AgentLaunch.Replace(launches, session, launch = launch with { Exit = exit }));
+                    result = running ? "running" : exit == AgentExit.Elevated ? "exited, elevated sign-in" :
+                        exit != null ? "exited with code " + exit : "not seen";
+                }
+            }
+            catch (Exception e) { result = "failed " + e.GetType().Name + " " + e.HResult.ToString("X8"); }
+            Audit.Log("Health: agent launch " + launch.Count + " in session " + session + ", " + result +
+                (result == "running" ? "." : ". Next attempt after " + (launch.Delay + 30) / 60 + " min."));
         }
-        catch { /* No interactive desktop before sign-in. The logon trigger handles this case. */ }
+        catch { /* Task Scheduler or session state is unavailable. The next run checks again. */ }
+    }
+    static void SaveLaunches(AgentLaunch[] launches) => File.WriteAllLines(AgentPath, launches.Select(l => l.ToString()));
+    // Age of the verified agent in a session, or null when none runs there.
+    static TimeSpan? AgentAge(string agent, int session)
+    {
+        TimeSpan? age = null;
+        foreach (var p in Process.GetProcessesByName("WinAutoTask.Agent"))
+            using (p)
+            {
+                if (p.SessionId != session || !HealthPolicy.SamePath(ImageOf(p), agent)) continue;
+                try { age = DateTime.Now - p.StartTime; }
+                catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { age ??= TimeSpan.Zero; }
+            }
+        return age;
+    }
+    // Observes a new agent for a few seconds. An agent that exits at once is only visible while its process handle is held.
+    static (bool Running, int? Exit) WatchAgent(string agent, int session)
+    {
+        var clock = Stopwatch.StartNew();
+        while (clock.Elapsed < AgentWatch)
+        {
+            using var process = FindAgent(agent, session);
+            if (process == null) { Thread.Sleep(25); continue; }
+            var left = AgentWatch - clock.Elapsed;
+            if (!process.WaitForExit(left > TimeSpan.Zero ? left : TimeSpan.Zero)) return (true, null);
+            // The logon trigger may have started another agent at the same moment.
+            return (AgentAge(agent, session) != null, process.ExitCode);
+        }
+        return (AgentAge(agent, session) != null, null);
+    }
+    static Process? FindAgent(string agent, int session)
+    {
+        Process? found = null;
+        foreach (var p in Process.GetProcessesByName("WinAutoTask.Agent"))
+        {
+            try
+            {
+                if (found == null && p.SessionId == session)
+                {
+                    _ = p.SafeHandle;
+                    // The image is unreadable while a process starts or ends. Only a known other path is excluded.
+                    if (ImageOf(p) is not { } image || HealthPolicy.SamePath(image, agent)) found = p;
+                }
+            }
+            catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+            if (found != p) p.Dispose();
+        }
+        return found;
     }
 }
 internal static class Audit

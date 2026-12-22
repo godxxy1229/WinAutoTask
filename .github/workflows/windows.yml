@@ -122,9 +122,11 @@ jobs:
         include:
           - { first: Setup, source: clean }
           - { first: Offline, source: clean }
+          - { first: Offline, source: clean, os: windows-2022, arch: x64 }
           - { first: Setup, source: clean, os: windows-11-arm, arch: arm64 }
           - { first: Offline, source: clean, os: windows-11-arm, arch: arm64 }
           - { first: Setup, source: beta.11 }
+          - { first: Setup, source: beta.11, os: windows-2022, arch: x64 }
           - { first: Offline, source: beta.11 }
           - { first: Setup, source: beta.11, os: windows-11-arm, arch: arm64 }
           - { first: Offline, source: beta.11, os: windows-11-arm, arch: arm64, storage: preserve }

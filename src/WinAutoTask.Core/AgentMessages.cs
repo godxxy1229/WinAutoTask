@@ -17,6 +17,8 @@ public static class AgentMessages
     // 0.2.0-beta.9. A schedule for one screen is held, never widened to every screen.
     public const string ScreenApproval = "지정 화면 승인 필요 · 실행 보류", ScreenMissing = "지정 화면을 확인할 수 없어 실행 보류",
         ScreenNoReply = "지정 화면이 전원 명령에 응답하지 않음";
+    // After 0.2.0-beta.14. Earlier versions clicked another pixel for this coordinate, so an operator has to confirm it first.
+    public const string ClickScale = "배율이 다른 화면의 클릭 좌표 확인 필요 · 실행 보류";
 
     // Stable storage code for every agent reason. Reasons in I18n.cs starts from this table.
     public static readonly FrozenDictionary<string, string> Codes = new Dictionary<string, string>
@@ -27,7 +29,7 @@ public static class AgentMessages
         ["sound_off"] = SoundOff, ["volume_muted"] = VolumeMuted, ["volume_unconfirmed"] = VolumeUnconfirmed,
         ["running"] = Running, ["exited"] = Exited, ["exit_error"] = ExitError, ["launch_unverified"] = LaunchUnverified,
         ["keep_display"] = KeepDisplay, ["screen_approval"] = ScreenApproval, ["screen_missing"] = ScreenMissing,
-        ["screen_no_reply"] = ScreenNoReply
+        ["screen_no_reply"] = ScreenNoReply, ["click_scale"] = ClickScale
     }.ToFrozenDictionary(StringComparer.Ordinal);
     // The service accepts only these texts from a Report.
     public static readonly FrozenSet<string> All = Codes.Values.ToFrozenSet(StringComparer.Ordinal);

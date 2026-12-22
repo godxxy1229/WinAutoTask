@@ -44,7 +44,8 @@ public partial class MainWindow : Window
         Width = Math.Min(Width, SystemParameters.WorkArea.Width); Height = Math.Min(Height, SystemParameters.WorkArea.Height);
         SizeChanged += (_, _) => Layout();
         Loaded += LoadedUi;
-        Closed += (_, _) => { ready = false; timer.Stop(); };
+        undoTimer.Tick += (_, _) => UpdateUndo();
+        Closed += (_, _) => { ready = false; timer.Stop(); undoTimer.Stop(); undo = null; };
         Closing += ClosingWithDraft;
         // A minimized window polls every 30 s. Restoring it refreshes at once.
         timer.Tick += async (_, _) =>

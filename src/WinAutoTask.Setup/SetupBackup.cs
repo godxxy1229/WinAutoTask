@@ -5,6 +5,9 @@ namespace WinAutoTask.Setup;
 /// <summary>Backup taken before files are replaced: a copy of the data folder and the previous program files.</summary>
 public sealed record SetupBackup(string Directory, bool HadService)
 {
+    internal const string UnknownVersion = "unknown";
+    const string PreviousFile = "previous";
+
     public string DataCopy => Path.Combine(Directory, "Data");
     public string AppCopy => Path.Combine(Directory, "App");
     string StateFile => Path.Combine(Directory, "state");
@@ -19,6 +22,9 @@ public sealed record SetupBackup(string Directory, bool HadService)
     public string? Cause => ReadWord(CauseFile);
 
     public void RecordCause(string cause) => File.WriteAllText(CauseFile, cause);
+
+    /// <summary>Marks the data of a completed update for <see cref="KeepPreviousData"/>. The mark stays until that copy exists.</summary>
+    internal void RecordPrevious(string version) => WriteThrough(Path.Combine(Directory, PreviousFile), version);
 
     public static SetupBackup Create(SetupLayout layout, bool hadService, DateTime utcNow, string before = "unknown")
     {
@@ -118,9 +124,50 @@ public sealed record SetupBackup(string Directory, bool HadService)
             .OrderByDescending(d => d.Name, StringComparer.Ordinal).Skip(keep - 1);
         foreach (var directory in old)
         {
-            FolderSecurity.RejectLinksInside(directory.FullName);
-            directory.Delete(true);
+            DeleteOwned(directory);
         }
+    }
+
+    /// <summary>
+    /// Keeps one copy of the data from before the last version change, apart from the backup that every setup replaces.
+    /// Returns the new folder name, or null when there was nothing to keep.
+    /// </summary>
+    internal static string? KeepPreviousData(SetupLayout layout, string committedDirectory)
+    {
+        var root = new DirectoryInfo(layout.BackupRoot);
+        var folders = root.GetDirectories().Where(d => !d.Attributes.HasFlag(FileAttributes.ReparsePoint)).ToArray();
+        // A copy that failed last time is retried from its own backup.
+        var source = folders.Where(d => SetupLayout.IsBackupName(d.Name) && File.Exists(Path.Combine(d.FullName, PreviousFile)))
+            .OrderByDescending(d => SetupLayout.SamePath(d.FullName, committedDirectory))
+            .ThenByDescending(d => d.Name, StringComparer.Ordinal).FirstOrDefault();
+        if (source == null) return null;
+        var mark = Path.Combine(source.FullName, PreviousFile);
+        var older = folders.Where(d => SetupLayout.IsPreviousDataName(d.Name)).ToArray();
+        var version = SetupVersion.Parse(File.ReadAllText(mark))?.ToString() ?? UnknownVersion;
+        string? name = null;
+        // Data of an unknown version never replaces a copy with a known one.
+        if (version != UnknownVersion || older.Length == 0)
+        {
+            var stage = new DirectoryInfo(Path.Combine(root.FullName, "previous.tmp"));
+            if (stage.Exists) DeleteOwned(stage);
+            // Optional measurement logs can be large and are not needed to go back.
+            CopyTree(Path.Combine(source.FullName, "Data"), Path.Combine(stage.FullName, "Data"),
+                file => file.StartsWith("measure" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
+            var full = $"previous-{version}-{source.Name}";
+            name = full;
+            for (int i = 1; System.IO.Directory.Exists(Path.Combine(root.FullName, name)); i++) name = full + "-" + i.ToString(CultureInfo.InvariantCulture);
+            System.IO.Directory.Move(stage.FullName, Path.Combine(root.FullName, name));
+            // The new copy is complete, so an older one is no longer needed.
+            foreach (var directory in older) DeleteOwned(directory);
+        }
+        File.Delete(mark);
+        return name;
+    }
+
+    static void DeleteOwned(DirectoryInfo directory)
+    {
+        FolderSecurity.RejectLinksInside(directory.FullName);
+        directory.Delete(true);
     }
 
     public static void CopyTree(string source, string target, Func<string, bool>? skip = null)

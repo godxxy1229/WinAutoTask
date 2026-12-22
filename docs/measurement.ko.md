@@ -1,5 +1,9 @@
 # 유휴 비용 측정 (O2)
 
+`starts.csv`에는 실행 시작 알림과 핸들 확보 여부를 기록합니다. 프로세스가 이미 끝났다면 PID와 시작 시각이 자체 기록과 일치할 때만 시작을 확인합니다. `MatchedHelperStarts`는 이 대조 건수이며 `CompletedObservations`는 외부에서 종료 수치까지 얻은 건수입니다. `ShortLivedMissed`가 크면 자체 기록이 없는 짧은 작업의 실제 비용은 더 클 수 있습니다.
+
+격리 서비스에서 CPU를 측정할 때는 `-TraceGc`와 `-ObserveSeconds`를 분리합니다. 300초 이상 관찰하면 기본 CPU 상한은 0.2%이며 `-MaxIdleCpuPercent`로 지정할 수 있습니다.
+
 측정은 선택 사항입니다. 관리자가 `%ProgramData%\WinAutoTask\Data\measure` 폴더를 만들 때만 기록합니다. 서비스 기록에는 시각, 프로세스 ID, 종료 코드, 이벤트 종류와 수치만 남습니다. 예약 이름, 경로, 명령줄, 화면 ID, 사용자 이름, 키 입력은 남기지 않으며 네트워크로 보내지 않습니다.
 
 ## 측정 항목

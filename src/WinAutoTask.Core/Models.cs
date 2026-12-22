@@ -52,6 +52,11 @@ public sealed record Schedule
     // A physical screen ID from DisplayTargets for monitor actions. Null keeps the all-screen command and the format-1 layout.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Display { get; init; }
+    // Set only when an operator confirms in the editor that Value is a physical pixel for a click. Local to this PC and never
+    // exported. Agents up to 0.2.0-beta.14 read Value in scaled coordinates. They reject a message with this unknown member,
+    // so a confirmed click never runs there at another position.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool PhysicalClick { get; init; }
     [JsonIgnore] public bool Calendar => Trigger is Trigger.Weekly or Trigger.EveryNDays or Trigger.Once;
     [JsonIgnore]
     public bool Power => Action is ActionKind.Shutdown or ActionKind.Restart or ActionKind.LogOff

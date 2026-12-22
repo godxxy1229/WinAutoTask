@@ -222,6 +222,26 @@ function Test-StoragePolicy([string]$Kept) {
     Write-Host 'PASS explicit automatic selection is respected and a shared installation stays shared'
 }
 
+function Test-DeclinedRuntimeDownload {
+    $log=Join-Path $env:RUNNER_TEMP 'installer-runtime-declined.log'
+    $exe=Join-Path $Release "WinAutoTask-Setup-$Arch.exe"
+    $before=Get-CimInstance Win32_Service -Filter "Name='WinAutoTask'"
+    $p=Start-Process -FilePath $exe -ArgumentList (
+        '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCLOSEAPPLICATIONS /SP- /LOG="'+$log+'"') -WindowStyle Hidden -PassThru
+    try {
+        if(!$p.WaitForExit(90000) -or $p.ExitCode -ne 7){throw 'Expected prerequisite refusal during preparation'}
+    } finally {$p.Dispose()}
+    $trace=Get-Content -LiteralPath $log -Raw
+    if($trace -notmatch 'Runtime download not approved' -or $trace -match 'Runtime download approved'){
+        throw 'Unattended Setup must decline a missing runtime unless expressly allowed'
+    }
+    $after=Get-CimInstance Win32_Service -Filter "Name='WinAutoTask'"
+    if($before.ProcessId -ne $after.ProcessId -or $after.State -ne 'Running' -or
+        !(Test-Path -LiteralPath (Join-Path $data 'paused'))){throw 'Declining the runtime disturbed the existing installation'}
+    Confirm-Fixture
+    Write-Host 'PASS shared Desktop 10 absent, unapproved download declined, existing process and schedules preserved'
+}
+
 function Invoke-StorageComparison {
     if($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Hosted test VM only'}
     Invoke-InstallerCheck 'Offline' 'auto' 'shared'
@@ -239,6 +259,7 @@ function Invoke-StorageComparison {
             $moved[(Join-Path $desktopRoot $tmp)]=$dir.Name
         }
         if(!$moved.Count){throw 'Desktop 10 unavailable for the auto-selection test'}
+        Test-DeclinedRuntimeDownload
         Invoke-InstallerCheck 'Offline' 'auto' 'lzx'
         Confirm-Fixture
     } finally {

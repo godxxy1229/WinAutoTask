@@ -20,7 +20,7 @@ static class Program
         // Never dispatch interactive jobs with an elevated installer's privileges.
         using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent())
             if (new System.Security.Principal.WindowsPrincipal(identity).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator))
-                return 0;
+                return AgentExit.Elevated;
         using var mutex = new Mutex(false, @"Local\WinAutoTask.Agent", out bool created);
         if (!created) return 0;
         I18n.Refresh();

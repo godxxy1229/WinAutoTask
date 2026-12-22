@@ -1000,4 +1000,23 @@
   <data name="지금 꺼져 있는 예약 {0}건도 함께 켜집니다." xml:space="preserve"><value>Schedules that are off now and would also turn on: {0}</value></data>
   <data name="개별 확인이 필요한 예약 {0}건은 꺼진 채 남습니다." xml:space="preserve"><value>Schedules that need individual review and would stay off: {0}</value></data>
   <data name="Windows 예약을 확인하지 못했습니다. 운영자에게 점검을 요청하세요." xml:space="preserve"><value>Windows tasks could not be verified. Ask an operator to check them.</value></data>
+  <data name="보호 중에는 자동 재개를 설정할 수 없습니다." xml:space="preserve"><value>Automatic resume is unavailable while protection is active.</value></data>
+  <data name="돌아가기" xml:space="preserve"><value>Go back</value></data>
+  <data name="자동화를 재개하지 않고 중지 기간만 바꿉니다." xml:space="preserve"><value>Change the pause duration without resuming automation.</value></data>
+  <data name="미루기 취소" xml:space="preserve"><value>Cancel delay</value></data>
+  <data name="주 화면의 왼쪽 위를 0.0으로 하는 실제 픽셀 위치를 클릭합니다. 배율은 적용하지 않습니다. 잠금 상태에서는 건너뜁니다." xml:space="preserve"><value>Click at a physical pixel position measured from the top left of the primary display (0.0). No scaling is applied. Skipped while locked.</value></data>
+  <data name="배율이 다른 화면의 좌표입니다. 실제 픽셀 위치를 확인하고 저장해야 실행됩니다." xml:space="preserve"><value>This display uses a different scale. Confirm the physical pixel position and save to enable clicks.</value></data>
+  <data name="이전 버전 기준으로는 실제 픽셀 {0}.{1} 근처입니다." xml:space="preserve"><value>The previous version targeted approximately {0}.{1} in physical pixels.</value></data>
+  <data name="지금 연결된 화면 밖의 좌표입니다. 이 배치에서는 건너뜁니다." xml:space="preserve"><value>Outside the connected displays. Skipped in this layout.</value></data>
+  <data name="화면 좌표 (실제 픽셀)   예) 120.300" xml:space="preserve"><value>Screen position (physical pixels)   e.g. 120.300</value></data>
+  <data name="이 PC에서 클릭할 실제 픽셀 위치가 {0}임을 확인했습니다." xml:space="preserve"><value>I verified that {0} is the physical pixel position to click on this PC.</value></data>
+  <data name="중지 기간 변경" xml:space="preserve"><value>Change pause duration</value></data>
+  <data name="1시간 연장" xml:space="preserve"><value>Extend by 1 hour</value></data>
+  <data name="자동 재개 {0} → {1}" xml:space="preserve"><value>Automatic resume {0} → {1}</value></data>
+  <data name="배율이 다른 화면의 클릭 좌표 확인 필요 · 실행 보류" xml:space="preserve"><value>Click held · confirm the position on a display with different scaling</value></data>
+  <data name="지금부터 1시간" xml:space="preserve"><value>1 hour from now</value></data>
+  <data name="일주일 넘게 건너뜁니다. 종료 날짜와 연도를 확인하세요." xml:space="preserve"><value>Skipping for over a week. Check the end date and year.</value></data>
+  <data name="건너뛸 실행 {0:N0}회" xml:space="preserve"><value>Runs to skip: {0:N0}</value></data>
+  <data name="건너뛴 뒤 다음 실행 · {0} · {1}" xml:space="preserve"><value>Next run after skip · {0} · {1}</value></data>
+  <data name="건너뛴 뒤 예정된 실행이 없습니다." xml:space="preserve"><value>No runs scheduled after the skip.</value></data>
 </root>
