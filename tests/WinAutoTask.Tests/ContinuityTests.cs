@@ -8,6 +8,58 @@ namespace WinAutoTask.Tests;
 public sealed partial class EngineTests
 {
     [Fact]
+    public async Task ATemporaryExclusiveFileLockAtStartupIsRetried()
+    {
+        Ready();
+        await engine.DisposeAsync();
+        db.Dispose();
+        using (File.Open(Path.Combine(folder,"state.db"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            db=new Store(folder,true,clock.Now,Uptime(),true);
+            engine=new(db,true,new SandboxRegistrar(),clock,Uptime,(_,_)=>throw new InvalidOperationException(),null,()=>active);
+            Assert.Equal("Recovering",Read().Diagnostics!.Mode);
+            Assert.NotNull(Send(Operation.Backup).Error);
+        }
+        Step(1500);
+        Assert.Equal("Normal",Read().Diagnostics!.Mode);
+        Assert.Equal(r.Id, Assert.Single(Read().Data.Rules).Id);
+        Assert.Equal(Outcome.Skipped,Assert.Single(Read().History).Status);
+    }
+
+    [Theory]
+    [InlineData(9)]
+    [InlineData(32)]
+    [InlineData(256)]
+    public async Task LeapWhileStoppedCannotArchiveTheUpcomingSlot(int count)
+    {
+        var rules=Enumerable.Range(0,count).Select(i=>r with {Id=Guid.NewGuid(), Name="note "+i,
+            Action=ActionKind.Notice,Value="demo",Time=r.Time.Add(TimeSpan.FromSeconds(i))}).ToArray();
+        Assert.Null(Send(Operation.Save,rules).Error);
+        Assert.Null(Send(Operation.Resume).Error);
+        await db.BackupAsync(clock.Now);
+        string original=Assert.Single(db.Snapshots());
+        var initial=clock.Now;
+        long mono=Uptime();
+        async Task RestartAt(DateTimeOffset at)
+        {
+            await engine.DisposeAsync(); db.Dispose();
+            clock.Now=at; mono+=2000;
+            db=new Store(folder,true,clock.Now,mono,true);
+            engine=new(db,true,new SandboxRegistrar(),clock,()=>mono,(_,_)=>throw new InvalidOperationException(),null,()=>mono);
+        }
+        await RestartAt(initial.AddDays(30));
+        Assert.True(Read().ClockHold);
+        mono+=360000; Step(360000);
+        Assert.Empty(Read().History);
+        await RestartAt(initial);
+        Assert.Equal(original,Assert.Single(db.Snapshots()));
+        Assert.Null(Send(Operation.AcceptClock).Error);
+        Assert.Null(Send(Operation.Resume).Error);
+        mono+=1000; Step(1000);
+        Assert.Equal(Outcome.Success,Assert.Single(Read().History).Status);
+    }
+
+    [Fact]
     public void LockedConsoleIsDistinguishedFromMissingTray()
     {
         Open(false);

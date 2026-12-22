@@ -33,10 +33,11 @@ public sealed partial class Store : IDisposable
         OpenOrDiagnose(now,ticks,diagnostic);
     }
     internal bool RetryOpen { get; private set; }
+    int unavailableOpens;
     internal bool DiskFull { get; private set; }
     internal void OpenOrDiagnose(DateTimeOffset now,long ticks,bool diagnostic=true)
     {
-        try { Load(now,ticks); Unavailable=RetryOpen=DiskFull=false; }
+        try { Load(now,ticks); Unavailable=RetryOpen=DiskFull=false; unavailableOpens=0; }
         catch (Exception e) when (diagnostic && e is SqliteException or IOException or UnauthorizedAccessException or InvalidDataException or System.Text.Json.JsonException or ArgumentException or OverflowException or NullReferenceException)
         {
             db?.Dispose();
@@ -45,6 +46,9 @@ public sealed partial class Store : IDisposable
             Unavailable=true;
             DiskFull=e is SqliteException { SqliteErrorCode: 13 } || PipeFaults.Classify(e)==PipeFault.DiskFull;
             RetryOpen=DiskFull || e is SqliteException { SqliteErrorCode: 5 or 6 } ||
+                // Windows SQLite can translate a short exclusive file lock to
+                // CANTOPEN. Only retry an existing database, with a finite budget.
+                e is SqliteException { SqliteErrorCode: 14 } && File.Exists(Path.Combine(root,"state.db")) && ++unavailableOpens <= 4 ||
                 e is IOException { HResult: unchecked((int)0x80070020) or unchecked((int)0x80070021) };
             Audit.Log("Store open failed "+e.GetType().Name);
         }
@@ -86,9 +90,17 @@ public sealed partial class Store : IDisposable
             Validation.All(Current.Rules, Current.Settings) != null) throw new InvalidDataException("Invalid state");
         if (long.TryParse(Get("cursor"), out var ts)) Checkpoint = DateTimeOffset.FromUnixTimeMilliseconds(ts);
         var estimate = (now - TimeSpan.FromMilliseconds(ticks)).ToUnixTimeSeconds();
-        bool sameBoot = long.TryParse(Get("boot"), out long prev) && Math.Abs((double)prev - estimate) < 120;
+        bool knownBoot = long.TryParse(Get("boot"), out long prev);
+        bool sameBoot = knownBoot && Math.Abs((double)prev - estimate) < 120;
+        // If the service was stopped when the clock moved, there was no Tick
+        // to set the guard. Compare the previous checkpoint's estimated uptime
+        // with this one before writing gap rows or replacing the only snapshot.
+        // A lower uptime implies a reboot. A real long sleep advances both clocks.
+        if (!ClockReview && knownBoot && Checkpoint is { } prior && now - prior >= TimeSpan.FromMinutes(5) &&
+            estimate - (double)prev >= 300 && ticks / 1000 >= prior.ToUnixTimeSeconds() - (double)prev)
+            RequireClockReview();
         NewBoot = !sameBoot && ticks is >= 0 and <= 600_000;
-        Boot = (sameBoot ? prev : estimate).ToString();
+        Boot = (sameBoot || ClockReview && knownBoot ? prev : estimate).ToString();
         Put("boot", Boot);
         // Setup deliberately stops automation, including any timer to resume it.
         // Match the exact marker; an unknown or interrupted write is still a fault.

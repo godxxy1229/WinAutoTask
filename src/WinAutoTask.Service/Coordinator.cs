@@ -65,7 +65,7 @@ public sealed partial class Coordinator : IAsyncDisposable
     State State => store.Current;
     DateTimeOffset Now => clock.GetUtcNow();
     bool Online => active != null && Now >= lastAgent && Now - lastAgent < TimeSpan.FromSeconds(4);
-    bool blocked => State.Paused || fault || transient || highWater != null;
+    bool blocked => State.Paused || pauseRequested || fault || transient || highWater != null;
     public Coordinator(Store store, bool demo, IRegistrar registrar, TimeProvider clock, Func<long> uptime,
         Func<Schedule, CancellationToken, Task<Result>> execute, string? hardware = null, Func<long>? awake = null, int failures = 0, bool spaceLow = false)
     {

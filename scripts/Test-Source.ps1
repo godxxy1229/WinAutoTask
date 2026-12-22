@@ -13,4 +13,4 @@ function Invoke-SourceTests([string]$Suite, [int]$Minimum) {
     if ([int]$counts.passed -lt $Minimum -or $counts.passed -ne $counts.total) {throw "Incomplete $Suite"}
 }
 Invoke-SourceTests 'WinAutoTask.Core.Tests' 135
-if ($IsWindows) {Invoke-SourceTests 'WinAutoTask.Tests' 241}
+if ($IsWindows) {Invoke-SourceTests 'WinAutoTask.Tests' 245}

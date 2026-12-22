@@ -110,7 +110,7 @@ Importing program settings is optional and off by default. The preview shows onl
 
 When the live database is missing or empty and a backup remains, runs and new backups are suspended. Check the backup time and schedule count in **Diagnostics** before restoring. Restore pauses automation and clears local device approvals. Use a pre-upgrade copy for a downgrade. Databases with new delay metadata are unreadable by beta.11.
 
-While the service runs, a forward jump at least five minutes beyond elapsed uptime puts scheduling, automatic backups and cleanup on hold. Sleep counts toward elapsed uptime. Correct the clock, accept the time in **Diagnostics**, check the next run and resume. After a backward change you can also wait for the previous time.
+A forward jump at least five minutes beyond elapsed uptime puts scheduling, automatic backups and cleanup on hold. Startup also compares uptime with the last checkpoint. A lower uptime indicates a reboot. Clock changes during a power outage can be ambiguous. Sleep counts toward elapsed uptime. Correct the clock, accept the time in **Diagnostics**, check the next run and resume. After a backward change you can also wait for the previous time.
 
 When `--check --strict` returns 5, read `reason=` for the hold cause. Values include `tray-confirmation`, `cancel-unconfirmed`, `task-scheduler` and `pending`.
 

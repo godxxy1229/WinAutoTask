@@ -112,7 +112,9 @@ public sealed class MeasurementTests : IDisposable
         using var process = Process.Start(start)!;
         var output = process.StandardOutput.ReadToEndAsync();
         var error = process.StandardError.ReadToEndAsync();
-        using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        // Cold Windows PowerShell startup on shared ARM runners can exceed two
+        // minutes. Bound this synthetic test separately from live smoke limits.
+        using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(4));
         try { await process.WaitForExitAsync(limit.Token); }
         catch (OperationCanceledException) { process.Kill(true); throw; }
         Assert.True(process.ExitCode == 0, await output + await error);
