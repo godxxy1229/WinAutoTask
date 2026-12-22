@@ -7,7 +7,10 @@ Set-StrictMode -Version Latest
 # Compile only the page and its detection functions into a throwaway, non-elevated
 # Inno test harness. No payload, install steps, account lookup or network code.
 $root=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$out=Join-Path $root ('artifacts\runtime-check-'+[guid]::NewGuid().ToString('N'))
+# Exercise WOF on the installation volume. Hosted x64 runners check out to
+# a separate work disk where compact /exe can fail even when it reports NTFS.
+$parent=if($env:GITHUB_ACTIONS -eq 'true'){Join-Path $env:LOCALAPPDATA 'WinAutoTaskBuild'}else{Join-Path $root 'artifacts'}
+$out=Join-Path $parent ('runtime-check-'+[guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $out | Out-Null
 $source=Get-Content -LiteralPath (Join-Path $root 'installer\WinAutoTask.iss') -Raw -Encoding UTF8
 function Select-InnoBlock([string]$First,[string]$Until) {
@@ -56,8 +59,8 @@ $samples=(New-Item -ItemType Directory -Path (Join-Path $out 'storage')).FullNam
 foreach($name in 'plain','lzx','xpress4k'){[IO.File]::WriteAllBytes((Join-Path $samples "$name.dll"),[byte[]]::new(262144))}
 if([IO.DriveInfo]::new([IO.Path]::GetPathRoot($samples)).DriveFormat -eq 'NTFS'){
     foreach($name in 'lzx','xpress4k'){
-        & "$env:SystemRoot\System32\compact.exe" /c "/exe:$name" (Join-Path $samples "$name.dll") | Out-Null
-        if($LASTEXITCODE){throw "Could not prepare the $name sample"}
+        $details=& "$env:SystemRoot\System32\compact.exe" /c "/exe:$name" (Join-Path $samples "$name.dll")
+        if($LASTEXITCODE){throw "Could not prepare the $name sample on $samples ($LASTEXITCODE) $details"}
     }
     [IO.File]::WriteAllText((Join-Path $samples 'ntfs'),'1')
 }
