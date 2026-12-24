@@ -90,7 +90,7 @@ public sealed partial class Coordinator
             bool session = Readiness.NeedsSession(r.Action);
             if (j.Prompt || session || (r.Monitor && Online && !active!.Locked))
             {
-                if (!Online || active!.Locked) Complete(id, Result.Skip("응답 가능한 콘솔 세션 없음"));
+                if (!Online || active!.Locked) Complete(id, Result.Skip(Online ? "PC 잠금으로 건너뜀" : "응답 가능한 콘솔 세션 없음"));
                 continue;
             }
             if (r.Monitor && (string.IsNullOrEmpty(hardware) || !State.VerifiedDisplays.Contains(hardware)))
@@ -190,7 +190,19 @@ public sealed partial class Coordinator
         else if (transient && !fault && !State.Paused && !pauseRequested && highWater == null) store.SkipLater(presses, now);
         return new(Jobs: tasks.ToArray(), Generation: State.Generation, Hotkeys: hotkeys, Paused: blocked, DoubleClick: State.Settings.DoubleClick,
             CanEdit: peer.Operator, Signal:revision, MonitorOnly:restricted, Alert: ServiceAlert, FastPulse:pending.Count>0||
-                (!blocked && State.Rules.Any(r=>r.Enabled && r.Trigger==Trigger.Idle)));
+                (!blocked && State.Rules.Any(NearIdleDeadline)));
+    }
+    // The tray supplies whole seconds. Switch to the short interval early enough for a
+    // 1.5 s normal pulse and rounding. Never extrapolate elapsed idle time to issue a job.
+    bool NearIdleDeadline(Schedule rule)
+    {
+        if (!rule.Enabled || rule.Trigger != Trigger.Idle || !Eligible(rule) ||
+            active is not { IdleSeconds: long idle } session || idle < rule.Minutes * 60L - 3 || !Online)
+            return false;
+        // Locked sessions may still have eligible system or approved display actions.
+        // Continue to sample those thresholds, but stop after this input epoch is claimed.
+        if (session.Locked && (Readiness.NeedsSession(rule.Action) || (rule.Power && rule.Warn))) return false;
+        return idleEpoch.GetValueOrDefault(rule.Id) != session.Id + "/" + session.InputEpoch;
     }
     // A press counts only for the revision that was registered when the key was pressed.
     Occurrence[] Presses(Request req, DateTimeOffset now) => (req.Pressed ?? []).Distinct().Take(8)

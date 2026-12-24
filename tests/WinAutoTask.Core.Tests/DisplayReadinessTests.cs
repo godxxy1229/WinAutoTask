@@ -29,7 +29,7 @@ public sealed class DisplayReadinessTests
         // An approval does not help while the screen is not connected.
         Assert.True(Check(Rule(9, display: Elsewhere), [DisplayTargets.Approval(Elsewhere)]).Held);
         Assert.False(Check(Rule(9)).Held);
-        Assert.Equal(new DisplayReadiness(ScreenCheck.Ready, false, false), Check(Rule(9, ActionKind.Notice)));
+        Assert.Equal(new DisplayReadiness(ScreenCheck.Ready, false, false), Check(Rule(9, ActionKind.SyncTime)));
     }
 
     [Fact]
@@ -65,8 +65,55 @@ public sealed class DisplayReadinessTests
             on with { Enabled = false }, on with { Trigger = Trigger.Once, Start = Today.AddDays(-1) }
         })
             Assert.True(Check(off, other: other).NoWayOn);
-        Assert.False(Check(Rule(21)).NoWayOn);
         Assert.False(Check(on).NoWayOn);
+    }
+
+    [Fact]
+    public void TurningOffEveryScreenNeedsAScheduleThatTurnsEveryScreenOn()
+    {
+        var off = Rule(21);
+        var on = Rule(8, ActionKind.MonitorOn);
+        Assert.True(Check(off) is { NoWayOn: true, EveryScreen: true, WayOnDisabled: false });
+        Assert.False(Check(off, other: on).NoWayOn);
+        // One screen coming back leaves the others off.
+        Assert.True(Check(off, other: on with { Display = Here }) is { NoWayOn: true, WayOnDisabled: false });
+        // A schedule that is only turned off has a different remedy.
+        Assert.True(Check(off, other: on with { Enabled = false }) is { NoWayOn: true, WayOnDisabled: true });
+        Assert.True(Check(Rule(21, display: Here), other: on with { Display = Here, Enabled = false }).WayOnDisabled);
+    }
+
+    [Fact]
+    public void OnlyARunAfterTheNextOffCountsAsAWayBackOn()
+    {
+        var off = Rule(21) with { Trigger = Trigger.Once };
+        var on = Rule(8, ActionKind.MonitorOn) with { Trigger = Trigger.Once };
+        // Both are still ahead, but the screens come on at 08:00 and go off at 21:00.
+        Assert.True(Check(off, other: on).NoWayOn);
+        Assert.False(Check(off, other: on with { Start = Today.AddDays(1) }).NoWayOn);
+        // Nothing is left to warn about once the off run has passed.
+        Assert.False(Check(off with { Start = Today.AddDays(-1) }).NoWayOn);
+        // A condition can be met at any time.
+        Assert.True(Check(off with { Trigger = Trigger.Idle, Minutes = 30 }).NoWayOn);
+    }
+
+    [Fact]
+    public void LockNotesMatchWhatTheServiceSkipsWhileLocked()
+    {
+        foreach (bool verified in new[] { true, false })
+            foreach (bool warn in new[] { true, false })
+                foreach (var trigger in new[] { Trigger.Weekly, Trigger.AfterBoot, Trigger.Idle })
+                    foreach (var action in Enum.GetValues<ActionKind>())
+                    {
+                        var rule = Rule(9, action) with { Warn = warn, Trigger = trigger };
+                        string[] approvals = verified ? [Topology] : [];
+                        var view = new Snapshot(new State { Paused = false, Rules = [rule], VerifiedDisplays = approvals }, Now.AddDays(-1), Now,
+                            false, true, true, [], [], Topology, 0, null) { AgentLocked = true };
+                        Assert.Equal(Readiness.Of(rule, view) == RunBlock.Locked, Check(rule, approvals).SkippedWhileLocked);
+                    }
+        Assert.True(Check(Rule(9, ActionKind.Shutdown)).SkippedWhileLocked);
+        Assert.False(Check(Rule(9, ActionKind.Shutdown) with { Warn = false }).SkippedWhileLocked);
+        // Nobody can press a hotkey on a locked PC, so there is nothing to explain.
+        Assert.False(Check(Rule(9, ActionKind.Notice) with { Trigger = Trigger.Hotkey, Hotkey = "Ctrl.Alt.M" }).SkippedWhileLocked);
     }
 
     [Fact]

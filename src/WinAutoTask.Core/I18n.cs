@@ -73,13 +73,14 @@ public static class Reasons
     static readonly Dictionary<string,string> labels=new(AgentMessages.Codes)
     {
         ["skip_until"]=DateRules.Temporary,["holiday"]=DateRules.Holiday,
+        ["storage_busy"]="저장소 사용 중",
         ["interrupted"]="중단 후 결과 미확인",["service_gap"]="서비스 중단 중 지나감",["clock_unknown"]="시각 변경 · 결과 미확인",
         ["clock_cancel"]="시각 변경으로 취소",["edit_elapsed"]="중지 또는 설정 변경 중 경과",["changed"]="설정 변경 또는 대기",
         ["paused_change"]="변경 또는 중지됨",["clock_gap"]="서비스 또는 시계 공백",["resumed_late"]="복귀 후 만료",
         ["pause_all"]="전체 일시 중지",["late"]="실행 시각 경과",["startup"]="시작 대기 중",["conflict"]="동시 예약 충돌",
         ["simulated"]="모의 실행 · 장치 제어 없음",["wake"]="깨우기 예약 도달 · 물리 상태 미확인",["executor"]="실행기 오류",
         ["device_timeout"]="장치 응답 제한 시간 초과",["cancel_pending"]="취소 요청 · 완료 여부 미확인",["expired"]="경고 확인 만료",
-        ["no_reply"]="트레이 응답 없음",["idle_change"]="중지 또는 유휴 조건 변경",["no_session"]="응답 가능한 콘솔 세션 없음",
+        ["no_reply"]="트레이 응답 없음",["idle_change"]="중지 또는 유휴 조건 변경",["no_session"]="응답 가능한 콘솔 세션 없음",["locked_session"]="PC 잠금으로 건너뜀",
         ["unverified"]="무인 모니터 제어 미검증",["clock_gap_cancel"]="시각 변경 또는 복귀로 취소",["power_invalid"]="전원 확인 무효",
         ["received"]="실행 결과 수신",["sleep"]="절전 API 응답",["denied"]="전원 요청 거부",["unsupported"]="지원하지 않는 시스템 동작",
         ["tool_error"]="시스템 도구 실행 실패",["system_timeout"]="시스템 응답 없음",["power_sent"]="전원 요청 전달",

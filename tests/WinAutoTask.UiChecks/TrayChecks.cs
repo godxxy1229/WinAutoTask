@@ -88,6 +88,7 @@ partial class Program
         var asked = new List<string>();
         Editor? open = null;
         bool discard = true;
+        CheckPauseReports();
         try
         {
             w.Width = 1000;
@@ -111,6 +112,7 @@ partial class Program
             string text = WaitingStrip.Find(open)?.Text ?? "";
             if (w.Waiting != TrayIntent.Pause || !text.StartsWith(T("아직 중지되지 않았습니다."), StringComparison.Ordinal) || w.StateLineText != text)
                 throw new Exception("The waiting pause is not announced: " + text + " / " + w.StateLineText);
+            if (WaitingStrip.Find(open)?.Offer?.Content as string != T("지금 모두 중지")) throw new Exception("The waiting pause cannot be sent from the editor");
             CheckLanguage(open, "waiting pause");
             Capture(open, "waiting-pause");
             await Task.Delay(700);
@@ -159,6 +161,7 @@ partial class Program
             w.NavigateTo(6);
             if (w.Waiting != TrayIntent.Resume || WaitingStrip.Find(open)?.Text.StartsWith(T("아직 중지되지 않았습니다."), StringComparison.Ordinal) != false)
                 throw new Exception("The latest request does not replace the earlier one");
+            if (WaitingStrip.Find(open)?.Offer != null) throw new Exception("A waiting resume must not offer an immediate action");
             await Set(false);
             await Until(() => w.Waiting == null, 8000, "Resume kept waiting after an outside resume");
             open.Close();
@@ -168,6 +171,7 @@ partial class Program
             await Until(() => w.EventNoteText.Text == T("자동화가 일시 중지되어 있지 않습니다.") && w.EventNote.IsVisible, 5000, "No answer for a needless resume");
             if (asked.Count != 0 || (await Read()).Data.Paused) throw new Exception("A resume request offered a pause");
 
+            await CheckPauseNow(w, send, asked, Open);
             await CheckPauseSurvives(w, send, asked);
 
             // Duplicate automation card. The acknowledgement goes to a file of this check only.
@@ -212,18 +216,6 @@ partial class Program
         async Task<Snapshot> Read() => (await send(new(Operation.Read))).View!;
         var before = Dialogs.Present;
         string pauseTitle = T("모두 일시 중지"), message = "";
-        // Runs the dispatcher from inside a dialog hook, as an open modal dialog does.
-        void Pump(Func<bool> done, string failure)
-        {
-            var frame = new System.Windows.Threading.DispatcherFrame();
-            var limit = System.Diagnostics.Stopwatch.StartNew();
-            var check = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
-            check.Tick += (_, _) => { if (done() || limit.ElapsedMilliseconds > 9000) frame.Continue = false; };
-            check.Start();
-            System.Windows.Threading.Dispatcher.PushFrame(frame);
-            check.Stop();
-            if (!done()) throw new TimeoutException(failure);
-        }
         async Task Asked(string where)
         {
             await Until(() => asked.Count > 0, 6000, "The pause was lost " + where);
@@ -269,36 +261,63 @@ partial class Program
                 Dialogs.Present = dialog =>
                 {
                     if (dialog.Title == pauseTitle) { inside(); return confirmed = true; }
-                    message = Child<TextBox>(dialog)?.Text ?? System.Windows.Automation.AutomationProperties.GetHelpText(dialog);
+                    message = MessageOf(dialog);
                     return true;
                 };
                 w.NavigateTo(4);
                 await Until(() => confirmed && (paused ? w.StateLineText.Length > 0 && w.Connected : message.Length > 0), 9000, "No result " + where);
                 w.ReadService = null;
                 await Task.Delay(300);
-                if ((await Read()).Data.Paused != paused || part.Length > 0 != message.Contains(T("아직 중지되지 않았습니다.")) || !message.Contains(part) ||
+                // Without a connection nothing says whether automation is paused.
+                if ((await Read()).Data.Paused != paused || part.Length > 0 != message.Contains(T("중지 여부를 확인할 수 없습니다.")) || !message.Contains(part) ||
                     !korean && Hangul(message)) throw new Exception($"Wrong result {where}: {message}");
                 await Until(() => w.Connected && w.Pause.IsEnabled, 8000, "Window did not reconnect " + where);
             }
             void Fail()
             {
                 w.ReadService = _ => Task.FromException<Response>(new TimeoutException());
-                Pump(() => !w.Connected, "The failed read was not noticed");
+                PumpUntil(() => !w.Connected, "The failed read was not noticed");
             }
-            await Accept(Fail, false, T("중지 요청을 보내지 않았습니다. 서비스 연결과 운영자 권한을 확인한 뒤 다시 시도하세요."), "while the service stays unavailable");
-            await Accept(() =>
+            async Task Resume()
             {
-                var edit = Task.Run(async () =>
+                await send(new(Operation.Resume) { Version = (await Read()).Data.Version });
+                await Until(() => w.Pause.IsEnabled && w.Pause.Content as string == pauseTitle, 8000, "Automation did not return to the running state");
+            }
+            static void EditOutside(string value) => Outside(s => new(Operation.Save) { Rules = [s.Rules[0] with { Value = value }] });
+            await Accept(Fail, false, T("중지 요청을 보내지 않았습니다. 서비스 연결과 운영자 권한을 확인한 뒤 다시 시도하세요."), "while the service stays unavailable");
+            // A pause without an end is sent whatever changed meanwhile.
+            await Accept(() => EditOutside("Changed"), true, "", "after an outside edit");
+            if ((await Read()).Data is not { Until: null, Rules: [{ Value: "Changed" }] }) throw new Exception("The pause replaced the outside edit or got an end");
+            await Resume();
+
+            // A timed pause resumes by itself, so it is shown again with the new state and the same length.
+            async Task<int> Timed(Action inside, string where)
+            {
+                int shown = 0;
+                message = "";
+                Dialogs.Present = dialog =>
                 {
-                    var s = (await Transport.Call(new(Operation.Read), true)).View!.Data;
-                    return await Transport.Call(new(Operation.Save) { Version = s.Version, Rules = [s.Rules[0] with { Value = "Changed" }] }, true);
-                });
-                Pump(() => edit.IsCompleted, "The outside edit did not finish");
-                if (edit.Result.Error is { } error) throw new Exception(error);
-            }, false, T("확인하는 동안 설정이나 상태가 바뀌어 중지 요청을 보내지 않았습니다. 현재 상태를 확인하세요."), "after an outside edit");
+                    message = MessageOf(dialog);
+                    if (dialog.Input is not PausePicker picker) return true;
+                    if (++shown == 1) { picker.Length.SelectedIndex = 1; inside(); }
+                    else if (picker.SelectedLabel != T("1시간")) throw new Exception("The chosen length was lost " + where);
+                    return true;
+                };
+                w.NavigateTo(4);
+                await Until(() => shown > 0 && w.Pause.IsEnabled && w.Pause.Content as string == T("자동화 재개"), 9000, "No timed pause " + where);
+                await Task.Delay(300);
+                return shown;
+            }
+            if (await Timed(() => EditOutside("Again"), "after an outside edit") != 2 || (await Read()).Data.Until == null ||
+                !message.StartsWith(T("확인하는 동안 설정이나 상태가 바뀌었습니다. 새 종료 시각과 건너뛸 예약을 다시 확인하세요."), StringComparison.Ordinal))
+                throw new Exception("A changed timed pause was not shown again: " + message);
+            await Resume();
+            if (await Timed(() => Outside(_ => new(Operation.Pause)), "after an outside pause") != 1 || (await Read()).Data.Until != null ||
+                message != T("확인하는 동안 다른 곳에서 중지 상태를 바꿨습니다. 기존 중지를 그대로 두었습니다."))
+                throw new Exception("A timed pause shortened another one: " + message);
+            await Resume();
             await Accept(() => { Fail(); w.ReadService = null; }, true, "", "after the service came back");
-            await send(new(Operation.Resume) { Version = (await Read()).Data.Version });
-            await Until(() => w.Pause.IsEnabled && w.Pause.Content as string == pauseTitle, 8000, "Automation did not return to the running state");
+            await Resume();
             asked.Clear();
             Console.WriteLine("PASS a waiting pause survives closing and Don't save, and a confirmed pause is sent or reported");
         }

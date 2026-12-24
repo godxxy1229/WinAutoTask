@@ -202,19 +202,42 @@ public partial class Editor : Window
         return T("{0} · {1}×{2} · 위치 {3}, {4}", name, s.Width, s.Height, s.Left, s.Top) + "  ·  " +
             (DisplayTargets.Approved(approvals, s.Id) ? T("승인됨") : T("승인 필요"));
     }
-    /// <summary>One line per open point of a chosen screen. Whether it can be used at all, while locked, and how it comes back on.</summary>
+    static string LockedDisplay => T("PC가 잠겨 있거나 로그인 전이면 건너뜁니다. 잠금 중에도 쓰려면 직접 시험한 뒤 설정의 ‘장비 검증 기록’에서 승인하세요.");
+    /// <summary>One line per open point of the target. Whether a chosen screen can be used at all, while locked, and how the target comes back on.</summary>
     string ScreenNotes(Schedule r, DisplayReadiness check)
     {
-        if (r.Display == null) return "";
-        List<string> lines = [check.Screen switch
+        List<string> lines = [];
+        if (r.Display != null)
         {
-            ScreenCheck.Missing => T("지정 화면 확인 필요") + " · " + T("이 화면이 지금 연결되어 있지 않습니다. 연결되지 않은 동안 이 예약은 건너뜁니다."),
-            ScreenCheck.Unapproved => T("지정 화면 확인 필요") + " · " + T("저장할 때 이 PC에서 직접 확인한 결과를 승인해야 실행됩니다."),
-            _ => T("이 PC에서 승인된 화면입니다.")
-        }];
-        if (check.Unattended && !demo) lines.Add(T("잠금 중 사용 미확인 · 잠금·로그인 전에는 건너뜁니다."));
-        if (check.NoWayOn) lines.Add(T("이 화면을 다시 켜는 예약이 없습니다. 꺼진 뒤 직접 켜야 할 수 있습니다."));
+            lines.Add(check.Screen switch
+            {
+                ScreenCheck.Missing => T("지정 화면 확인 필요") + " · " + T("이 화면이 지금 연결되어 있지 않습니다. 연결되지 않은 동안 이 예약은 건너뜁니다."),
+                ScreenCheck.Unapproved => T("지정 화면 확인 필요") + " · " + T("저장할 때 이 PC에서 직접 확인한 결과를 승인해야 실행됩니다."),
+                _ => T("이 PC에서 승인된 화면입니다.")
+            });
+            if (check.Unattended && !demo) lines.Add(LockedDisplay);
+        }
+        if (check.NoWayOn) lines.Add(check.WayOnDisabled ? T("다시 켜는 예약이 꺼져 있습니다. 예약 목록에서 켜지 않으면 화면을 직접 켜야 할 수 있습니다.") :
+            check.EveryScreen ? T("모든 화면을 다시 켜는 예약이 없습니다. ‘모니터 켜기’ 예약도 추가하세요. 없으면 화면을 직접 켜야 할 수 있습니다.") :
+            T("이 화면을 다시 켜는 예약이 없습니다. 꺼진 뒤 직접 켜야 할 수 있습니다."));
         return string.Join("\n", lines);
+    }
+    /// <summary>
+    /// Target and time of a new schedule that turns screens off today or tomorrow. Empty while nothing would run.
+    /// </summary>
+    string SoonText(Schedule r, DisplayReadiness check, DateTimeOffset now, Occurrence[] next)
+    {
+        if (old || state.Paused || !r.Enabled || r.Action != ActionKind.MonitorOff || check.Screen == ScreenCheck.Missing || next.Length == 0) return "";
+        int days = (next[0].Due.ToLocalTime().Date - now.ToLocalTime().Date).Days;
+        string time = Ui.Local(next[0].Due, r.Time.Second == 0 ? "HH:mm" : "HH:mm:ss");
+        return (days, check.EveryScreen) switch
+        {
+            (0, true) => T("오늘 {0}에 모든 화면을 끕니다", time),
+            (1, true) => T("내일 {0}에 모든 화면을 끕니다", time),
+            (0, false) => T("오늘 {0}에 선택한 화면을 끕니다", time),
+            (1, false) => T("내일 {0}에 선택한 화면을 끕니다", time),
+            _ => ""
+        };
     }
     /// <summary>The draft as it would be saved. Calendar rules are dropped for non-calendar triggers.</summary>
     internal Schedule Read()
@@ -300,12 +323,15 @@ public partial class Editor : Window
             ScreenHint.Text = ScreenNotes(r, check);
             ScreenHint.Visibility = V(ScreenHint.Text.Length > 0);
             Help.Text = r.Monitor ? r.Display != null ?
-                T("선택한 화면에만 DDC/CI 명령을 보냅니다. 화면을 확인할 수 없으면 실행을 보류하며 모든 화면으로 대체하지 않습니다.") :
-                check.Unattended && !demo ? T("모든 모니터에 적용 · 잠금 중 사용 미확인 · 잠금·로그인 전에는 건너뜁니다.") :
+                T("선택한 화면에만 모니터 제어 신호(DDC/CI)를 보냅니다. 화면을 확인할 수 없으면 실행을 보류하며 모든 화면으로 대체하지 않습니다.") :
+                check.Unattended && !demo ? T("모든 모니터에 적용됩니다.") + " " + LockedDisplay :
                 T("모든 모니터에 적용 · 잠금·로그인 전에는 검증된 장비만 제어합니다.") :
                 r.Power ? (r.Warn ? T("예약 시각에 경고를 시작합니다. 60초 후 실행하며 1회 연기할 수 있습니다.") : T("취소 창 없이 실행합니다. 저장하지 않은 작업이 손실될 수 있습니다.")) :
                 r.Action == ActionKind.Wake ? T("PC 깨우기와 화면 켜기는 별도입니다.") : r.Action == ActionKind.Click ? ClickNotes(r) :
                 r.Action == ActionKind.Keys ? T("현재 활성 화면에 전달됩니다. 잠금 상태에서는 건너뜁니다.") : "";
+            // Clicks and key presses already say so above, and a display has its own line about approval.
+            if (check.SkippedWhileLocked && !r.Monitor && r.Action is not (ActionKind.Click or ActionKind.Keys))
+                Help.Text = (Help.Text + "\n" + T("PC가 잠겨 있거나 로그아웃되어 있으면 건너뜁니다.")).TrimStart();
             Help.Visibility = V(Help.Text.Length > 0);
             var error = Validation.All([.. state.Rules.Where(x => x.Id != r.Id), r], state.Settings);
             if (CheckDates(r) is { } dateError) error = dateError;
@@ -323,6 +349,9 @@ public partial class Editor : Window
             if (error == null && r.Calendar && PendingDates) error = T("고른 날짜를 추가하거나 입력란을 비우세요.");
             Error.Text = error ?? "";
             Error.Visibility = V(error != null);
+            SoonNotice.Text = error == null ? SoonText(r, check, now, next) : "";
+            SoonNotice.Visibility = V(SoonNotice.Text.Length > 0);
+            AutomationProperties.SetHelpText(Save, SoonNotice.Text);
             Save.IsEnabled = error == null && (Consent.Visibility != Visibility.Visible || Consent.IsChecked == true);
         }
         finally { updating = false; }

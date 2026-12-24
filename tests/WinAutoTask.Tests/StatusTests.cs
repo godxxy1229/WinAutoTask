@@ -212,13 +212,13 @@ public sealed partial class EngineTests
             Assert.Null(Send(Operation.Save, [rule]).Error);
             Assert.Equal(1000, engine.DelayMilliseconds);
             Assert.Null(Send(Operation.Resume).Error);
-            Assert.Equal(rule.Trigger == Trigger.Idle ? 250 : 1000, engine.DelayMilliseconds);
+            Assert.Equal(1000, engine.DelayMilliseconds);
             Assert.Null(Send(Operation.Pause, until: clock.Now.AddMinutes(1)).Error);
             Assert.Equal(1000, engine.DelayMilliseconds);
             Step(59800);
             Assert.Equal(200, engine.DelayMilliseconds);
             Step(200);
-            Assert.Equal(rule.Trigger == Trigger.Idle ? 250 : 1000, engine.DelayMilliseconds);
+            Assert.Equal(1000, engine.DelayMilliseconds);
             Assert.Null(Send(Operation.Pause).Error);
         }
     }

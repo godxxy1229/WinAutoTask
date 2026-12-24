@@ -18,7 +18,8 @@ Measurement is opt-in. Nothing is recorded unless an administrator creates `%Pro
 | `scripts/Measure-Idle.ps1` | `short-lived.csv` | The outside view only. The observer opens a handle when a process starts and reads it after exit. |
 | `scripts/Measure-Idle.ps1` | `samples.csv` | Samples of the service, the agent and an open settings window, one per minute. GDI and USER objects are recorded for the agent and settings window only. |
 | `scripts/Measure.ps1` | CSV | Long-running service, agent and desktop samples for 24 h, 72 h and 30 day trends. |
-| `scripts/Measure-Report.ps1` | Console, optional JSON | Memory, handles, CPU and restarts per process instance from a long CSV. |
+| `scripts/Measure-Report.ps1` | Console, optional JSON | Memory, handles, CPU, restarts and service state per process instance from a long CSV. |
+| `scripts/Measure-Budget.ps1` | Console, optional JSON | Combined idle CPU and private working set of the service and agent, checked against the target. |
 
 The health task and both helpers check the folder once per run. The service reads it once at start, so restart the service (`-Restart`) to collect service counters. If the folder is removed, each process stops writing after its next failed write.
 
@@ -42,6 +43,9 @@ Run `Measure-Idle.ps1` from an elevated PowerShell 7.4 or later on x64 or ARM64.
 # Long trend for the resident processes, then the report
 .\scripts\Measure.ps1 -Hours 72 -Profile monitors-9 -Output .\trend.csv
 .\scripts\Measure-Report.ps1 -Path .\trend.csv -Json .\trend.json
+
+# Combined idle target of the service and agent, optionally with the health log of the same PC and period
+.\scripts\Measure-Budget.ps1 -Path .\trend.csv -HealthPath .\health.csv
 
 # Checks the scripts with synthetic data. Does not touch an installed service.
 .\scripts\Test-Measurement.ps1
@@ -76,6 +80,32 @@ Run `Measure-Idle.ps1` from an elevated PowerShell 7.4 or later on x64 or ARM64.
 | `Incomplete` | No instance ran long enough, or a required value is missing for too long or too often. |
 | `NoData` | The process never appeared. |
 
+### What `Stable` does not cover
+
+`Result` describes the trend, restarts and completeness of the recording. A rise in the last few hours or a high but even CPU load can still be `Stable`. The following checks are reported separately and do not change `Result`.
+
+| Field | Values | Meaning |
+| --- | --- | --- |
+| `RecentMemory` | `Steady`, `Step`, `Rising` | Compares the median private memory of the last hour with the lower of two earlier medians, the 24 hours before it and everything before it. A difference above `-MaxPrivateGrowthMiB` (10) is a `Step`. It is `Rising` if memory also climbed in each of the last three hours. |
+| `CpuBudget` | `Within`, `Over` | Compares CPU time per minute with `-MaxCpuMsPerMinute`, over the whole instance and over the last hour. |
+| `ServiceState` | `Running`, `NotRunning` | The state Windows reported in each sample. Service only. |
+| `Restarts`, `LastRestartUtc` | Count, time | The number of restarts and, for the service, the first sample after the latest one. |
+
+A check without enough data is `NotAssessed`. Recent memory needs seven hours after the warm-up and at least three valid values per hour, so samples must be no more than 20 minutes apart. One of the six hours before the last may be missing. CPU needs one hour after the warm-up and a `CpuMs` column, which older CSV files lack.
+
+`Assessment` combines all of them. `Notices` explains what was found and what could not be assessed.
+
+| Assessment | Meaning |
+| --- | --- |
+| `Pass` | `Result` is `Stable` and every check was assessed without a finding. |
+| `Attention` | Growth, an interruption, a recent rise, CPU over the budget or a service that was not running. |
+| `Incomplete` | Nothing was found, but part of the recording could not be assessed. |
+| `NoData` | The process never appeared. |
+
+- A `Step` can be a one-time allocation. Keep recording for another day before treating it as a leak. Short peaks do not trigger it.
+- The default CPU budget of 480 ms per minute is 0.2% of a PC with four logical processors. Set 120 for each logical processor. The budget applies to each process. `Measure-Budget.ps1` checks the combined target.
+- `ServiceState` does not show whether the service answered. A service that hangs is still `Running` in Windows. Check the exit codes in `health.csv` for that.
+
 ### Required values
 
 | Role | Required values |
@@ -95,6 +125,24 @@ Blank values and failed readings count as missing. If GDI and USER objects are b
 Run `Measure.ps1` in the session of the signed-in user. It warns once if GDI and USER objects cannot be read. The agent and settings window can then never be `Stable`, so check with `-Once` before starting a long run.
 
 Use `-MinimumHours 720` for a 30 day run. The growth limits are starting points for review and can be changed with parameters. The settings window opens and closes in normal use, and the agent restarts at sign-in, so `Interrupted` is expected for them unless the session stays signed in. CSV files made before beta.14 have no start time, so a reused PID cannot be told apart. A `samples.csv` from an earlier version has no GDI and USER objects, so its agent result is `Incomplete`.
+
+## Combined idle target
+
+`Measure-Budget.ps1` is optional. It adds the service and every signed-in agent in each sample of a `Measure.ps1` CSV and leaves out the settings window. The target is an average CPU share of at most 0.2% of the PC and at most 100 MiB of private working set.
+
+| Result | Meaning |
+| --- | --- |
+| `Pass` | Both targets were met in one uninterrupted, complete recording of `-MinimumHours` (72 by default). |
+| `Over` | The CPU average or the median memory of at least one hour is above its target. |
+| `Interrupted` | The service or an agent restarted, started, ended or was not running. |
+| `Unhealthy` | The health task ended with an error during the recording. |
+| `Incomplete` | The recording is too short, a role or value is missing, or there is no complete pair for more than 10 minutes. |
+
+- `Measure.ps1` records the number of logical processors. For an older CSV, pass `-LogicalProcessors` with the number of the recorded PC. Without it the result cannot be `Pass`. The script never uses the number of the PC it runs on.
+- The first 60 minutes of the recording are ignored. At least 95% of the later samples need every value. Sample more often than every 10 minutes, or raise `-MaxGapMinutes`.
+- A short memory peak does not count as `Over` and appears in `PeakMiB`.
+- A user who signs in or out changes the processes that are added, so the result is `Interrupted`.
+- `-HealthPath` takes a copy of `measure\health.csv`, which exists only while measurement is enabled. `HealthCpuPercent` is shown separately and is not part of the target. Without this file `Health` is `NotProvided`, and a `Pass` says nothing about whether the service answered.
 
 ## Idle behavior
 

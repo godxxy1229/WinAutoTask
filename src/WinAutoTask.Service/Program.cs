@@ -99,13 +99,18 @@ internal sealed class Worker(bool demo, IHostApplicationLifetime lifetime) : Bac
             Audit.Start(root);
             history=demo?null:new RestartHistory(root);
             int failures=history?.BeginSafely(DateTimeOffset.UtcNow,Uptime())??0;
-            long Space(){try{return new DriveInfo(Path.GetPathRoot(root)!).AvailableFreeSpace;}catch(IOException){return 0;}}
+            long Space()
+            {
+                try { return new DriveInfo(Path.GetPathRoot(root)!).AvailableFreeSpace; }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return -1; }
+            }
+            long available = Space();
             using var store = new Store(root,demo,DateTimeOffset.UtcNow,Uptime(),true);
             store.CleanTemporary();
             string? hardware = demo ? null : Screens.Fingerprint();
             Coordinator? current = null;
             await using var engine = new Coordinator(store, demo, demo ? new SandboxRegistrar() : new Registrar(), TimeProvider.System,
-                Uptime, (r, ct) => SystemActions.Run(r, r.Monitor ? current?.ApprovedDisplays() : null, ct), hardware, Awake, failures, Space()<100*1024*1024);
+                Uptime, (r, ct) => SystemActions.Run(r, r.Monitor ? current?.ApprovedDisplays() : null, ct), hardware, Awake, failures, available<100*1024*1024, history?.Unavailable == true, available < 0);
             current = engine;
             var displays = demo ? null : new DisplayWatch(() => Task.Run(Screens.Fingerprint), hardware, engine.DisplaysFound, Awake, Uptime);
             // The disposable test process reports aggregate GC counters only. A real

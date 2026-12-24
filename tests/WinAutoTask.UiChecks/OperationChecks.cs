@@ -37,6 +37,7 @@ partial class Program
         var pauseView = await Read();
         CheckDelayPreview(w, pauseView);
         CheckScreenMapping(pauseView.Data);
+        CheckReadinessNotes(pauseView);
         var timeline = new Dashboard(pauseView).Filter("", 0, true);
         if (!timeline.Select(row => row.Status).SequenceEqual(new[] { T("건너뜀 예정"), T("건너뜀 예정"), T("재개 후 예정") }))
             throw new Exception("Timed pause timeline status");

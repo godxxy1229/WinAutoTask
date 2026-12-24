@@ -67,7 +67,7 @@ public sealed partial class Coordinator : IAsyncDisposable
     bool Online => active != null && Now >= lastAgent && Now - lastAgent < TimeSpan.FromSeconds(4);
     bool blocked => State.Paused || pauseRequested || fault || transient || highWater != null;
     public Coordinator(Store store, bool demo, IRegistrar registrar, TimeProvider clock, Func<long> uptime,
-        Func<Schedule, CancellationToken, Task<Result>> execute, string? hardware = null, Func<long>? awake = null, int failures = 0, bool spaceLow = false)
+        Func<Schedule, CancellationToken, Task<Result>> execute, string? hardware = null, Func<long>? awake = null, int failures = 0, bool spaceLow = false, bool historyUnavailable = false, bool spaceUnknown = false)
     {
         this.store = store; this.registrar = registrar; this.demo = demo; this.clock = clock; this.uptime = uptime; this.execute = execute;
         this.hardware = hardware;
@@ -81,6 +81,8 @@ public sealed partial class Coordinator : IAsyncDisposable
         var old = store.Checkpoint;
         if (store.ClockReview) highWater = old ?? started;
         else if (old > started.AddSeconds(2)) highWater = old;
+        historyReadFailed = historyUnavailable;
+        spaceReadFailed = spaceUnknown;
         StartRecovery(failures, spaceLow);
         if (!fault && highWater == null)
         {
@@ -120,6 +122,8 @@ public sealed partial class Coordinator : IAsyncDisposable
     string[] Issues()
     {
         var list = registration.Errors.ToList();
+        if (restricted && historyReadFailed) list.Add(HistoryIssue);
+        if (spaceReadFailed) list.Add(SpaceIssue);
         if(restricted && !State.Paused)list.Add("복구 후 모니터 예약만 실행");
         if(transient)list.Add("저장소 응답 대기");
         if (fault) list.Add("저장소 이상 · 전체 실행 차단");
@@ -161,7 +165,9 @@ public sealed partial class Coordinator : IAsyncDisposable
                 Audit.Log("Backup failed " + backup.Exception.GetBaseException().GetType().Name);
                 // A busy database during the upgrade sweep must not delay the next
                 // chance to take a verified snapshot for another full day.
-                if (nextMaintenance > now.AddMinutes(5)) nextMaintenance = now.AddMinutes(5);
+                if (nextMaintenance > now.AddMinutes(5) &&
+                    !(store.ReplacedAt is { } held && now - held < TimeSpan.FromDays(1)))
+                    nextMaintenance = now.AddMinutes(5);
             }
             backup = null;
         }
@@ -187,12 +193,29 @@ public sealed partial class Coordinator : IAsyncDisposable
         return unchanged ? "바뀌는 예약 없음" : null;
     }
 
+    // One recovery point for a multi-delete, including a second delete or service
+    // restart in the same protection window. The first snapshot stays authoritative.
+    bool BulkDelete(Request req)
+    {
+        if (req.Op != Operation.Save || req.Rules is not { } kept ||
+            State.Rules.Length - kept.Length < 2) return false;
+        return store.ReplacedAt is not { } at || Now - at >= TimeSpan.FromDays(1) || store.Snapshots().Length == 0;
+    }
+
     public Response Handle(Request req, Peer peer)
     {
-        if (req.Op is not (Operation.Backup or Operation.Replace) || !peer.Operator) return HandleCore(req, peer);
+        if (req.Op is not (Operation.Backup or Operation.Replace or Operation.Save) || !peer.Operator) return HandleCore(req, peer);
         Task task;
         lock (gate)
         {
+            if (req.Op == Operation.Save)
+            {
+                if (replies.TryGetValue(req.RequestId, out var saved)) return new(saved.Error);
+                if (!BulkDelete(req) || req.Version != State.Version) return HandleCore(req, peer);
+                if (Validation.All(req.Rules!, req.Settings ?? State.Settings) is { } invalid) return new(invalid);
+            }
+            // A replacement or deletion refused below is still the operator's decision.
+            if ((fault || transient) && req.Op != Operation.Backup) { DropRecovery(); DropHeldSlots(); }
             if (!fault && !transient) ObserveRollback(Now);
             if (req.Op == Operation.Replace)
             {
@@ -209,7 +232,7 @@ public sealed partial class Coordinator : IAsyncDisposable
         {
             try { if (!task.Wait(TimeSpan.FromSeconds(8))) return new("백업 진행 중 · 나중에 확인하세요."); }
             catch { return new("백업 실패 · 저장소 확인"); }
-            return req.Op == Operation.Backup ? new() : HandleCore(req, peer);
+            return req.Op == Operation.Backup ? new() : HandleCore(req, peer, prepared: true);
         }
         finally
         {
@@ -221,7 +244,7 @@ public sealed partial class Coordinator : IAsyncDisposable
         }
     }
 
-    Response HandleCore(Request req, Peer peer)
+    Response HandleCore(Request req, Peer peer, bool prepared = false)
     {
         long arrived = awake();
         lock (gate)
@@ -242,16 +265,18 @@ public sealed partial class Coordinator : IAsyncDisposable
                     fault||transient?[]:store.History(req.Page, req.Filter, now, req.AttentionOnly), peer.Operator ? hardware ?? "" : "", registration.Count, active?.HotkeyError, highWater != null, Metrics(peer.Operator),
                     fault || transient ? null : store.Attention(now), fault || transient || !peer.Operator ? null : store.Edits(now),
                     ResumeWaitingSince: ResumeWaiting(now), LastAgentResponse: lastAgent == default ? null : lastAgent,
-                    ResumeHoldReason: ResumeHoldReason(now), AgentLocked: Online && active!.Locked));
+                    ResumeHoldReason: ResumeHoldReason(now), AgentLocked: Online && active!.Locked,
+                    BeforeInstall: peer.Operator && !fault && !transient ? store.BeforeInstall : null));
             }
             if (req.Op is Operation.Pulse or Operation.Report or Operation.Confirm)
             {
                 if (!peer.Agent || demo) return new("권한 없음");
+                if (req.Op == Operation.Pulse) CheckHeld(now, req.Session);
                 return TimedSession(req, peer, arrived);
             }
             if (!peer.Operator) return new("운영자 권한이 필요합니다.");
             // A storage wait refuses the change, but an operator acted after the wake. Keep the displays as they are.
-            if ((fault || transient) && req.Op != Operation.Reconcile) DropRecovery();
+            if ((fault || transient) && req.Op != Operation.Reconcile) { DropRecovery(); DropHeldSlots(); }
             if(req.Op==Operation.Restore)return Restore(req);
             if (replies.TryGetValue(req.RequestId, out var cached)) return new(cached.Error);
             // A stop without a deadline always wins. A timed stop also authorizes
@@ -276,7 +301,9 @@ public sealed partial class Coordinator : IAsyncDisposable
                 return new("저장소 오류 · 복구 후 다시 시작하세요.");
             }
             if (req.Op != Operation.Pause && req.Version != State.Version) return new("설정이 변경됐습니다. 새로 고친 뒤 다시 시도하세요.");
-            string? error = Change(req, now);
+            changing = true;
+            string? error = Change(req, now, prepared);
+            changing = false;
             replies[req.RequestId] = (State.Version, error);
             replyOrder.Enqueue(req.RequestId);
             if (replyOrder.Count > 128) replies.Remove(replyOrder.Dequeue());
@@ -310,7 +337,7 @@ public sealed partial class Coordinator : IAsyncDisposable
         notices.Clear();
         Reconcile();
     }
-    string? Change(Request req, DateTimeOffset now)
+    string? Change(Request req, DateTimeOffset now, bool protectedChange = false)
     {
         ObserveRollback(now);
         State next = State;
@@ -408,10 +435,10 @@ public sealed partial class Coordinator : IAsyncDisposable
                 }
         }
         var priorRules = State.Rules;
-        if (!store.Save(next, now, req.Op == Operation.Replace)) return "저장소 응답 대기";
+        if (!store.Save(next, now, protectedChange)) return "저장소 응답 대기";
         pauseRequested = false;
         requestedUntil = null;
-        if (req.Op == Operation.Replace) nextMaintenance = now.AddDays(1);
+        if (protectedChange) nextMaintenance = now.AddDays(1);
         if(req.Op==Operation.Resume && restricted && req.Version>=0){store.Unrestrict();restricted=false;}
         Audit.Log(req.Op + " rev=" + State.Version + " count=" + State.Rules.Length);
         if (reset)
@@ -451,9 +478,9 @@ public sealed partial class Coordinator : IAsyncDisposable
         foreach (var occurrence in Planner.Slots(rule, after, zone))
             queue.Enqueue(occurrence, occurrence.Due);
     }
-    void Missed(DateTimeOffset from, DateTimeOffset to, string why, bool resumed = false)
+    void Missed(DateTimeOffset from, DateTimeOffset to, string why, bool resumed = false, Occurrence[]? held = null)
     {
-        store.SkipBatch(Planner.Range(State.Rules, from, to, zone, includeSkips: true), to,
+        store.SkipBatch(Planner.Range(State.Rules, from, to, zone, includeSkips: true).Where(o => held?.Contains(o) != true), to,
             State.Paused ? "전체 일시 중지" : why, zone, resumed && !blocked);
     }
     public void Tick()
@@ -550,7 +577,7 @@ public sealed partial class Coordinator : IAsyncDisposable
                 Start(o);
             }
             if (recovery != null) RecoverDisplay(now);
-            TimedJobs(now);
+            TimedJobs(CheckHeld(now, Online ? active : null));
             if (now >= cursor) cursor = now;
             clockSample = now;
             lastAwake = monotonic;
@@ -559,7 +586,7 @@ public sealed partial class Coordinator : IAsyncDisposable
             // Changes, due slots and controlled shutdown still persist the cursor.
             var interval = State.Paused && State.Until == null ? TimeSpan.FromMinutes(5) : TimeSpan.FromSeconds(30);
             if (store.Checkpoint == null || now - store.Checkpoint >= interval || due.Count > 0) store.Cursor(now);
-            if (now >= nextMaintenance && !backupReserved && backup == null && highWater == null)
+            if (now >= nextMaintenance && !backupReserved && backup == null && highWater == null && !DeferMaintenance(now, monotonic))
             {
                 backup = store.BackupAsync(now, true);
                 nextMaintenance = now.AddHours(24);

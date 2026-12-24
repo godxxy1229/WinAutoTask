@@ -1052,4 +1052,107 @@
   <data name="중지 요청을 보내지 않았습니다. 서비스 연결과 운영자 권한을 확인한 뒤 다시 시도하세요." xml:space="preserve"><value>The pause request was not sent. Check the service connection and operator access, then try again.</value></data>
   <data name="확인하는 동안 설정이나 상태가 바뀌어 중지 요청을 보내지 않았습니다. 현재 상태를 확인하세요." xml:space="preserve"><value>The pause request was not sent because the settings or state changed while you were confirming. Check the current state.</value></data>
   <data name="중지 요청을 처리하고 있습니다. 끝난 뒤 창을 닫으세요." xml:space="preserve"><value>The pause request is being processed. Close the window when it is done.</value></data>
+  <data name="자동 복구 중 · 서비스 시작 대기" xml:space="preserve"><value>Automatic recovery in progress · Waiting for the service to start</value></data>
+  <data name="서비스가 반복해서 응답하지 않아 자동 재시작을 잠시 멈췄습니다." xml:space="preserve"><value>The service repeatedly stopped responding, so automatic restarts are on hold.</value></data>
+  <data name="자동 복구 {0}회 실패 · 서비스 시작 필요" xml:space="preserve"><value>Automatic recovery failed {0} times · Start the service</value></data>
+  <data name="마지막 시도 {0}" xml:space="preserve"><value>Last attempt {0}</value></data>
+  <data name="자동 점검이 {0} 이후 확인되지 않음" xml:space="preserve"><value>No automatic check seen since {0}</value></data>
+  <data name="자동 시도 종료" xml:space="preserve"><value>No more automatic attempts</value></data>
+  <data name="다음 자동 시도 {0} 이후" xml:space="preserve"><value>Next automatic attempt after {0}</value></data>
+  <data name="관리자 계정으로 Windows 서비스 목록에서 WinAutoTask를 시작하세요." xml:space="preserve"><value>Start WinAutoTask from the Windows services list with an administrator account.</value></data>
+  <data name="계속 중지해 두려면 서비스의 시작 유형을 ‘사용 안 함’으로 바꾸세요." xml:space="preserve"><value>To keep the service stopped, set its startup type to Disabled.</value></data>
+  <data name="트레이가 시작되지 않음 · 종료 코드 {0}" xml:space="preserve"><value>Tray not started · Exit code {0}</value></data>
+  <data name="현재 로그인은 모든 프로그램을 관리자 권한으로 실행하므로 트레이를 시작하지 않습니다. 일반 권한으로 실행되는 계정으로 로그인하세요." xml:space="preserve"><value>This sign-in runs every program with administrator rights, so the tray does not start. Sign in with an account that runs programs with standard rights.</value></data>
+  <data name="PC가 잠겨 있거나 로그인 전이면 건너뜁니다. 잠금 중에도 쓰려면 직접 시험한 뒤 설정의 ‘장비 검증 기록’에서 승인하세요." xml:space="preserve"><value>Skipped while this PC is locked or signed out. To use it while locked, test it yourself and approve it with ‘Record hardware verification’ in Settings.</value></data>
+  <data name="모든 모니터에 적용됩니다." xml:space="preserve"><value>Applies to all displays.</value></data>
+  <data name="선택한 화면에만 모니터 제어 신호(DDC/CI)를 보냅니다. 화면을 확인할 수 없으면 실행을 보류하며 모든 화면으로 대체하지 않습니다." xml:space="preserve"><value>Sends the display control signal (DDC/CI) to the selected screen only. If the screen cannot be identified, the schedule is held and never switches to all screens.</value></data>
+  <data name="PC가 잠겨 있거나 로그아웃되어 있으면 건너뜁니다." xml:space="preserve"><value>Skipped while this PC is locked or signed out.</value></data>
+  <data name="다시 켜는 예약이 꺼져 있습니다. 예약 목록에서 켜지 않으면 화면을 직접 켜야 할 수 있습니다." xml:space="preserve"><value>The schedule that turns this back on is off. Turn it on in the schedule list, or you may have to turn the screen on by hand.</value></data>
+  <data name="모든 화면을 다시 켜는 예약이 없습니다. ‘모니터 켜기’ 예약도 추가하세요. 없으면 화면을 직접 켜야 할 수 있습니다." xml:space="preserve"><value>No schedule turns all screens back on. Add a ‘Turn displays on’ schedule, or you may have to turn them on by hand.</value></data>
+  <data name="오늘 {0}에 모든 화면을 끕니다" xml:space="preserve"><value>Turns off all screens today at {0}</value></data>
+  <data name="내일 {0}에 모든 화면을 끕니다" xml:space="preserve"><value>Turns off all screens tomorrow at {0}</value></data>
+  <data name="오늘 {0}에 선택한 화면을 끕니다" xml:space="preserve"><value>Turns off the selected screen today at {0}</value></data>
+  <data name="내일 {0}에 선택한 화면을 끕니다" xml:space="preserve"><value>Turns off the selected screen tomorrow at {0}</value></data>
+  <data name="모니터 예약 {0}건은 PC가 잠겨 있거나 로그인 전이면 건너뜁니다. 잠금 중 제어를 아직 승인하지 않았습니다." xml:space="preserve"><value>Display schedules skipped while this PC is locked or signed out: {0}. Control while locked is not approved yet.</value></data>
+  <data name="PC가 잠겨 있으면 건너뛸 예약 {0}건" xml:space="preserve"><value>Schedules skipped if this PC is locked: {0}</value></data>
+  <data name="PC가 잠겨 있으면 건너뜀" xml:space="preserve"><value>Skipped if this PC is locked</value></data>
+  <data name="다시 켜는 예약이 꺼져 있음" xml:space="preserve"><value>The schedule that turns it back on is off</value></data>
+  <data name="모든 화면을 다시 켜는 예약 없음" xml:space="preserve"><value>No schedule turns all screens back on</value></data>
+  <data name="지정 화면을 승인하지 않아 실행하지 않을 예약 {0}건" xml:space="preserve"><value>Schedules held because their screen is not approved: {0}</value></data>
+  <data name="화면을 끈 뒤 다시 켜는 예약이 없습니다 · {0}건" xml:space="preserve"><value>Schedules that turn screens off with nothing to turn them back on: {0}</value></data>
+  <data name="30초 연습  ·  예약이 언제 실행되는지 알아보기" xml:space="preserve"><value>30-second practice  ·  See when a schedule runs</value></data>
+  <data name="도움말" xml:space="preserve"><value>Help</value></data>
+  <data name="가상의 예약으로 일시 중지와 PC 잠금이 실행에 미치는 영향을 확인합니다. 실제 예약과 PC 상태는 바뀌지 않습니다." xml:space="preserve"><value>Use a made-up schedule to see how a pause or a locked PC affects a run. Your schedules and PC stay unchanged.</value></data>
+  <data name="30초 연습 열기" xml:space="preserve"><value>Open 30-second practice</value></data>
+  <data name="오전 9시에 화면이 켜질까요?" xml:space="preserve"><value>Will the display turn on at 9:00 AM?</value></data>
+  <data name="모의 연습입니다. 지금은 월요일 08:50이라고 가정합니다. 실제 예약과 PC 상태는 바뀌지 않습니다." xml:space="preserve"><value>This is a practice. Assume that it is Monday, 08:50. Your schedules and PC stay unchanged.</value></data>
+  <data name="연습 닫기" xml:space="preserve"><value>Close practice</value></data>
+  <data name="예약 사용" xml:space="preserve"><value>Use this schedule</value></data>
+  <data name="안내 화면 켜기" xml:space="preserve"><value>Turn on lobby display</value></data>
+  <data name="전체 자동화" xml:space="preserve"><value>All automation</value></data>
+  <data name="실행 중" xml:space="preserve"><value>Running</value></data>
+  <data name="PC 잠금" xml:space="preserve"><value>PC lock</value></data>
+  <data name="잠긴 상태" xml:space="preserve"><value>Locked</value></data>
+  <data name="잠금 해제 상태" xml:space="preserve"><value>Unlocked</value></data>
+  <data name="월요일 09:00" xml:space="preserve"><value>Monday 09:00</value></data>
+  <data name="실행 미리보기" xml:space="preserve"><value>Preview</value></data>
+  <data name="모의 실행 결과" xml:space="preserve"><value>Practice result</value></data>
+  <data name="09:00 결과 보기" xml:space="preserve"><value>Show 09:00 result</value></data>
+  <data name="다시 연습" xml:space="preserve"><value>Practice again</value></data>
+  <data name="실행 대상이 아닙니다" xml:space="preserve"><value>This schedule will not run</value></data>
+  <data name="실행하지 않음" xml:space="preserve"><value>Did not run</value></data>
+  <data name="예약이 꺼져 있습니다. 전체 자동화를 재개해도 꺼진 예약은 실행되지 않습니다." xml:space="preserve"><value>The schedule is off. Resuming automation does not run schedules that are off.</value></data>
+  <data name="예약 스위치를 켜 보세요." xml:space="preserve"><value>Try turning the schedule on.</value></data>
+  <data name="이 스위치는 예약 한 건에만 적용됩니다." xml:space="preserve"><value>This switch applies to one schedule only.</value></data>
+  <data name="실행하지 않고 건너뜁니다" xml:space="preserve"><value>This run will be skipped</value></data>
+  <data name="일시 중지로 건너뜀" xml:space="preserve"><value>Skipped while paused</value></data>
+  <data name="예약은 켜져 있지만 전체 자동화가 일시 중지되어 있습니다." xml:space="preserve"><value>The schedule is on, but all automation is paused.</value></data>
+  <data name="‘자동화 재개’를 눌러 보세요." xml:space="preserve"><value>Try ‘Resume automation’.</value></data>
+  <data name="중지 중에 지나간 예약은 다시 실행하지 않습니다. 실제로 재개하면 켜진 예약이 모두 실행 대상이 됩니다." xml:space="preserve"><value>Runs missed during a pause are not repeated. In real use, resuming applies to every schedule that is on.</value></data>
+  <data name="PC 잠금으로 건너뜀" xml:space="preserve"><value>Skipped because the PC is locked</value></data>
+  <data name="이 PC가 잠긴 상태에서도 화면을 제어할 수 있는지 확인되지 않았습니다." xml:space="preserve"><value>Display control while this PC is locked has not been verified.</value></data>
+  <data name="PC 잠금을 꺼 보세요." xml:space="preserve"><value>Try turning the PC lock off.</value></data>
+  <data name="연습 값만 바뀝니다. 실제 PC의 잠금은 그대로입니다." xml:space="preserve"><value>Only the practice value changes. The lock on your PC stays as it is.</value></data>
+  <data name="화면 켜기를 요청합니다" xml:space="preserve"><value>The display will be asked to turn on</value></data>
+  <data name="화면 켜기 요청 전달" xml:space="preserve"><value>Display-on request sent</value></data>
+  <data name="예약과 전체 자동화가 켜져 있고 PC가 잠겨 있지 않습니다." xml:space="preserve"><value>The schedule and automation are on and the PC is unlocked.</value></data>
+  <data name="요청을 전달해도 화면이 실제로 켜졌는지는 알 수 없습니다. 장비에서 확인하세요." xml:space="preserve"><value>A sent request does not prove that the display turned on. Check the display itself.</value></data>
+  <data name="‘09:00 결과 보기’를 눌러 보세요." xml:space="preserve"><value>Try ‘Show 09:00 result’.</value></data>
+  <data name="PC 잠금을 켜면 결과가 어떻게 달라지는지도 확인할 수 있습니다." xml:space="preserve"><value>You can also turn the PC lock on to see how the result changes.</value></data>
+  <data name="연습을 마쳤습니다." xml:space="preserve"><value>Practice complete.</value></data>
+  <data name="실제 예약은 홈에서 만들고 ‘자동화 재개’로 시작합니다." xml:space="preserve"><value>Create a real schedule on Home, then start it with ‘Resume automation’.</value></data>
+  <data name="실행 기록 표시 · {0} · {1}" xml:space="preserve"><value>Shown in History · {0} · {1}</value></data>
+  <data name="실행 기록에 남지 않습니다." xml:space="preserve"><value>History keeps no entry for this.</value></data>
+  <data name="설치 전 실행 중 → 현재 일시 중지" xml:space="preserve"><value>Running before setup → now paused</value></data>
+  <data name="시간제 중지 → 직접 재개할 때까지 중지" xml:space="preserve"><value>Timed pause → paused until you resume</value></data>
+  <data name="설치 전과 같이 일시 중지" xml:space="preserve"><value>Still paused after setup</value></data>
+  <data name="PC 잠김" xml:space="preserve"><value>PC locked</value></data>
+  <data name="트레이 연결됨" xml:space="preserve"><value>Tray connected</value></data>
+  <data name="트레이 연결 안 됨" xml:space="preserve"><value>Tray disconnected</value></data>
+  <data name="화면 승인 필요 {0}건" xml:space="preserve"><value>{0} need display approval</value></data>
+  <data name="재시작 기록을 읽지 못했습니다. 기록 파일과 권한을 확인하세요." xml:space="preserve"><value>Restart history unavailable. Check the file and permissions.</value></data>
+  <data name="디스크 여유 공간을 확인할 수 없습니다." xml:space="preserve"><value>Cannot check free disk space.</value></data>
+  <data name="저장소 사용 중" xml:space="preserve"><value>Storage was busy</value></data>
+  <data name="중지 요청을 보내고 있습니다. 아직 중지가 확인되지 않았습니다." xml:space="preserve"><value>Sending the pause request. The pause is not confirmed yet.</value></data>
+  <data name="중지 요청은 접수됐지만 연결이 끊겨 지금은 중지 여부를 확인할 수 없습니다." xml:space="preserve"><value>The pause request was accepted, but the connection was lost. Whether automation is paused cannot be confirmed right now.</value></data>
+  <data name="중지 요청을 보내지 못했습니다. 중지 여부를 확인할 수 없습니다. 서비스 연결을 확인한 뒤 다시 시도하세요." xml:space="preserve"><value>The pause request could not be sent. Whether automation is paused cannot be confirmed. Check the service connection and try again.</value></data>
+  <data name="중지 여부를 확인할 수 없습니다. 연결되면 다시 확인합니다." xml:space="preserve"><value>Whether automation is paused cannot be confirmed. It is checked again once connected.</value></data>
+  <data name="중지 요청은 접수됐지만 지금은 자동화가 실행 중입니다. 다른 곳에서 재개했을 수 있습니다." xml:space="preserve"><value>The pause request was accepted, but automation is running now. It may have been resumed elsewhere.</value></data>
+  <data name="중지 요청을 보내지 못했습니다. 다시 시도하세요." xml:space="preserve"><value>The pause request could not be sent. Try again.</value></data>
+  <data name="요청 결과를 받지 못했습니다. 상태를 계속 확인합니다." xml:space="preserve"><value>No result was received for the request. The state is still being checked.</value></data>
+  <data name="{0}까지만 중지되어 있습니다. 직접 재개할 때까지 중지하려면 다시 요청하세요." xml:space="preserve"><value>Paused only until {0}. Request it again to stay paused until you resume.</value></data>
+  <data name="중지 요청이 접수됐습니다. 남은 확인 · {0}" xml:space="preserve"><value>The pause request was accepted. Still open · {0}</value></data>
+  <data name="모두 중지했습니다. 직접 재개할 때까지 예약을 실행하지 않습니다." xml:space="preserve"><value>Everything is paused. Schedules do not run until you resume.</value></data>
+  <data name="다른 곳에서 이 예약을 삭제해 저장하지 않았습니다. 편집 내용은 다시 열어 둡니다. 다시 저장하면 새 예약으로 추가됩니다." xml:space="preserve"><value>Not saved because this schedule was deleted elsewhere. Your edit opens again. Saving again adds it as a new schedule.</value></data>
+  <data name="다른 곳에서 이 예약을 먼저 변경해 저장하지 않았습니다. 편집 내용은 다시 열어 둡니다. 다시 저장하면 편집한 내용으로 바뀝니다." xml:space="preserve"><value>Not saved because this schedule was changed elsewhere first. Your edit opens again. Saving again replaces that change with your edit.</value></data>
+  <data name="편집하는 동안 다른 설정이나 상태가 바뀌어 저장하지 않았습니다. 편집 내용은 다시 열어 둡니다. 확인한 뒤 다시 저장하세요." xml:space="preserve"><value>Not saved because other settings or the state changed while you were editing. Your edit opens again. Check it and save again.</value></data>
+  <data name="중지 여부를 확인할 수 없습니다. 열린 창을 닫거나 저장이 끝나면 중지 확인을 표시합니다." xml:space="preserve"><value>Whether automation is paused cannot be confirmed. The pause confirmation appears when the open window closes or the save finishes.</value></data>
+  <data name="중지 여부를 확인할 수 없습니다." xml:space="preserve"><value>Whether automation is paused cannot be confirmed.</value></data>
+  <data name="지금 모두 중지" xml:space="preserve"><value>Pause all now</value></data>
+  <data name="직접 재개할 때까지 모두 중지합니다. 열린 창의 입력은 그대로 둡니다." xml:space="preserve"><value>Pauses everything until you resume. Your input in the open window stays as it is.</value></data>
+  <data name="확인하는 동안 다른 곳에서 중지 상태를 바꿨습니다. 기존 중지를 그대로 두었습니다." xml:space="preserve"><value>The pause was changed elsewhere while you were confirming. The existing pause was left as it is.</value></data>
+  <data name="확인하는 동안 자동화가 재개되어 중지 기간을 바꾸지 않았습니다." xml:space="preserve"><value>The pause length was not changed because automation resumed while you were confirming.</value></data>
+  <data name="확인하는 동안 설정이나 상태가 바뀌었습니다. 새 종료 시각과 건너뛸 예약을 다시 확인하세요." xml:space="preserve"><value>The settings or state changed while you were confirming. Check the new end time and the schedules that will be skipped again.</value></data>
+  <data name="중지 기간을 바꾸지 못했습니다. 현재 중지 상태를 확인하세요." xml:space="preserve"><value>The pause length could not be changed. Check the current pause.</value></data>
+  <data name="저장하지 않았습니다. 편집 내용은 다시 열어 둡니다. 서비스 연결과 운영자 권한을 확인한 뒤 다시 저장하세요." xml:space="preserve"><value>Not saved. Your edit opens again. Check the service connection and operator permission, then save again.</value></data>
 </root>

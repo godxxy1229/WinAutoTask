@@ -22,7 +22,7 @@ public sealed partial class Store
         // Never speculate about archived, interrupted, sent or explicitly skipped work.
         using var tx = db.BeginTransaction();
         using var cmd = Command("""
-            DELETE FROM runs WHERE due>$p0 AND sent=0 AND status=$p1 AND reason IN ('clock_gap','service_gap');
+            DELETE FROM runs WHERE due>$p0 AND sent=0 AND status=$p1 AND reason IN ('clock_gap','service_gap','storage_busy');
             INSERT OR REPLACE INTO meta VALUES('cursor',$p0);
             DELETE FROM meta WHERE k='clock-review';
             """, [now.ToUnixTimeMilliseconds(), (int)Outcome.Skipped]);

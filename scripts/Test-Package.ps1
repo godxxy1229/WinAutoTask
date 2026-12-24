@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param([string]$Output,[ValidateSet('x64','arm64')][string]$Arch='x64')
-if(!$Output){$Output="artifacts\beta17\$Arch"}
+if(!$Output){$Output="artifacts\beta20\$Arch"}
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 $prev=$env:WAT_TEST_LANGUAGE

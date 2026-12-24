@@ -159,7 +159,9 @@ public sealed record Snapshot(State Data, DateTimeOffset Started, DateTimeOffset
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? LastAgentResponse = null,
     // Why an overdue timed pause has not ended. One of tray-confirmation, cancel-unconfirmed, task-scheduler or pending.
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ResumeHoldReason = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool AgentLocked = false);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool AgentLocked = false,
+    // Service-local, only until the first edit or resume after an installation.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? BeforeInstall = null);
 // A key press tied to the schedule revision that was registered when the key was pressed.
 // A message without a revision reads as 0, which never matches a saved schedule.
 public sealed record HotkeyPress(Guid Id, int Revision);

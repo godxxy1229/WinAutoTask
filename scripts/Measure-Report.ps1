@@ -18,6 +18,19 @@ Result is one of
   Stable       One uninterrupted, fully measured instance covers MinimumHours without growing past a limit.
   NoData       The process never appeared.
 
+Result describes only the trend, the restarts and the completeness of the recording. It compares the first and last
+quarter, so a rise in the last hours or a high but even CPU load can still be Stable. Separate checks cover those.
+
+RecentMemory compares the median private memory of the last hour with the lower of two earlier medians, the 24 hours
+before it and everything before it. Steady is within MaxPrivateGrowthMiB. Step is above it, so observe it again.
+Rising is above it and still climbed in each of the last three hours.
+CpuBudget is Within or Over MaxCpuMsPerMinute, for the whole instance and for the last hour.
+ServiceState is Running or NotRunning as Windows reported it. The CSV does not record whether the service answered.
+A check without enough data is NotAssessed, never a pass. Notices explains every check that needs a look.
+
+Assessment combines them. Pass needs Stable and every check. Attention means that something was found. Incomplete means
+that nothing was found but something could not be assessed.
+
 .EXAMPLE
 .\Measure-Report.ps1 -Path .\WinAutoTask-20261221-090000.csv
 .EXAMPLE
@@ -34,6 +47,8 @@ param(
     [ValidateRange(0,100000)][double]$MaxGuiObjectGrowth=50,
     # Longest time without a valid value. Sampling slower than every 40 minutes raises it to 1.5 intervals, at most 90 minutes.
     [ValidateRange(1,1440)][double]$MaxGapMinutes=60,
+    # CPU time per process. 480 is 0.2% of a PC with four logical processors. Use 120 for each logical processor.
+    [ValidateRange(0,10000000)][double]$MaxCpuMsPerMinute=480,
     [string]$Json
 )
 $ErrorActionPreference='Stop'
@@ -51,11 +66,15 @@ $required=@{
 $minimumValues=12
 $minimumCoverage=90
 $maximumReasons=20
+# The last hour and the six hours before it must be measured. Three values are the fewest that keep one peak out of an hourly median.
+$recentHours=7
+$minimumHourValues=3
 if($Json -and (Test-Path -LiteralPath $Json)){throw 'Choose a new JSON file.'}
 
-function Get-WatMedian($values){
-    $sorted=@($values | Sort-Object)
-    if(!$sorted.Count){return $null}
+function Get-WatMedian([Collections.Generic.List[double]]$values){
+    if(!$values.Count){return $null}
+    $sorted=$values.ToArray()
+    [Array]::Sort($sorted)
     $middle=[int][math]::Floor($sorted.Count/2)
     if($sorted.Count % 2){return [double]$sorted[$middle]}
     return ($sorted[$middle-1]+$sorted[$middle])/2
@@ -79,6 +98,107 @@ function Get-WatPeakOverlap($instances){
     $active=0;$peak=0
     foreach($e in ($events | Sort-Object At,Order)){$active+=$e.Step;if($active -gt $peak){$peak=$active}}
     return $peak
+}
+# Compares the last hour with earlier levels. A baseline of only a few hours would already contain a step that is a few hours old.
+# The day before it also finds a rise after an early high level that dominates the whole run.
+function Get-WatRecentMemory($instance){
+    $label="PID $($instance.ProcessId)"
+    $check=[pscustomobject]@{Result='NotAssessed';Short=$false;Recent=$null;Baseline=$null;Notice=''}
+    if(($instance.Last-$instance.First).TotalMinutes-$WarmupMinutes -lt 60*$recentHours){
+        $check.Short=$true
+        $check.Notice="$label recent memory was not assessed. It needs $recentHours hours after the warm-up"
+        return $check
+    }
+    $hours=@(foreach($hour in 1..$recentHours){,(New-Object Collections.Generic.List[double])})
+    $values=New-Object Collections.Generic.List[double]
+    if($instance.Series.ContainsKey('PrivateMiB')){$values=$instance.Series['PrivateMiB'].Values}
+    $before=$values.Count
+    $previous=New-Object Collections.Generic.List[double]
+    for($i=$values.Count-1;$i -ge 0;$i--){
+        $age=[int][math]::Floor(($instance.Last-$instance.MemoryAt[$i]).TotalHours)
+        if($age -gt 24){break}
+        if($age -lt 0){continue}
+        if($age -lt $recentHours){$hours[$age].Add($values[$i])}
+        if($age -eq 0){$before=$i}else{$previous.Add($values[$i])}
+    }
+    # Newest first. One of the earlier hours may be missing, the last hour may not.
+    $medians=@(foreach($hour in $hours){if($hour.Count -ge $minimumHourValues){Get-WatMedian $hour}})
+    if($hours[0].Count -lt $minimumHourValues -or $medians.Count -lt $recentHours-1){
+        $check.Notice="$label recent memory was not assessed. The last $recentHours hours have too few valid PrivateMiB values"
+        return $check
+    }
+    $baseline=[math]::Min((Get-WatMedian $previous),(Get-WatMedian $values.GetRange(0,$before)))
+    $rise=[math]::Round($medians[0]-$baseline,2)
+    $check.Recent=[math]::Round($medians[0],2)
+    $check.Baseline=[math]::Round($baseline,2)
+    if($rise -le $MaxPrivateGrowthMiB){$check.Result='Steady';return $check}
+    # A single step can cross one hour and so raise two hourly medians. Three in a row are a continuing rise.
+    $margin=$MaxPrivateGrowthMiB/20
+    $climbs=$true
+    foreach($i in 0..2){if($medians[$i]-$medians[$i+1] -le $margin){$climbs=$false}}
+    $check.Result=if($climbs){'Rising'}else{'Step'}
+    $check.Notice="$label PrivateMiB is $rise above its earlier level of $($check.Baseline)" + $(
+        if($climbs){' and rose in each of the last three hours'}else{'. It is not rising steadily. Observe it again before calling it a leak'})
+    return $check
+}
+# Checks the average and the last hour. A load that began recently barely moves the average of a long run.
+function Get-WatCpuCheck($instance,[double]$limit){
+    $label="PID $($instance.ProcessId)"
+    $check=[pscustomobject]@{Result='NotAssessed';Short=$false;Average=$null;Recent=$null;Notice=''}
+    $count=$instance.CpuValues.Count
+    if($count){
+        $lastAt=$instance.CpuAt[$count-1]
+        # Only the time between the first and last CPU reading counts. Missing readings must not lower the rate.
+        $minutes=($lastAt-$instance.CpuAt[0]).TotalMinutes
+        if($minutes -gt 0){$check.Average=[math]::Round(($instance.CpuValues[$count-1]-$instance.CpuValues[0])/$minutes,1)}
+        if(($instance.Last-$lastAt).TotalMinutes -le $limit){
+            for($i=$count-2;$i -ge 0;$i--){
+                $minutes=($lastAt-$instance.CpuAt[$i]).TotalMinutes
+                if($minutes -lt 60){continue}
+                # After a long gap this would be the average of many hours.
+                if($minutes -le 60+$limit){$check.Recent=[math]::Round(($instance.CpuValues[$count-1]-$instance.CpuValues[$i])/$minutes,1)}
+                break
+            }
+        }
+    }
+    # Startup work would dominate the average of a short run.
+    if(($instance.Last-$instance.First).TotalMinutes -lt $WarmupMinutes+60){
+        $check.Short=$true
+        $check.Notice="$label CPU was not assessed. It needs one hour after the warm-up"
+        return $check
+    }
+    $over=@(
+        if($null -ne $check.Average -and $check.Average -gt $MaxCpuMsPerMinute){"$($check.Average) ms per minute on average"}
+        if($null -ne $check.Recent -and $check.Recent -gt $MaxCpuMsPerMinute){"$($check.Recent) ms per minute in the last hour"}
+    )
+    if($over.Count){
+        $check.Result='Over'
+        $check.Notice="$label CPU time was $($over -join ' and '). The budget is $MaxCpuMsPerMinute"
+    }elseif($null -eq $check.Average){$check.Notice="$label CPU was not assessed. It has no usable CpuMs"}
+    elseif($null -eq $check.Recent){$check.Notice="$label CPU was not assessed. The last hour has no usable CpuMs"}
+    else{$check.Result='Within'}
+    return $check
+}
+# Every session counts, except those too short to judge while another one can be judged.
+function Get-WatJudged($checks){
+    $judged=@($checks | Where-Object {!$_.Short})
+    if($judged.Count){return $judged}
+    return $checks
+}
+function Get-WatWorst($checks,[string[]]$order){
+    foreach($result in $order){foreach($check in $checks){if($check.Result -eq $result){return $check}}}
+}
+# Windows only knows whether the process runs. A service that hangs is still Running here.
+function Get-WatServiceState($target){
+    $other=@($target.States.Keys | Where-Object {$_ -and $_ -ne 'Running'})
+    if($other.Count){
+        $seen=@($other | ForEach-Object {"$_ in $($target.States[$_]) sample(s)"}) -join ', '
+        return [pscustomobject]@{Result='NotRunning';Notice="Windows reported the service as $seen. Last at $($target.LastNotRunning.ToString('O'))"}
+    }
+    if(!$target.States.Count -or $target.States.Contains('')){
+        return [pscustomobject]@{Result='NotAssessed';Notice='The service state was not recorded in every sample'}
+    }
+    return [pscustomobject]@{Result='Running';Notice=''}
 }
 # Checks one process instance. Problems describe missing data. Its length is judged separately.
 function Get-WatInstanceReport($instance,[string[]]$needed,[datetime]$end){
@@ -141,11 +261,12 @@ function Get-WatInstanceReport($instance,[string[]]$needed,[datetime]$end){
     })
     $tail=($end-$instance.Last).TotalMinutes
     return [pscustomobject]@{Instance=$instance;Label=$label;Hours=$minutes/60;Gap=$gap;Coverage=$coverage;Tail=$tail
-        ReachesEnd=($tail -le $limit);Enough=$enough;Problems=$problems;Unmeasured=$unmeasured;Growing=$growing;Growth=$growth;Metrics=$details}
+        ReachesEnd=($tail -le $limit);Enough=$enough;Problems=$problems;Unmeasured=$unmeasured;Growing=$growing;Growth=$growth;Metrics=$details
+        Memory=(Get-WatRecentMemory $instance);Cpu=(Get-WatCpuCheck $instance $limit)}
 }
 
 $state=[ordered]@{}
-foreach($role in 'Service','Agent','Desktop'){$state[$role]=[pscustomobject]@{Instances=[ordered]@{};Absent=0;LastAbsent=$null}}
+foreach($role in 'Service','Agent','Desktop'){$state[$role]=[pscustomobject]@{Instances=[ordered]@{};Absent=0;LastAbsent=$null;States=[ordered]@{};LastNotRunning=$null}}
 $columns=$null
 $rows=0
 $fileEnd=$null
@@ -159,6 +280,7 @@ Import-Csv -LiteralPath $Path | ForEach-Object {
         $presentGui=@($guiMetrics | Where-Object {$columns -contains $_})
         $hasStart=$columns -contains 'StartedUtc'
         $hasCpu=$columns -contains 'CpuMs'
+        $hasState=$columns -contains 'ServiceState'
     }
     $rows++
     # A power loss can cut off the last row. It says nothing about the process.
@@ -166,6 +288,11 @@ Import-Csv -LiteralPath $Path | ForEach-Object {
     $target=$state[$row.Role]
     $at=[datetime]::Parse($row.Utc,$invariant,[Globalization.DateTimeStyles]::RoundtripKind)
     if($null -eq $fileEnd -or $at -gt $fileEnd){$fileEnd=$at}
+    if($hasState -and $row.Role -eq 'Service'){
+        $reported=[string]$row.ServiceState
+        $target.States[$reported]=1+$(if($target.States.Contains($reported)){$target.States[$reported]}else{0})
+        if($reported -and $reported -ne 'Running'){$target.LastNotRunning=$at}
+    }
     if([int]$row.ProcessId -le 0){$target.Absent++;$target.LastAbsent=$at;return}
     $key=$row.ProcessId + '|' + $(if($hasStart){$row.StartedUtc})
     if(-not $target.Instances.Contains($key)){
@@ -173,7 +300,8 @@ Import-Csv -LiteralPath $Path | ForEach-Object {
         $series=@{}
         foreach($name in $present){$series[$name]=[pscustomobject]@{Values=(New-Object Collections.Generic.List[double]);LastAt=$at.AddMinutes($WarmupMinutes);Gap=0.0}}
         $target.Instances.Add($key,[pscustomobject]@{ProcessId=$row.ProcessId;First=$at;Last=$at;Samples=0;WarmSamples=0;Gaps=(New-Object Collections.Generic.List[double])
-            CpuFirst=$null;CpuLast=$null;CpuFirstAt=$null;CpuLastAt=$null;Series=$series})
+            CpuValues=(New-Object Collections.Generic.List[double]);CpuAt=(New-Object Collections.Generic.List[datetime])
+            MemoryAt=(New-Object Collections.Generic.List[datetime]);Series=$series})
     }
     $instance=$target.Instances[$key]
     # A clock set back also leaves an unknown period.
@@ -181,9 +309,8 @@ Import-Csv -LiteralPath $Path | ForEach-Object {
     $instance.Samples++
     $instance.Last=$at
     if($hasCpu -and $row.CpuMs){
-        $instance.CpuLast=[double]::Parse($row.CpuMs,$invariant)
-        $instance.CpuLastAt=$at
-        if($null -eq $instance.CpuFirst){$instance.CpuFirst=$instance.CpuLast;$instance.CpuFirstAt=$at}
+        $instance.CpuValues.Add([double]::Parse($row.CpuMs,$invariant))
+        $instance.CpuAt.Add($at)
     }
     if(($at-$instance.First).TotalMinutes -lt $WarmupMinutes){return}
     $instance.WarmSamples++
@@ -196,6 +323,7 @@ Import-Csv -LiteralPath $Path | ForEach-Object {
         if(-not ($number -gt 0 -or ($number -eq 0 -and $guiRead -and $guiMetrics -contains $name))){continue}
         $series=$instance.Series[$name]
         $series.Values.Add($number)
+        if($name -eq 'PrivateMiB'){$instance.MemoryAt.Add($at)}
         $gap=($at-$series.LastAt).TotalMinutes
         if($gap -gt $series.Gap){$series.Gap=$gap}
         $series.LastAt=$at
@@ -206,9 +334,13 @@ if(!$rows){throw 'The CSV has no rows.'}
 $report=@(foreach($role in $state.Keys){
     $target=$state[$role]
     $instances=@($target.Instances.Values)
+    $service=if($role -eq 'Service'){Get-WatServiceState $target}
     if(!$instances.Count){
-        [pscustomobject][ordered]@{Role=$role;Result='NoData';Instances=0;Restarts=0;AbsentSamples=$target.Absent;LongestHours=0;CoveragePercent=$null
-            LongestGapMinutes=$null;EndGapMinutes=$null;CpuMsPerMinute=$null;Growing=@();Unmeasured=@();Reasons=@();Metrics=@()}
+        $stopped=$service -and $service.Result -eq 'NotRunning'
+        [pscustomobject][ordered]@{Role=$role;Result='NoData';Assessment=$(if($stopped){'Attention'}else{'NoData'});Instances=0;Restarts=0;LastRestartUtc=$null;AbsentSamples=$target.Absent
+            ServiceState=$(if($service){$service.Result});LongestHours=0;CoveragePercent=$null;LongestGapMinutes=$null;EndGapMinutes=$null
+            RecentMemory='NotAssessed';RecentPrivateMiB=$null;BaselinePrivateMiB=$null;CpuBudget='NotAssessed';CpuMsPerMinute=$null;CpuMsPerMinuteLastHour=$null
+            Growing=@();Unmeasured=@();Reasons=@();Notices=@(if($stopped){$service.Notice});Metrics=@()}
         continue
     }
     $restarts=$instances.Count-(Get-WatPeakOverlap $instances)
@@ -235,16 +367,31 @@ $report=@(foreach($role in $state.Keys){
         else{'Stable'}
     $reasons=@($checked | ForEach-Object {$_.Growth})+@($interrupted)+@($missing)
     if($reasons.Count -gt $maximumReasons){$reasons=@($reasons | Select-Object -First $maximumReasons)+"$($reasons.Count-$maximumReasons) more"}
-    $cpuMinutes=if($null -ne $longest.Instance.CpuFirst){($longest.Instance.CpuLastAt-$longest.Instance.CpuFirstAt).TotalMinutes}else{0}
+    # Recent means the end of the recording, so an instance that ended earlier has no recent memory.
+    $current=@($checked | Where-Object {$_.ReachesEnd} | ForEach-Object {$_.Memory})
+    if(!$current.Count){$current=@([pscustomobject]@{Result='NotAssessed';Short=$false;Recent=$null;Baseline=$null;Notice='Recent memory was not assessed. No process was sampled until the end of the recording'})}
+    $memoryChecks=@(Get-WatJudged $current)
+    $memory=Get-WatWorst $memoryChecks 'Rising','Step','NotAssessed','Steady'
+    $cpuChecks=@(Get-WatJudged @($checked | ForEach-Object {$_.Cpu}))
+    $cpu=Get-WatWorst $cpuChecks 'Over','NotAssessed','Within'
+    $notices=@(@($service)+$memoryChecks+$cpuChecks | Where-Object {$_ -and $_.Notice} | ForEach-Object {$_.Notice})
+    if($notices.Count -gt $maximumReasons){$notices=@($notices | Select-Object -First $maximumReasons)+"$($notices.Count-$maximumReasons) more"}
+    $outcomes=@($result,$memory.Result,$cpu.Result)+@(if($service){$service.Result})
+    $assessment=if(@($outcomes | Where-Object {'Growing','Interrupted','Rising','Step','Over','NotRunning' -contains $_}).Count){'Attention'}
+        elseif(@($outcomes | Where-Object {'Incomplete','NotAssessed' -contains $_}).Count){'Incomplete'}
+        else{'Pass'}
     [pscustomobject][ordered]@{
-        Role=$role;Result=$result;Instances=$instances.Count;Restarts=$restarts;AbsentSamples=$target.Absent
+        Role=$role;Result=$result;Assessment=$assessment;Instances=$instances.Count;Restarts=$restarts
+        # Sessions of several users overlap, so only the service has one clear last restart.
+        LastRestartUtc=$(if($service -and $restarts -gt 0){$instances[-1].First.ToString('O')})
+        AbsentSamples=$target.Absent;ServiceState=$(if($service){$service.Result})
         LongestHours=[math]::Round($longest.Hours,2)
         CoveragePercent=$(if($null -ne $longest.Coverage){[math]::Round($longest.Coverage,1)})
         LongestGapMinutes=$(if($null -ne $longest.Gap){[math]::Round($longest.Gap,1)})
         EndGapMinutes=[math]::Round($longest.Tail,1)
-        # Only the time between the first and last CPU reading counts. Missing readings must not lower the rate.
-        CpuMsPerMinute=$(if($cpuMinutes -gt 0){[math]::Round(($longest.Instance.CpuLast-$longest.Instance.CpuFirst)/$cpuMinutes,1)})
-        Growing=$growing;Unmeasured=$unmeasured;Reasons=$reasons;Metrics=$longest.Metrics
+        RecentMemory=$memory.Result;RecentPrivateMiB=$memory.Recent;BaselinePrivateMiB=$memory.Baseline
+        CpuBudget=$cpu.Result;CpuMsPerMinute=$longest.Cpu.Average;CpuMsPerMinuteLastHour=$longest.Cpu.Recent
+        Growing=$growing;Unmeasured=$unmeasured;Reasons=$reasons;Notices=$notices;Metrics=$longest.Metrics
     }
 })
 if($Json){ConvertTo-Json -InputObject $report -Depth 4 | Set-Content -LiteralPath $Json -Encoding UTF8}

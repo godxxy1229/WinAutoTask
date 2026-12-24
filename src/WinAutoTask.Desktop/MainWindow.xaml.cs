@@ -233,6 +233,7 @@ public partial class MainWindow : Window
             ModeText.Text = T("연결 끊김"); ModeBadge.SetResourceReference(Border.BackgroundProperty, "Hint");
             ModeText.SetResourceReference(TextBlock.ForegroundProperty, "Alert");
             UpdateResumeHold(null);
+            message = WithHealth(message);
         }
         else List.IsEnabled = Log.IsEnabled = true;
         HeaderButtons();
@@ -354,6 +355,7 @@ public partial class MainWindow : Window
             // A clean settings page follows the service. A draft survives page changes, refreshes and failed saves.
             SyncSettings(s);
             ShowDiagnostics(s);
+            ShowTrayHealth(s);
             viewVersion = s.Data.Version;
             Controls();
         }

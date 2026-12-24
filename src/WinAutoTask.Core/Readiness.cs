@@ -36,7 +36,7 @@ public static class Readiness
     /// <summary>True when the run needs the signed-in tray whatever the device approval says.</summary>
     public static bool UsesTray(Schedule rule) => rule.Trigger == Trigger.Idle || UsesUnlockedTray(rule);
     // Idle time is still reported while locked. Key presses, power prompts and session actions are not handled there.
-    static bool UsesUnlockedTray(Schedule rule) => rule.Trigger == Trigger.Hotkey || rule.Power && rule.Warn || NeedsSession(rule.Action);
+    internal static bool UsesUnlockedTray(Schedule rule) => rule.Trigger == Trigger.Hotkey || rule.Power && rule.Warn || NeedsSession(rule.Action);
 
     /// <summary>After a recovery only calendar display schedules run until an operator returns to normal.</summary>
     public static bool Eligible(Schedule rule, Snapshot view) =>

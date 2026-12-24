@@ -303,7 +303,10 @@ partial class Program
             var originalCards = cards.Items.Cast<RuleRow>().ToArray();
             var quick = Child<ScheduleSwitch>(CardFor(cards, reminder.Id))!;
             quick.BringIntoView();
-            w.UpdateLayout();
+            // Allow the ScrollViewer's deferred request and the 180 ms page
+            // transition to settle before generating one pointer gesture.
+            await Task.Delay(240);
+            await w.Dispatcher.InvokeAsync(w.UpdateLayout, DispatcherPriority.ContextIdle);
             Pointer(w, quick);
             await Settle(x => !On(x, reminder.Id), "card switch did not disable");
             if (opened != null || answers.Count > 0 || !originalCards.SequenceEqual(cards.Items.Cast<RuleRow>()))
@@ -558,6 +561,7 @@ partial class Program
         Capture(w, "empty");
         CheckLanguage(w, "home (empty)");
         CheckFirstRun(w);
+        await CheckPractice(w);
         await CheckResume(w, true);
         await CheckEditor();
         await CheckClickConfirmation();

@@ -50,7 +50,10 @@ public sealed record ImportView(int Line, ImportDisposition Status, string Statu
     {
         List<string> notes = [];
         if (check.Held) notes.Add(T("지정 화면 확인 필요") + " · " + (check.Screen == ScreenCheck.Missing ? T("이 PC에 없는 화면") : T("이 PC에서 승인 전")));
-        if (check.NoWayOn) notes.Add(T("이 화면을 다시 켜는 예약 없음"));
+        if (check.NoWayOn) notes.Add(check.WayOnDisabled ? T("다시 켜는 예약이 꺼져 있음") :
+            check.EveryScreen ? T("모든 화면을 다시 켜는 예약 없음") : T("이 화면을 다시 켜는 예약 없음"));
+        // Displays without unattended approval are summed up above the table, because that applies to all of them at once.
+        if (check.SkippedWhileLocked && !check.Unattended) notes.Add(T("PC가 잠겨 있으면 건너뜀"));
         if (notes.Count == 0) return this;
         if (Reason.Length > 0) notes.Add(Reason);
         return this with { Reason = string.Join("  ·  ", notes), Tone = check.Held ? "Alert" : Tone,
@@ -274,8 +277,12 @@ public partial class ImportReview : Window
         var checks = imported.ToDictionary(r => r.Id, r => DisplayReadiness.Check(r, all, state.VerifiedDisplays, connected, displayId, now, TimeZoneInfo.Local));
         held = checks.Values.Count(c => c.Held);
         int unattended = demo ? 0 : checks.Values.Count(c => c.Unattended);
-        UnattendedNote.Text = unattended > 0 ? T("잠금 중 사용 미확인 · 모니터 예약 {0}건은 잠금·로그인 전에는 건너뜁니다.", unattended) : "";
-        UnattendedNote.Visibility = unattended > 0 ? Visibility.Visible : Visibility.Collapsed;
+        int locked = checks.Values.Count(c => c.SkippedWhileLocked && !c.Unattended);
+        List<string> lockNotes = [];
+        if (unattended > 0) lockNotes.Add(T("모니터 예약 {0}건은 PC가 잠겨 있거나 로그인 전이면 건너뜁니다. 잠금 중 제어를 아직 승인하지 않았습니다.", unattended));
+        if (locked > 0) lockNotes.Add(T("PC가 잠겨 있으면 건너뛸 예약 {0}건", locked));
+        UnattendedNote.Text = string.Join("\n", lockNotes);
+        UnattendedNote.Visibility = lockNotes.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         ImportView Marked(ImportView view, Schedule? rule) =>
             rule != null && checks.TryGetValue(rule.Id, out var check) ? view.With(check) : view;
         rows = MatchFile && preview.Diff != null ? ReplacementRows(preview, Marked) : preview.Rows.Select(row => Marked(ImportView.From(

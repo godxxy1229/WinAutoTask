@@ -34,6 +34,13 @@ internal sealed class PausePicker : StackPanel
     Action? changed;
     /// <summary>What the primary button does with the current choice while a timed pause is changed.</summary>
     internal string ActionLabel => until == null ? T("자동 재개 취소") : T("중지 기간 변경");
+    internal string SelectedLabel => choices[Length.SelectedIndex].Label;
+    /// <summary>Selects the same length again after the dialog had to be shown with a newer state. An unknown length keeps the default.</summary>
+    internal void Select(string? label)
+    {
+        int at = Array.FindIndex(choices, c => c.Label == label);
+        if (at >= 0) Length.SelectedIndex = at;
+    }
 
     internal PausePicker(Snapshot snapshot, Func<DateTimeOffset>? clock = null)
     {
@@ -76,10 +83,10 @@ internal sealed class PausePicker : StackPanel
             (seconds && at.Second != 0 ? "HH:mm:ss" : "HH:mm"));
 
     /// <summary>Changes the timed pause in place. The primary button names the current choice.</summary>
-    internal FluentDialog CreateDialog(Window? owner)
+    internal FluentDialog CreateDialog(Window? owner, string? notice = null)
     {
         string state = current is { } end && end > snapshot.Now ? T("중지 중 · {0}까지", At(end, snapshot.Now)) : new Dashboard(snapshot).HoldLabel;
-        var dialog = Dialogs.Create(owner, T("중지 기간 변경"), state + "\n" + T("자동화를 재개하지 않고 중지 기간만 바꿉니다."),
+        var dialog = Dialogs.Create(owner, T("중지 기간 변경"), (notice == null ? "" : notice + "\n\n") + state + "\n" + T("자동화를 재개하지 않고 중지 기간만 바꿉니다."),
             ActionLabel, T("돌아가기"), DialogTone.Question, this, 510);
         changed = () => Dialogs.Rename(dialog.PrimaryButton, ActionLabel);
         return dialog;

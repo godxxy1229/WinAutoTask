@@ -288,6 +288,8 @@
    </ScrollViewer>
    <Border Grid.Row="2" Background="{DynamicResource Rail}" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Padding="24,15,24,16">
     <StackPanel>
+     <!-- A new schedule starts as an enabled display-off about ten minutes ahead. Say so next to Save. -->
+     <TextBlock x:Name="SoonNotice" TextWrapping="Wrap" FontWeight="SemiBold" Foreground="{DynamicResource Alert}" Margin="0,0,0,8" Visibility="Collapsed"/>
      <TextBlock x:Name="ReviewSummary" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,0,0,8"/>
      <CheckBox x:Name="Consent" Margin="0,0,0,12">
       <TextBlock TextWrapping="Wrap" Text="{l:T '동작과 대상, 실행 권한 및 저장하지 않은 작업의 손실 가능성을 확인했습니다.'}"/>

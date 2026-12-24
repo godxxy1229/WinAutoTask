@@ -154,6 +154,10 @@ public sealed partial class EngineTests
         mono+=86400000;
         clock.Now=clock.Now.AddDays(1);
         engine.Tick();
+        // Maintenance waits until the last of today's schedules has passed.
+        mono+=600000;
+        clock.Now=clock.Now.AddMinutes(10);
+        engine.Tick();
         await engine.DisposeAsync();
         Assert.NotEqual(copy,Assert.Single(db.Snapshots()));
     }

@@ -2,35 +2,74 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
+using static WinAutoTask.Core.I18n;
 
 namespace WinAutoTask.Desktop;
 
 /// <summary>
 /// One line added above the content of an open dialog. Existing rows move down by one, so input, focus and scroll
-/// positions in the dialog stay as they are.
+/// positions in the dialog stay as they are. It can offer one action, which never closes the dialog.
 /// </summary>
 internal sealed class WaitingStrip : Border
 {
     readonly TextBlock label = new() { TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+    readonly TextBlock glyph = new() { FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 15,
+        Margin = new(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
+    readonly Button button = new() { MinHeight = 32, Padding = new(14, 4, 14, 4), Margin = new(12, 0, 0, 0), BorderThickness = new(1),
+        VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeights.SemiBold, Cursor = Cursors.Hand, FocusVisualStyle = null,
+        Visibility = Visibility.Collapsed };
+    Action? run;
+    IInputElement? before;
     internal string Text => label.Text;
+    /// <summary>The offered action, or null while there is none.</summary>
+    internal Button? Offer => button.Visibility == Visibility.Visible ? button : null;
 
     WaitingStrip()
     {
         Padding = new(16, 9, 16, 9);
         BorderThickness = new(0, 0, 0, 1);
-        SetResourceReference(BackgroundProperty, "Hint");
-        SetResourceReference(BorderBrushProperty, "Alert");
-        var glyph = new TextBlock { Text = "\uE7BA", FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 15,
-            Margin = new(0, 2, 10, 0), VerticalAlignment = VerticalAlignment.Top };
-        glyph.SetResourceReference(TextBlock.ForegroundProperty, "Alert");
         label.SetResourceReference(TextBlock.ForegroundProperty, "Ink");
         AutomationProperties.SetLiveSetting(label, AutomationLiveSetting.Assertive);
+        if (Application.Current?.TryFindResource("DialogButton") is ControlTemplate template) button.Template = template;
+        button.SetResourceReference(Control.BackgroundProperty, "Card");
+        button.SetResourceReference(Control.BorderBrushProperty, "Alert");
+        button.SetResourceReference(Control.ForegroundProperty, "Ink");
+        button.Click += (_, _) => run?.Invoke();
+        // The action goes away once it is used. The focus then returns to the field the user was in.
+        button.PreviewGotKeyboardFocus += (_, e) => { if (e.OldFocus != button) before = e.OldFocus; };
         DockPanel.SetDock(glyph, Dock.Left);
+        DockPanel.SetDock(button, Dock.Right);
         var row = new DockPanel();
         row.Children.Add(glyph);
+        row.Children.Add(button);
         row.Children.Add(label);
         Child = row;
+    }
+    void Tone(bool calm)
+    {
+        glyph.Text = calm ? "\uE769" : "\uE7BA";
+        SetResourceReference(BackgroundProperty, calm ? "Tint" : "Hint");
+        SetResourceReference(BorderBrushProperty, calm ? "Blue" : "Alert");
+        glyph.SetResourceReference(TextBlock.ForegroundProperty, calm ? "Blue" : "Alert");
+    }
+    void SetOffer(string? action, string? help, Action? invoke)
+    {
+        run = action == null ? null : invoke;
+        if (action == null)
+        {
+            bool focused = button.IsKeyboardFocused;
+            button.Visibility = Visibility.Collapsed;
+            if (focused && before is UIElement { IsVisible: true, IsEnabled: true } field) field.Focus();
+            before = null;
+            return;
+        }
+        button.Content = action;
+        button.ToolTip = help;
+        AutomationProperties.SetName(button, action);
+        AutomationProperties.SetHelpText(button, help ?? "");
+        button.Visibility = Visibility.Visible;
     }
 
     static Grid? Root(Window window)
@@ -41,21 +80,25 @@ internal sealed class WaitingStrip : Border
     }
     internal static WaitingStrip? Find(Window window) => Root(window)?.Children.OfType<WaitingStrip>().FirstOrDefault();
 
-    /// <summary>Shows the text, or removes the line when the text is null. Repeating the same text changes nothing.</summary>
-    internal static void Set(Window window, string? text)
+    /// <summary>
+    /// Shows the text and an optional action, or removes the line when the text is null. Repeating the same content changes
+    /// nothing. A calm line reports a pause that is in place.
+    /// </summary>
+    internal static void Set(Window window, string? text, string? action = null, string? help = null, Action? run = null, bool calm = false)
     {
         if (Root(window) is not { } root) return;
         var strip = Find(window);
         if (text == null)
         {
             if (strip == null) return;
+            strip.SetOffer(null, null, null);
             root.Children.Remove(strip);
             foreach (UIElement child in root.Children) Grid.SetRow(child, Math.Max(0, Grid.GetRow(child) - 1));
             root.RowDefinitions.RemoveAt(0);
             Fit(window);
             return;
         }
-        if (strip?.Text == text) return;
+        if (strip != null && strip.Text == text && strip.Offer?.Content as string == action) return;
         if (strip == null)
         {
             strip = new WaitingStrip();
@@ -65,9 +108,12 @@ internal sealed class WaitingStrip : Border
             Grid.SetColumnSpan(strip, Math.Max(1, root.ColumnDefinitions.Count));
             root.Children.Insert(0, strip);
         }
+        bool spoken = strip.Text != text;
         strip.label.Text = text;
+        strip.Tone(calm);
+        strip.SetOffer(action, help, run);
         Fit(window);
-        if (AutomationPeer.ListenerExists(AutomationEvents.LiveRegionChanged))
+        if (spoken && AutomationPeer.ListenerExists(AutomationEvents.LiveRegionChanged))
             UIElementAutomationPeer.CreatePeerForElement(strip.label)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
     }
     // A confirmation keeps its buttons visible. Its body scrolls if the work area is too short.

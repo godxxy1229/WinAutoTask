@@ -50,6 +50,38 @@ public sealed record PendingRestart(long Requested, int StartMode, int Attempts,
     public static bool StoppedElsewhere(int error, bool running) => error == 1115 || !running && error is 1061 or 1062;
 }
 
+public enum RetryStep { Unavailable, Wait, Start, Ended }
+
+// Evidence for hourly starts after the quick ones failed. It is written together with PendingRestart, before the stop.
+// A stop without it, such as one recorded by an older version, is only reported. The caller first confirms with
+// PendingRestart.Next that the marker, the start type and the uptime still match, so an operator's stop never gets here.
+public sealed record SlowRetry(long Requested, long Boot, long Image, int Attempts)
+{
+    // One day. A restart of Windows starts an automatic service anyway.
+    public const int MaxStarts = 24;
+    public const long Interval = 3600;
+    const int AutomaticMode = 2;
+    static readonly CultureInfo C = CultureInfo.InvariantCulture;
+
+    public override string ToString() => string.Create(C, $"{Requested}|{Boot}|{Image}|{Attempts}");
+    public static SlowRetry? Parse(string? text)
+    {
+        var f = (text ?? "").Trim().Split('|');
+        return f.Length == 4 && HealthPolicy.TryParseSeconds(f[0], out long requested) && HealthPolicy.TryParseSeconds(f[1], out long boot) &&
+            HealthPolicy.TryParseSeconds(f[2], out long image) && int.TryParse(f[3], NumberStyles.None, C, out int attempts) && attempts <= MaxStarts + 1
+            ? new(requested, boot, image, attempts) : null;
+    }
+    // boot is the boot time by the current clock and image the write time of the service file. A large clock change looks
+    // like another boot. Both end the hourly starts, because the stop can no longer be tied to this check.
+    public static RetryStep Next(PendingRestart pending, SlowRetry? retry, long boot, long image, long uptime)
+    {
+        if (retry == null || retry.Requested != pending.Requested || pending.StartMode != AutomaticMode || uptime < pending.LastUptime ||
+            Math.Abs(boot - retry.Boot) > HealthPolicy.ClockSkewSeconds || image != retry.Image) return RetryStep.Unavailable;
+        if (retry.Attempts >= MaxStarts) return RetryStep.Ended;
+        return uptime - pending.LastUptime >= Interval ? RetryStep.Start : RetryStep.Wait;
+    }
+}
+
 // Agent launches by the health check for one sign-in. The sign-in time separates users that reuse a session number.
 public sealed record AgentLaunch(int Session, long SignIn, int Count, long LastUptime, int? Exit = null)
 {

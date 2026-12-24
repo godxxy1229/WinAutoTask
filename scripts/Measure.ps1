@@ -6,6 +6,7 @@ param(
     [switch]$Once,
     # Optional short run and profile label for comparing idle profiles (O2). Measure-Idle.ps1 adds short-lived processes.
     # Measure-Report.ps1 summarizes the result per process instance.
+    # Measure-Budget.ps1 checks the combined idle target of the service and the agent.
     [ValidateRange(0,525600)][int]$Minutes=0,
     [ValidatePattern('^[A-Za-z0-9._-]{0,40}$')][string]$Profile=''
 )
@@ -109,6 +110,8 @@ do {
                 UserObjects=$userObjects
                 Profile=$Profile
                 CpuMs=$cpuMs
+                # CpuMs can only be turned into a share of the PC with this number, also on another PC.
+                LogicalProcessors=[Environment]::ProcessorCount
                 StartedUtc=$started
             })
         }

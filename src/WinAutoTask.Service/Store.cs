@@ -17,6 +17,7 @@ public sealed partial class Store : IDisposable
     public bool Uncertain { get; private set; }
     internal DateTimeOffset? LastRecovery { get; private set; }
     internal DateTimeOffset? LastDisplayRecovery { get; private set; }
+    internal string? BeforeInstall { get; private set; }
     internal DateTimeOffset? ReplacedAt { get; private set; }
     internal void RecordRecovery(DateTimeOffset time)
     {
@@ -118,7 +119,11 @@ public sealed partial class Store : IDisposable
         Uncertain = priorAlert || (!installation && ((present && flag is not [1]) ||
             (raw != null && present != Current.Paused)));
         if (Uncertain) Put("uncertain", "1");
+        var beforeInstall = installation && raw != null && !Uncertain
+            ? Current.Until != null ? "timed" : Current.Paused ? "paused" : "running"
+            : null;
         if (raw == null || Uncertain || installation) Save(Current with { Paused = true, Until = null });
+        BeforeInstall = beforeInstall;
         if (Current.Paused) MarkPaused();
         Sql("UPDATE runs SET status=3, reason='interrupted',sent=0 WHERE status=-1");
     }
@@ -190,6 +195,7 @@ public sealed partial class Store : IDisposable
             throw;
         }
         Current = updated;
+        BeforeInstall = null;
         if (Uncertain && !updated.Paused) { Put("uncertain", "0"); Uncertain = false; }
         return true;
     }

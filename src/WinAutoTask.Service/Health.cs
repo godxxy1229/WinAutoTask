@@ -69,22 +69,57 @@ public static class HealthPolicy
 }
 
 // Executed by the product-owned health task as SYSTEM. Never starts a deliberately stopped service. It only finishes a
-// restart that it requested itself, as recorded in PendingRestart.
+// restart that it requested itself, as recorded in PendingRestart. SlowRetry allows hourly starts after the quick ones failed.
 internal static class Health
 {
     static readonly string Root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "WinAutoTask", "Data");
     static readonly string PendingPath = Path.Combine(Root, "health-restart"), MarkerPath = Path.Combine(Root, "watchdog-restart"),
-        AgentPath = Path.Combine(Root, "health-agent");
+        AgentPath = Path.Combine(Root, "health-agent"), RetryPath = Path.Combine(Root, "health-retry"), HistoryPath = Path.Combine(Root, "health-recovery");
     static readonly TimeSpan AgentWatch = TimeSpan.FromSeconds(5);
     static string Self => Environment.ProcessPath ?? "";
     static long Now => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
     static long Uptime => Environment.TickCount64 / 1000;
+    // Only an administrator can opt the machine in. Check at the original stop
+    // and again before a retry, so enabling the policy cannot revive an old stop.
+    static bool HourlyRecovery()
+    {
+        try { return Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Policies\WinAutoTask", "HourlyRecovery", null) is 1; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException) { return false; }
+    }
+    static long Boot => Now - Uptime;
+    static long Image => new DateTimeOffset(File.GetLastWriteTimeUtc(Self)).ToUnixTimeSeconds();
 
     public static async Task<int> Check()
     {
         int code = await CheckOnce();
+        // Code 4 rejects a caller other than the installed health task.
+        if (code != 4) Publish(code);
         Measurement.HealthExit(code);
         return code;
+    }
+    // Leaves the finding where the tray and the settings window can read it while the service is down. Never changes the result.
+    static void Publish(int code)
+    {
+        try
+        {
+            var pending = PendingRestart.Parse(ReadText(PendingPath));
+            var retry = pending == null || !HourlyRecovery() ? null : SlowRetry.Parse(ReadText(RetryPath));
+            var slow = pending == null ? RetryStep.Unavailable : SlowRetry.Next(pending, retry, Boot, Image, Uptime);
+            long now = Now;
+            var recent = code == 3 && pending == null ? HealthPolicy.Recent(ReadLines(HistoryPath), now) : [];
+            var notice = HealthNoticeFile.Describe(code, pending, retry, slow, recent, ElevatedSession(), now, Uptime);
+            if (notice.Empty) { if (File.Exists(HealthNotice.DefaultPath)) TryDelete(HealthNotice.DefaultPath); }
+            else if (HealthNotice.Load()?.Covers(notice) != true) HealthNoticeFile.Write(HealthNotice.DefaultPath, notice);
+        }
+        catch { /* The next run publishes again. */ }
+    }
+    // Console session whose current sign-in made the agent exit because of its administrator rights, or zero.
+    static int ElevatedSession()
+    {
+        if (!File.Exists(AgentPath)) return 0;
+        int session = Transport.WTSGetActiveConsoleSessionId();
+        return session > 0 && SessionInfo.SignIn(session) is { } signIn &&
+            AgentLaunch.Find(AgentLaunch.Read(ReadLines(AgentPath)), session, signIn)?.Exit == AgentExit.Elevated ? session : 0;
     }
 
     static async Task<int> CheckOnce()
@@ -159,16 +194,19 @@ internal static class Health
             return 5;
         }
         if (DateTime.Now - process.StartTime < HealthPolicy.StartupGrace) return 1;
-        var historyPath = Path.Combine(Root, "health-recovery");
-        var recent = HealthPolicy.Recent(ReadLines(historyPath), now);
+        var recent = HealthPolicy.Recent(ReadLines(HistoryPath), now);
         if (!HealthPolicy.CanRecover(recent))
         {
             if (first) Audit.Log("Health: recovery limit reached. Manual check required.");
             return 3;
         }
-        File.WriteAllLines(historyPath, recent.Append(now).TakeLast(HealthPolicy.MaxRecoveries).Select(HealthPolicy.Seconds));
+        File.WriteAllLines(HistoryPath, recent.Append(now).TakeLast(HealthPolicy.MaxRecoveries).Select(HealthPolicy.Seconds));
         // Both files exist before the stop. If this process ends early or the start fails, a later run finishes the restart.
         var pending = new PendingRestart(now, (int)control.StartType, 0, Uptime);
+        // Optional evidence. Without it the restart works as before and only the hourly starts are left out.
+        TryDelete(RetryPath);
+        try { if (HourlyRecovery()) File.WriteAllText(RetryPath, new SlowRetry(now, Boot, Image, 0).ToString()); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         File.WriteAllText(PendingPath, pending.ToString());
         File.WriteAllText(MarkerPath, HealthPolicy.Seconds(now));
         Audit.Log("Health: service unresponsive. Graceful restart requested.");
@@ -224,8 +262,15 @@ internal static class Health
             var pending = PendingRestart.Parse(text);
             var step = PendingRestart.Next(pending, marker, (int)control.StartType, Uptime);
             if (step == RestartStep.Wait) return 1;
-            if (step == RestartStep.Exhausted) return ReportExhausted(pending!);
-            if (step != RestartStep.Start) return DropPending(step.ToString());
+            SlowRetry? retry = null;
+            if (step == RestartStep.Exhausted)
+            {
+                if (!HourlyRecovery()) TryDelete(RetryPath);
+                else retry = SlowRetry.Parse(ReadText(RetryPath));
+                var slow = SlowRetry.Next(pending!, retry, Boot, Image, Uptime);
+                if (slow != RetryStep.Start) return ReportExhausted(pending!, retry, slow);
+            }
+            else if (step != RestartStep.Start) return DropPending(step.ToString());
             Audit.Open(Root);
             if (!HealthPolicy.SamePath(HealthPolicy.ImageExecutable(ServiceImagePath()), Self))
             {
@@ -233,12 +278,20 @@ internal static class Health
                 ForgetRestart();
                 return 5;
             }
-            return StartPending(control, pending! with { Attempts = pending.Attempts + 1, LastUptime = Uptime });
+            // Maintenance can begin while this run is under way.
+            if (InMaintenance()) return DropPending("maintenance");
+            if (retry == null)
+                return StartPending(control, pending! with { Attempts = pending.Attempts + 1, LastUptime = Uptime },
+                    "Attempt " + (pending.Attempts + 1) + " of " + PendingRestart.MaxStarts, 1);
+            // Counted before the attempt and before its time, so an interrupted run can only use up a start.
+            retry = retry with { Attempts = retry.Attempts + 1 };
+            File.WriteAllText(RetryPath, retry.ToString());
+            return StartPending(control, pending! with { LastUptime = Uptime }, "Hourly attempt " + retry.Attempts + " of " + SlowRetry.MaxStarts, 3);
         }
         catch (Exception e) when (IsRecoveryError(e)) { return RecoveryError(e); }
     }
 
-    static int StartPending(ServiceController control, PendingRestart pending)
+    static int StartPending(ServiceController control, PendingRestart pending, string attempt, int failed)
     {
         // Recorded before the attempt, so a start that ends this process still counts.
         File.WriteAllText(PendingPath, pending.ToString());
@@ -247,28 +300,36 @@ internal static class Health
             control.Start();
             control.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(30));
             TryDelete(PendingPath);
+            TryDelete(RetryPath);
             Audit.Log("Health: service restarted.");
+            return 1;
         }
         catch (Exception e) when (e is InvalidOperationException or System.ServiceProcess.TimeoutException)
         {
-            Audit.Log("Health: restart pending " + e.GetType().Name + " " + ErrorCode(e) +
-                ". Attempt " + pending.Attempts + " of " + PendingRestart.MaxStarts + ".");
+            Audit.Log("Health: restart pending " + e.GetType().Name + " " + ErrorCode(e) + ". " + attempt + ".");
+            return failed;
         }
-        return 1;
     }
 
     // The record stays, so every later run reports code 3 until the service starts or an operator steps in.
-    static int ReportExhausted(PendingRestart pending)
+    // One event follows the quick starts and one more the last hourly start.
+    static int ReportExhausted(PendingRestart pending, SlowRetry? retry, RetryStep slow)
     {
-        if (pending.Attempts > PendingRestart.MaxStarts) return 3;
-        File.WriteAllText(PendingPath, (pending with { Attempts = PendingRestart.MaxStarts + 1 }).ToString());
+        bool ended = slow == RetryStep.Ended && retry!.Attempts == SlowRetry.MaxStarts;
+        if (pending.Attempts > PendingRestart.MaxStarts && !ended) return 3;
+        if (ended) File.WriteAllText(RetryPath, (retry! with { Attempts = SlowRetry.MaxStarts + 1 }).ToString());
+        if (pending.Attempts <= PendingRestart.MaxStarts)
+            File.WriteAllText(PendingPath, (pending with { Attempts = PendingRestart.MaxStarts + 1 }).ToString());
+        bool more = slow == RetryStep.Wait;
         Audit.Open(Root);
-        Audit.Log("Health: start limit reached. Manual check required.");
+        Audit.Log("Health: start limit reached. " + (more ? "Hourly attempts follow." : "Manual check required."));
         try
         {
             EventLog.WriteEntry("WinAutoTask", "상태 확인 작업이 응답 없는 서비스를 중지한 뒤 다시 시작하지 못했습니다. 서비스를 직접 시작하세요.\r\n" +
+                (more ? "그동안 한 시간에 한 번, 최대 " + SlowRetry.MaxStarts + "회 자동으로 시도합니다. 계속 중지해 두려면 시작 유형을 '사용 안 함'으로 바꾸세요.\r\n" : "") +
                 "The health check stopped an unresponsive service and could not start it again. Start the service manually.\r\n" +
-                "attempts=" + PendingRestart.MaxStarts, EventLogEntryType.Error, 102);
+                (more ? "Until then it tries once an hour, at most " + SlowRetry.MaxStarts + " times. To keep the service stopped, set its startup type to Disabled.\r\n" : "") +
+                "attempts=" + (PendingRestart.MaxStarts + (ended ? SlowRetry.MaxStarts : 0)), EventLogEntryType.Error, 102);
         }
         catch (Exception e) { Audit.Log("Event log unavailable " + e.GetType().Name); }
         return 3;
@@ -278,6 +339,7 @@ internal static class Health
     {
         if (!File.Exists(PendingPath)) return 0;
         TryDelete(PendingPath);
+        TryDelete(RetryPath);
         Audit.Open(Root);
         Audit.Log("Health: pending restart cleared (" + reason + ").");
         return 0;
@@ -285,6 +347,7 @@ internal static class Health
     static void ForgetRestart()
     {
         TryDelete(PendingPath);
+        TryDelete(RetryPath);
         TryDelete(MarkerPath);
     }
     static int ErrorCode(Exception e) => e.InnerException is System.ComponentModel.Win32Exception w ? w.NativeErrorCode : -1;

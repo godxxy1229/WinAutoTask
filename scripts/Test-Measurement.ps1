@@ -8,7 +8,7 @@ $invariant=[Globalization.CultureInfo]::InvariantCulture
 function Assert-WatEqual($expected,$actual,[string]$what){
     if([string]$expected -cne [string]$actual){throw "FAIL $what. Expected '$expected', got '$actual'"}
 }
-foreach($name in 'Measure.ps1','Measure-Idle.ps1','Measure-Report.ps1'){
+foreach($name in 'Measure.ps1','Measure-Idle.ps1','Measure-Report.ps1','Measure-Budget.ps1'){
     $tokens=$null;$errors=$null
     $tree=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $name),[ref]$tokens,[ref]$errors)
     if($errors){throw "FAIL $name does not parse. $($errors[0])"}
@@ -199,11 +199,150 @@ try{
     [IO.File]::WriteAllText($cut,[IO.File]::ReadAllText($stable) + '2026-12-24T08:1')
     [void](Test-WatSeries 'Stable' $cut)
 
+    # The checks beside the trend. Memory and CPU come from the hours left until the end of an 80 hour recording.
+    # The trend stays Stable in all of these cases, so only the separate checks can report them.
+    function New-WatLevels([string]$name,[scriptblock]$Memory={20},[scriptblock]$CpuPerMinute={40},[scriptblock]$State={'Running'}){
+        $lines=New-Object Collections.Generic.List[string]
+        $lines.Add('Utc,ServiceState,Role,ProcessId,PrivateMiB,Handles,CpuMs,StartedUtc')
+        $cpu=0.0
+        for($minute=0;$minute -le 4800;$minute+=10){
+            $left=(4800-$minute)/60
+            $cpu+=10*(& $CpuPerMinute $left)
+            # Joining strings always uses a decimal point. No value becomes an empty column.
+            $lines.Add((@($base.AddMinutes($minute).ToString('O'),(& $State $left),'Service','10',"$(& $Memory $left)",'350',$cpu.ToString('0',$invariant),$base.ToString('O')) -join ','))
+        }
+        $file=Join-Path $folder ($name + '.csv')
+        [IO.File]::WriteAllLines($file,$lines)
+        return $file
+    }
+    function Test-WatChecks([string]$expected,[string]$file,[hashtable]$options=@{}){
+        $item=Test-WatSeries 'Stable' $file 'Service' $options
+        Assert-WatEqual $expected (@($item.Assessment,$item.RecentMemory,$item.CpuBudget,$item.ServiceState) -join '/') ([IO.Path]::GetFileNameWithoutExtension($file) + ' checks')
+        Assert-WatEqual 0 @($item.Reasons).Count 'the checks leave the trend reasons alone'
+        return $item
+    }
+    $item=Test-WatChecks 'Pass/Steady/Within/Running' (New-WatLevels 'level')
+    Assert-WatEqual '20/20/40/40/0' (@($item.RecentPrivateMiB,$item.BaselinePrivateMiB,$item.CpuMsPerMinute,$item.CpuMsPerMinuteLastHour,@($item.Notices).Count) -join '/') 'level details'
+    # Two samples at the end, two hours earlier in the day, and a short dip.
+    [void](Test-WatChecks 'Pass/Steady/Within/Running' (New-WatLevels 'peaks' {param($left) if($left -lt 0.3 -or ($left -ge 3 -and $left -lt 5)){500}else{20}}))
+    [void](Test-WatChecks 'Pass/Steady/Within/Running' (New-WatLevels 'dip' {param($left) if($left -ge 1 -and $left -lt 6){5}else{20}}))
+    foreach($hours in 1,2.5,6,9){
+        $item=Test-WatChecks 'Attention/Step/Within/Running' (New-WatLevels "step-$hours" {param($left) if($left -le $hours){50}else{20}})
+        Assert-WatEqual '50/20' (@($item.RecentPrivateMiB,$item.BaselinePrivateMiB) -join '/') "step $hours hours before the end"
+    }
+    # The first half was higher, so the median of the whole run alone would hide this step.
+    [void](Test-WatChecks 'Attention/Step/Within/Running' (New-WatLevels 'step-after-high' {param($left) if($left -gt 35){60}elseif($left -le 5){45}else{20}}))
+    foreach($hours in 4,6){
+        $item=Test-WatChecks 'Attention/Rising/Within/Running' (New-WatLevels "ramp-$hours" {param($left) 20+30*[math]::Max(0,$hours-$left)/$hours})
+        if($item.Notices -notmatch '^PID 10 PrivateMiB is .* rose in each of the last three hours$'){throw "FAIL rising notice. Got '$($item.Notices -join ',')'"}
+    }
+    [void](Test-WatChecks 'Pass/Steady/Within/Running' (Join-Path $folder 'step-6.csv') @{MaxPrivateGrowthMiB=30})
+    # Fifty minutes without a value are short enough for the trend, but the last hour is unknown.
+    $item=Test-WatChecks 'Incomplete/NotAssessed/Within/Running' (New-WatLevels 'unknown-hour' {param($left) if($left -ge 1){20}})
+    if($item.Notices -notmatch 'too few valid PrivateMiB values$'){throw "FAIL notice for missing memory. Got '$($item.Notices -join ',')'"}
+    $item=Test-WatChecks 'Incomplete/NotAssessed/Within/Running' (Join-Path $folder 'hourly.csv')
+
+    # One logical processor stays busy, for the whole run or only since two hours.
+    $item=Test-WatChecks 'Attention/Steady/Over/Running' (New-WatLevels 'busy' -CpuPerMinute {60000})
+    Assert-WatEqual 'PID 10 CPU time was 60000 ms per minute on average and 60000 ms per minute in the last hour. The budget is 480' ($item.Notices -join ',') 'busy notice'
+    $item=Test-WatChecks 'Attention/Steady/Over/Running' (New-WatLevels 'busy-late' -CpuPerMinute {param($left) if($left -lt 2){6000}else{40}})
+    Assert-WatEqual 'PID 10 CPU time was 6000 ms per minute in the last hour. The budget is 480' ($item.Notices -join ',') 'late load notice'
+    [void](Test-WatChecks 'Attention/Steady/Over/Running' (Join-Path $folder 'level.csv') @{MaxCpuMsPerMinute=39})
+    # Older recordings have no CpuMs. That is unknown, not within the budget.
+    [void](Test-WatChecks 'Incomplete/Steady/NotAssessed/Running' (Join-Path $folder 'old-format.csv'))
+    # The last reading alone says nothing about the last hour when the one before it is 20 hours old.
+    [void](Test-WatChecks 'Incomplete/Steady/NotAssessed/Running' (New-WatSeries 'cpu-gap' @(,@('Service',10,0,80,0,0)) -Blank 'CpuMs' -BlankHours 60,79.9))
+
+    # The process ID stayed the same, yet Windows reported another state once.
+    $item=Test-WatChecks 'Attention/Steady/Within/NotRunning' (New-WatLevels 'paused' -State {param($left) if($left -eq 10){'Paused'}else{'Running'}})
+    Assert-WatEqual ('Windows reported the service as Paused in 1 sample(s). Last at ' + $base.AddHours(70).ToString('O')) ($item.Notices -join ',') 'state notice'
+    [void](Test-WatChecks 'Incomplete/Steady/Within/NotAssessed' (New-WatLevels 'no-state' -State {''}))
+    $item=Test-WatSeries 'Interrupted' (Join-Path $folder 'stopped.csv')
+    Assert-WatEqual 'Attention/NotRunning/0/' (@($item.Assessment,$item.ServiceState,$item.Restarts,$item.LastRestartUtc) -join '/') 'stopped service'
+    # Restarts are counted apart from the memory and CPU of the process that runs now.
+    $item=Test-WatSeries 'Interrupted' (Join-Path $folder 'restarts.csv')
+    Assert-WatEqual ('Attention/2/' + $base.AddHours(60.5).ToString('O') + '/Steady/Within/Running') (@($item.Assessment,$item.Restarts,$item.LastRestartUtc,$item.RecentMemory,$item.CpuBudget,$item.ServiceState) -join '/') 'restarted service'
+    $never=Join-Path $folder 'never-started.csv'
+    [IO.File]::WriteAllLines($never,[string[]]@('Utc,ServiceState,Role,ProcessId',($base.ToString('O') + ',Stopped,Service,0')))
+    $item=Test-WatSeries 'NoData' $never
+    Assert-WatEqual 'Attention/NotRunning/NotAssessed/NotAssessed' (@($item.Assessment,$item.ServiceState,$item.RecentMemory,$item.CpuBudget) -join '/') 'service never ran'
+    $item=Test-WatSeries 'NoData' $never 'Agent'
+    Assert-WatEqual 'NoData/' (@($item.Assessment,$item.ServiceState) -join '/') 'agent never ran'
+    # A short second session cannot be judged and does not hide the first. A long one with a late step counts.
+    $item=Test-WatSeries 'Stable' (New-WatSeries 'short-session' @(@('Agent',20,0,80,0,0),@('Agent',21,79,80,0,0))) 'Agent'
+    Assert-WatEqual 'Pass/Steady/Within/' (@($item.Assessment,$item.RecentMemory,$item.CpuBudget,$item.ServiceState) -join '/') 'short second session'
+    $lines=@(Get-Content -LiteralPath (Join-Path $folder 'level.csv') | ForEach-Object {$_ -replace ',Service,10,',',Agent,20,'})
+    $lines+=@(Get-Content -LiteralPath (Join-Path $folder 'step-6.csv') | Select-Object -Skip 1 | ForEach-Object {$_ -replace ',Service,10,',',Agent,21,'})
+    $second=Join-Path $folder 'second-step.csv'
+    [IO.File]::WriteAllLines($second,[string[]]$lines)
+    $item=Test-WatSeries 'Incomplete' $second 'Agent'
+    Assert-WatEqual 'Attention/Step/PID 21 PrivateMiB is 30 above its earlier level of 20. It is not rising steadily. Observe it again before calling it a leak' (@($item.Assessment,$item.RecentMemory,($item.Notices -join ',')) -join '/') 'step in a second session'
+
     $json=Join-Path $folder 'report.json'
     [void](Test-WatSeries 'Stable' $stable 'Service' @{Json=$json})
     $saved=Get-Content -Raw -LiteralPath $json | ConvertFrom-Json
     Assert-WatEqual 'Service,Agent,Desktop' (@($saved | ForEach-Object {$_.Role}) -join ',') 'JSON roles'
     Assert-WatEqual 'PrivateMiB,PrivateWorkingSetMiB,Handles,Threads' (@(@($saved)[0].Metrics | ForEach-Object {$_.Name}) -join ',') 'JSON metrics'
+
+    # The combined target. Twelve hours with the service at 200 and the agent at 200 CPU ms per minute, 40 and 30 MiB.
+    # Edit changes one row and gets the hour. A row whose Role is emptied is left out.
+    function New-WatPairs([string]$name,[scriptblock]$Edit={},[int]$ServiceCpu=200,[int]$AgentCpu=200,[string]$Processors='4'){
+        $lines=New-Object Collections.Generic.List[string]
+        $lines.Add('Utc,ServiceState,Role,ProcessId,PrivateWorkingSetMiB,CpuMs,LogicalProcessors,StartedUtc')
+        for($minute=0;$minute -le 720;$minute+=10){
+            foreach($role in 'Service','Agent'){
+                $row=@{State='Running';Role=$role;Id='10';Memory=40;Cpu=$ServiceCpu*$minute;Start=$base.ToString('O')}
+                if($role -eq 'Agent'){$row.Id='20';$row.Memory=30;$row.Cpu=$AgentCpu*$minute}
+                & $Edit $row ($minute/60)
+                if($row.Role){$lines.Add((@($base.AddMinutes($minute).ToString('O'),$row.State,$row.Role,$row.Id,"$($row.Memory)","$($row.Cpu)",$Processors,$row.Start) -join ','))}
+            }
+        }
+        $file=Join-Path $folder ($name + '.csv')
+        [IO.File]::WriteAllLines($file,$lines)
+        return $file
+    }
+    function Test-WatBudget([string]$expected,[string]$file,[hashtable]$options=@{}){
+        if(!$options.ContainsKey('MinimumHours')){$options.MinimumHours=12}
+        $item=& (Join-Path $PSScriptRoot 'Measure-Budget.ps1') -Path $file @options
+        Assert-WatEqual $expected $item.Result ([IO.Path]::GetFileNameWithoutExtension($file) + " budget ($($item.Reasons -join ', '))")
+        Assert-WatEqual ($expected -eq 'Pass') (@($item.Reasons).Count -eq 0) 'only a pass has no reasons'
+        return $item
+    }
+    $pairs=New-WatPairs 'pairs'
+    $item=Test-WatBudget 'Pass' $pairs
+    Assert-WatEqual '0.1667/4/70/70/12/100/NotProvided' (@($item.CpuPercent,$item.LogicalProcessors,$item.HighestHourMiB,$item.PeakMiB,$item.Hours,$item.PairedPercent,$item.Health) -join '/') 'budget details'
+    [void](Test-WatBudget 'Incomplete' $pairs @{MinimumHours=72})
+    # The number of processors comes from the recording or the operator, never from this PC.
+    $unknown=New-WatPairs 'unknown-processors' -Processors ''
+    $item=Test-WatBudget 'Incomplete' $unknown
+    Assert-WatEqual '/' (@($item.CpuPercent,$item.LogicalProcessors) -join '/') 'no CPU share without the processor count'
+    [void](Test-WatBudget 'Pass' $unknown @{LogicalProcessors=4})
+    Assert-WatEqual 0.3333 (Test-WatBudget 'Over' $unknown @{LogicalProcessors=2}).CpuPercent 'share of two processors'
+    $refused=$false
+    try{[void](& (Join-Path $PSScriptRoot 'Measure-Budget.ps1') -Path $pairs -LogicalProcessors 8)}catch{$refused=$_.Exception.Message -like 'The CSV was recorded with 4 *'}
+    Assert-WatEqual $true $refused 'contradicting processor count'
+    # Each process alone is within the target. Together they are not.
+    Assert-WatEqual 0.25 (Test-WatBudget 'Over' (New-WatPairs 'pair-cpu' -ServiceCpu 300 -AgentCpu 300)).CpuPercent 'combined CPU'
+    Assert-WatEqual 105 (Test-WatBudget 'Over' (New-WatPairs 'pair-memory' {param($row,$hour) $row.Memory+=17.5})).HighestHourMiB 'combined memory'
+    Assert-WatEqual '70/540' (@((Test-WatBudget 'Pass' (New-WatPairs 'pair-peak' {param($row,$hour) if($hour -eq 5 -and $row.Role -eq 'Agent'){$row.Memory=500}})) | ForEach-Object {$_.HighestHourMiB;$_.PeakMiB}) -join '/') 'short peak'
+    [void](Test-WatBudget 'Over' (New-WatPairs 'pair-late' {param($row,$hour) if($hour -ge 11){$row.Memory+=20}}))
+    # Anything but one uninterrupted pair must not pass.
+    [void](Test-WatBudget 'Interrupted' (New-WatPairs 'pair-no-agent' {param($row,$hour) if($row.Role -eq 'Agent'){$row.Id='0';$row.Memory=$row.Cpu=$row.Start=''}}))
+    [void](Test-WatBudget 'Incomplete' (New-WatPairs 'pair-one-role' {param($row,$hour) if($row.Role -eq 'Agent'){$row.Role=''}}))
+    $item=Test-WatBudget 'Interrupted' (New-WatPairs 'pair-restart' {param($row,$hour) if($row.Role -eq 'Agent' -and $hour -ge 6){$row.Start=$base.AddHours(6).ToString('O');$row.Cpu=200*60*($hour-6)}})
+    Assert-WatEqual '1/0.1667' (@($item.ProcessChanges,$item.CpuPercent) -join '/') 'restart with the same PID'
+    [void](Test-WatBudget 'Interrupted' (New-WatPairs 'pair-paused' {param($row,$hour) if($hour -eq 6){$row.State='Paused'}}))
+    [void](Test-WatBudget 'Incomplete' (New-WatPairs 'pair-gap' {param($row,$hour) if($hour -ge 6 -and $hour -lt 8){$row.Role=''}}))
+    [void](Test-WatBudget 'Incomplete' (New-WatPairs 'pair-blank' {param($row,$hour) if($row.Role -eq 'Agent' -and $hour % 1 -eq 0){$row.Memory=''}}) @{MaxGapMinutes=30})
+    # A CSV from before the required columns existed.
+    [void](Test-WatBudget 'Incomplete' $bare @{LogicalProcessors=4})
+    # The health log of the same period.
+    foreach($case in @('Ok','Pass',12,-1),@('Failed','Unhealthy',12,300),@('Incomplete','Incomplete',6,-1)){
+        $log=Join-Path $folder "health-$($case[0]).csv"
+        $lines=@('utc,pid,exit,wall_ms,cpu_ms') + @(for($minute=0;$minute -le 60*$case[2];$minute+=5){"$($base.AddMinutes($minute).ToString('O')),$minute,$(if($minute -eq $case[3]){2}else{0}),300,60"})
+        [IO.File]::WriteAllLines($log,[string[]]$lines)
+        Assert-WatEqual $case[0] (Test-WatBudget $case[1] $pairs @{HealthPath=$log}).Health 'health log'
+    }
 
     # One sample with a stand-in for the system query. The function hides the cmdlet, so nothing on this PC is read.
     $startedAt=$base.AddHours(3)
@@ -220,6 +359,7 @@ try{
     $row=@(Import-Csv -LiteralPath $sample)
     Assert-WatEqual 3 $row.Count 'one row per role'
     Assert-WatEqual ('900/13/350/300/' + $startedAt.ToString('O')) (@($row[0].ProcessId,$row[0].PrivateMiB,$row[0].Handles,$row[0].CpuMs,$row[0].StartedUtc) -join '/') 'sampled service row'
+    Assert-WatEqual ([Environment]::ProcessorCount) $row[0].LogicalProcessors 'recorded processor count'
 
     # The test process stands in for the agent. It owns one menu and one brush, so both counts must be read.
     if(-not ('WinAutoTaskTestGui' -as [type])){

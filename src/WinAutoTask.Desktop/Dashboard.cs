@@ -162,6 +162,32 @@ public sealed class Dashboard(Snapshot s)
     {
         get
         {
+            var step = Suggested;
+            if (step == null || s.BeforeInstall == null || !s.CanEdit || !s.Data.Paused || Held) return step;
+            var prior = s.BeforeInstall switch
+            {
+                "running" => T("설치 전 실행 중 → 현재 일시 중지"),
+                "timed" => T("시간제 중지 → 직접 재개할 때까지 중지"),
+                _ => T("설치 전과 같이 일시 중지")
+            };
+            var devices = s.AgentOnline ? (s.AgentLocked ? T("PC 잠김") : T("트레이 연결됨")) : T("트레이 연결 안 됨");
+            var missing = Rules.Count(r => r.Enabled && Readiness.Of(r, s) == RunBlock.Screen);
+            if (missing > 0) devices += " · " + T("화면 승인 필요 {0}건", missing);
+            var detail = T("예약 {0}건 중 {1}건 켜짐", Rules.Length, Enabled) + " · " + devices;
+            if (step.Key == "resume")
+            {
+                var first = ResumePreview.Create(Rules.Where(Eligible), Now, TimeZoneInfo.Local, ReadyAt).First;
+                if (first is { } o) detail += "\n" + T("재개 후 첫 예약") + " · " + DateText.Local(o.Due, Now.Year, "MM.dd HH:mm:ss") + " " + o.Rule.Name;
+                return step with { Title = prior, Detail = detail };
+            }
+            return step with { Detail = prior + " · " + detail + "\n" + step.Detail };
+        }
+    }
+
+    NextStep? Suggested
+    {
+        get
+        {
             if (TrayStep is { } tray) return tray;
             if (!s.CanEdit)
                 return new("access", T("읽기 전용으로 열려 있습니다"),

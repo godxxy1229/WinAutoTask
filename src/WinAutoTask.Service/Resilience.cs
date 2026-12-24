@@ -12,20 +12,33 @@ internal sealed class RestartHistory(string root)
     string Watchdog => Path.Combine(root,"watchdog-restart");
     string History => Path.Combine(root,"failures");
     static long Read(string path)=> File.Exists(path) && long.TryParse(File.ReadAllText(path),out var t)?t:0;
+    internal bool Unavailable { get; private set; }
     internal int BeginSafely(DateTimeOffset now,long bootMs)
     {
+        Unavailable = false;
         try { return Begin(now,bootMs); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
+            Unavailable = true;
             Audit.Log("Restart history unavailable");
             return 3;
+        }
+    }
+    string[] ReadHistory()
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try { return File.ReadAllLines(History); }
+            catch (FileNotFoundException) { return []; }
+            catch (IOException e) when (attempt < 3 && e.HResult is unchecked((int)0x80070020) or unchecked((int)0x80070021))
+            { Thread.Sleep(40 << attempt); }
         }
     }
     internal int Begin(DateTimeOffset now,long bootMs)
     {
         long time=now.ToUnixTimeSeconds(),from=Math.Max(time-600,time-bootMs/1000-2);
-        var failures=File.Exists(History)?File.ReadAllLines(History).Select(x=>long.TryParse(x,out var t)?t:0)
-            .Where(t=>t>=from && t<=time).TakeLast(3).ToList():[];
+        var failures=ReadHistory().Select(x=>long.TryParse(x,out var t)?t:0)
+            .Where(t=>t>=from && t<=time).TakeLast(3).ToList();
         if(new[]{Read(Running),Read(Watchdog)}.Any(t=>t>=from&&t<=time))failures.Add(time);
         File.WriteAllLines(History,failures.TakeLast(3).Select(n=>n.ToString()));
         File.Delete(Watchdog);
@@ -38,6 +51,9 @@ internal sealed class RestartHistory(string root)
 
 public sealed partial class Coordinator
 {
+    const string HistoryIssue = "재시작 기록을 읽지 못했습니다. 기록 파일과 권한을 확인하세요.";
+    const string SpaceIssue = "디스크 여유 공간을 확인할 수 없습니다.";
+    bool historyReadFailed, spaceReadFailed;
     bool restricted,lowDisk,transient,pauseRequested;
     DateTimeOffset? requestedUntil;
     int attempts,recentFailures;
@@ -52,7 +68,7 @@ public sealed partial class Coordinator
     int? backupRuleCount;
     long nextScan;
     bool Eligible(Schedule rule)=>!restricted || rule.Calendar && rule.Monitor;
-    string? ServiceAlert => lowDisk ? "디스크 여유 공간 부족" :
+    string? ServiceAlert => spaceReadFailed ? SpaceIssue : restricted && historyReadFailed ? HistoryIssue : lowDisk ? "디스크 여유 공간 부족" :
         transient ? "저장소 응답 대기" : fault ? "저장소 이상 · 전체 실행 차단" :
         highWater != null ? ClockIssue :
         store.Uncertain ? "중지 기록 불일치 · 운영자 확인 필요" :
@@ -67,7 +83,7 @@ public sealed partial class Coordinator
         registration.Errors.Length > 0 && registration.Errors[0] != "Windows 예약 대조 중" ? "Windows 예약 상태 확인 실패" : null;
     internal void StartRecovery(int failures,bool spaceLow)
     {
-        recentFailures=failures;
+        recentFailures=historyReadFailed ? 0 : failures;
         if (store.RetryOpen)
         {
             transient=true;
@@ -80,12 +96,13 @@ public sealed partial class Coordinator
             catch (IOException) { fault=transient=true; nextProbe=awake()+5000; }
             catch (UnauthorizedAccessException) { Protect(false); }
         }
-        DiskStatus(spaceLow?0:long.MaxValue);
+        DiskStatus(spaceReadFailed ? -1 : spaceLow ? 0 : long.MaxValue);
     }
     internal void DiskStatus(long available)
     {
         lock(gate)
         {
+            spaceReadFailed = available < 0;
             if(available<100L*1024*1024)
             {
                 if(!lowDisk){lowDisk=true;Protect(true);}
@@ -106,6 +123,7 @@ public sealed partial class Coordinator
         }
         if (reopen) return;
         DropRecovery();
+        storeWait = null;
         transient = reopen = true;
         nextProbe = awake() + 1000;
         Audit.Log("Storage: retrying existing database");
@@ -129,6 +147,7 @@ public sealed partial class Coordinator
             {
                 if (!fault || transient)
                 {
+                    ObserveStoreWait(e.SqliteErrorCode);
                     if(!transient) Audit.Log("SQLite contention");
                     transient=true;
                     if (pauseRequested)
@@ -147,6 +166,7 @@ public sealed partial class Coordinator
     void Protect(bool recoverable)
     {
         DropRecovery();
+        storeWait = null;
         if(recoverable) restricted=true;
         if(fault && (!transient || recoverable))return;
         if(recoverable)
@@ -232,7 +252,8 @@ public sealed partial class Coordinator
         // The PC can also suspend while the writes above wait.
         ObserveWake(time);
         ObserveRollback(time, recovering: true);
-        if(highWater==null && time>cursor)Missed(cursor,time,"서비스 또는 시계 공백");
+        var (waited, ready) = AfterWait(time, run, up);
+        if(highWater==null && time>cursor)Missed(cursor,time,waited,held:ready);
         // The same test as the scheduling loop, which could not finish its own check when a write failed right after a wake.
         // clockSample and lastAwake are always taken together, and a failed pass changes neither.
         bool gap = Math.Abs((time - clockSample).TotalMilliseconds - (run - lastAwake)) > 1200;
@@ -245,9 +266,11 @@ public sealed partial class Coordinator
             if (!fault && !restricted && !State.Paused && highWater == null && !j.Canceled &&
                 !j.Sent && j.Work == null && j.Target.AddSeconds(j.Prompt ? -60 : 0) > time &&
                 State.Rules.Any(r => r.Id == j.O.Rule.Id && DisplayDelay.SameWork(j.O.Rule, r))) continue;
-            Complete(id,j.Sent||j.Work!=null?Result.Unknown("중단 후 결과 미확인"):Result.Skip("서비스 또는 시계 공백"));
+            Complete(id,j.Sent||j.Work!=null?Result.Unknown("중단 후 결과 미확인"):Result.Skip(waited));
         }
+        StartHeld(ready);
         fault=transient=false;
+        storeWait=null;
         attempts=0;
         reopenAttempts=0;
         if (highWater==null) store.RecordRecovery(time);
@@ -283,7 +306,7 @@ public sealed partial class Coordinator
                         if (!afterBoot.Contains(r.Id))
                             delay = Math.Min(delay, r.Minutes * 60000L - (up ??= uptime()));
                     }
-                    else if (r.Trigger == Trigger.Idle && !blocked && Eligible(r)) delay = Math.Min(delay, 250);
+                    else if (!blocked && NearIdleDeadline(r)) delay = Math.Min(delay, 250);
                 }
                 return (int)Math.Clamp(delay, 50, 1000);
             }
@@ -351,10 +374,11 @@ public sealed partial class Coordinator
     {
         var mode=store.Unavailable && transient?"Recovering":store.Unavailable || highWater!=null || store.Uncertain?"NeedsOperator":
             lowDisk||fault?"Protected":transient?"Recovering":restricted&&!State.Paused?"MonitorOnly":"Normal";
-        var (detail,reason)=lowDisk?("디스크 여유 공간 부족","low-disk"):store.Unavailable && transient?("저장소 응답 대기","storage-wait"):
+        var (detail,reason)=spaceReadFailed?(SpaceIssue,"space-unavailable"):lowDisk?("디스크 여유 공간 부족","low-disk"):store.Unavailable && transient?("저장소 응답 대기","storage-wait"):
             store.Unavailable?("저장소를 열 수 없습니다. 백업을 확인하세요.","storage-unavailable"):
             highWater!=null?(ClockIssue,store.ClockReview?"clock-review":"clock-rollback"):store.Uncertain?("중지 기록 불일치 · 운영자 확인 필요","pause-record"):
             fault?("저장소 이상 · 전체 실행 차단","storage-fault"):transient?("저장소 응답 대기","storage-wait"):
+            restricted&&historyReadFailed?(HistoryIssue,"history-unavailable"):
             mode=="MonitorOnly"?("복구 후 모니터 예약만 실행","monitor-only"):("","none");
         return (mode,detail,reason);
     }

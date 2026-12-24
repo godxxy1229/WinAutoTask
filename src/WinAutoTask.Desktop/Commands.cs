@@ -26,7 +26,14 @@ public partial class MainWindow
     internal Func<string?>? PickImportFile { get; set; }
     internal Func<string?>? PickExportFile { get; set; }
     internal Func<Request, Task<Response>>? ReadService { get; set; }
-    /// <summary>Sends one change. Recovery requests skip the editor permission check because the service decides.</summary>
+    internal Func<Request, Task<Response>>? SendService { get; set; }
+    async Task<Response> Send(Request request) =>
+        (await (Testing && SendService is { } hook ? hook(request) : Transport.Call(request, demo, 12000))).Localized();
+    /// <summary>
+    /// Sends one change. Recovery requests skip the editor permission check because the service decides.
+    /// A pause sent from an open dialog raises the version of the settings. When it was the only change, an edit confirmed
+    /// in that dialog moves along with it. The service still refuses the edit after any other change. A resume never moves along.
+    /// </summary>
     async Task<bool> Change(Request request, bool edit = true)
     {
         if (edit ? !CanEdit : !CanAct) return false;
@@ -34,7 +41,11 @@ public partial class MainWindow
         bool ok = false;
         try
         {
-            var reply = (await Transport.Call(request with { Version = request.Version < 0 ? viewVersion : request.Version }, demo, 12000)).Localized();
+            await stopTask;
+            long version = request.Version < 0 ? viewVersion : request.Version;
+            if (pauseStep is { } step && step.From == version &&
+                request.Op is Operation.Save or Operation.Settings or Operation.Replace or Operation.VerifyDisplay or Operation.RevokeDisplay) version = step.To;
+            var reply = await Send(request with { Version = version });
             if (reply.Error != null) Info(reply.Error);
             else ok = true;
         }
@@ -49,19 +60,18 @@ public partial class MainWindow
         if (!CanEdit || model?.Data is not { Paused: true, Until: { } whenDue } current) return;
         if (Confirm(T("자동 재개 취소"), T("{0} 자동 재개를 취소하고 직접 재개할 때까지 중지합니다.", Ui.Local(whenDue, "MM.dd HH:mm")),
             T("자동 재개 취소"), DialogTone.Question, T("돌아가기")))
-            await SendPause(current.Version, null);
+            await KeepPausing();
     }
     /// <summary>
-    /// Replaces the end of a timed pause with one request, so automation never resumes in between. The request carries the
-    /// version the dialog was opened with. The service then refuses a new end when the pause ended or anything else changed
-    /// meanwhile. A pause without an end is always accepted.
+    /// Replaces the end of a timed pause with one request, so automation never resumes in between. A new end is sent only for
+    /// the state that was shown, and the service checks that version again. A pause without an end is always accepted.
     /// </summary>
     async void ChangePauseClick(object sender, RoutedEventArgs e)
     {
-        if (!CanEdit || model is not { Data: { Paused: true, Until: not null } } s) return;
-        var picker = new PausePicker(s);
-        if (picker.CreateDialog(this).Ask())
-            await SendPause(s.Data.Version, picker.Confirmed());
+        if (pausing || !CanEdit || model is not { Data: { Paused: true, Until: not null } } s) return;
+        pausing = true;
+        try { await ChoosePause(s); }
+        finally { pausing = false; }
     }
     async void PauseClick(object sender, RoutedEventArgs e)
     {
@@ -118,7 +128,7 @@ public partial class MainWindow
     /// <summary>Opens the editor. With enabling set, the schedule is opened turned on and the editor asks for explicit confirmation.</summary>
     async void Edit(Schedule? rule, bool copy, bool enabling = false)
     {
-        if (!CanEdit || model == null) return;
+        if (editing || !CanEdit || model == null) return;
         var original = model.Data;
         bool fresh = rule == null || copy;
         if (!fresh && original.Rules.All(r => r.Id != rule!.Id))
@@ -127,19 +137,56 @@ public partial class MainWindow
             return;
         }
         if (copy && rule != null) rule = rule with { Id = Guid.NewGuid(), Name = T("{0} 복사본", rule.Name[..Math.Min(58, rule.Name.Length)]), Enabled = false, Revision = 0, SkipUntil = null, Delay = null };
-        var dialog = new Editor(rule, original, demo, enabling, model.DisplayId) { Owner = this };
-        bool? shown;
-        try
+        editing = true;
+        try { await EditUntilSaved(rule, model, fresh, enabling); }
+        finally { editing = false; }
+    }
+    /// <summary>
+    /// The editor stays the owner of the input until the service has stored it. Before saving, the current state is read. A
+    /// pause set meanwhile does not get in the way. After any other change, or when saving fails, the editor opens again
+    /// with the same input on the current state, and the operator decides.
+    /// </summary>
+    async Task EditUntilSaved(Schedule? rule, Snapshot view, bool fresh, bool enabling)
+    {
+        var original = view.Data;
+        bool draft = false;
+        while (true)
         {
-            if (Application.Current is not App { Contrast: true }) EditorShade.Visibility = Visibility.Visible;
-            shown = Testing && ShowEditor is { } hook ? hook(dialog) : dialog.ShowDialog();
-        }
-        finally { EditorShade.Visibility = Visibility.Collapsed; }
-        if (shown != true || dialog.Saved is not { } edited) return;
-        Schedule[] next = fresh ? [.. original.Rules, edited] :
-            original.Rules.Select(r => r.Id == edited.Id ? edited : r).ToArray();
-        if (await Change(new(Operation.Save) { Rules = next, Version = original.Version }))
-        {
+            var dialog = new Editor(rule, view.Data, demo, enabling, view.DisplayId) { Owner = this };
+            if (draft) ProtectDraft(dialog);
+            bool? shown;
+            try
+            {
+                if (Application.Current is not App { Contrast: true }) EditorShade.Visibility = Visibility.Visible;
+                shown = Testing && ShowEditor is { } hook ? hook(dialog) : dialog.ShowDialog();
+            }
+            finally { EditorShade.Visibility = Visibility.Collapsed; }
+            if (shown != true || dialog.Saved is not { } edited) return;
+            await stopTask;
+            await Refresh(true);
+            if (!CanRefresh) return;
+            bool saved = false;
+            if (!CanEdit || model == null)
+                Info(T("저장하지 않았습니다. 편집 내용은 다시 열어 둡니다. 서비스 연결과 운영자 권한을 확인한 뒤 다시 저장하세요."));
+            else if (!EditDrafts.SameBasis(view.Data, model.Data)) Info(EditDrafts.Conflict(edited.Id, view.Data, model.Data));
+            else
+            {
+                var rules = model.Data.Rules;
+                saved = await Change(new(Operation.Save) { Version = model.Data.Version,
+                    Rules = rules.Any(r => r.Id == edited.Id) ? rules.Select(r => r.Id == edited.Id ? edited : r).ToArray() : [.. rules, edited] }) ||
+                    // The answer was lost, but the state read afterwards already has this schedule.
+                    connected && EditDrafts.Stored(edited, model.Data);
+            }
+            if (!CanRefresh) return;
+            if (!saved)
+            {
+                if (model == null) return;
+                view = model;
+                rule = EditDrafts.Carry(edited, view.Data);
+                enabling &= edited.Enabled;
+                draft = true;
+                continue;
+            }
             // Saved first. If the approval fails, the schedule is held and still never controls other screens.
             if (dialog.ApproveScreen is { } screen && model != null)
                 await Change(new(Operation.VerifyDisplay) { DisplayId = DisplayTargets.Approval(screen), Version = model.Data.Version });
@@ -157,7 +204,18 @@ public partial class MainWindow
             var row = List.Items.OfType<RuleRow>().FirstOrDefault(r => r.Rule.Id == edited.Id);
             if (row != null && CardsActive) RevealCard(row, focus: true);
             else if (row != null) { List.SelectedItems.Clear(); List.SelectedItem = row; List.ScrollIntoView(row); }
+            return;
         }
+    }
+    /// <summary>The editor compares with the values it opened with, so closing an untouched draft needs its own question.</summary>
+    static void ProtectDraft(Editor dialog)
+    {
+        var kept = dialog.Read();
+        dialog.Closing += (_, e) =>
+        {
+            if (!e.Cancel && dialog.Saved == null && dialog.Read() == kept &&
+                !Dialogs.Ask(dialog, T("편집 취소"), T("저장하지 않은 편집 내용을 버릴까요?"), T("버리기"), DialogTone.Warning, T("계속 편집"))) e.Cancel = true;
+        };
     }
     /// <summary>
     /// One row switch. Turning off always saves at once. Turning on asks Core: a quick-enable schedule saves at once,

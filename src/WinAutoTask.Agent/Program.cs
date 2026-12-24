@@ -379,7 +379,8 @@ sealed class Tray : ApplicationContext
         long now = Environment.TickCount64;
         if (!connected && now - started < StartupGrace) Show(Connecting, TrayState.Connecting);
         else if (connected && now - lastPulse < ReplyGrace) Show(Waiting, TrayState.Connecting);
-        else Show(Disconnected, TrayState.Offline);
+        // The health check knows more about a stopped service than this lost connection does.
+        else Show(HealthNotice.Load()?.Summary(Transport.ServicePid() > 0, DateTimeOffset.Now) ?? Disconnected, TrayState.Offline);
         if (link.Alert(Awake()))
             _ = Notify(T("서비스와 연결이 끊겨 예약이 실행되지 않을 수 있습니다. 자동으로 다시 연결하고 있습니다."), ToolTipIcon.Warning);
     }

@@ -13,15 +13,15 @@ namespace WinAutoTask.Desktop;
 /// </summary>
 public partial class MainWindow
 {
-    static ResumePreview PreviewOf(Snapshot view) => ResumePreview.Create(view.Data.Rules, view.Now, TimeZoneInfo.Local,
-        view.Started.AddSeconds(view.Data.Settings.StartWait));
+    static ResumePreview PreviewOf(Snapshot view) => ResumePreview.Of(view, TimeZoneInfo.Local);
 
     internal static string ResumeMessage(Snapshot view, ResumePreview preview, bool recalculated)
     {
         int on = view.Data.Rules.Count(r => r.Enabled);
         var today = view.Now.ToLocalTime().Date;
         string When(Occurrence o) => Ui.Local(o.Due, (o.Due.ToLocalTime().Date == today ? "" : "MM.dd (ddd) ") + (o.Due.Second == 0 ? "HH:mm" : "HH:mm:ss"));
-        static string What(Occurrence o) => o.Rule.Label + (o.Rule.Name.Trim() == o.Rule.Label ? "" : " · " + o.Rule.Name);
+        static string Name(Schedule r) => r.Label + (r.Name.Trim() == r.Label ? "" : " · " + r.Name);
+        static string What(Occurrence o) => Name(o.Rule);
         List<string> lines = [];
         if (recalculated) lines.Add(T("확인하는 동안 시각이나 설정이 바뀌어 다시 계산했습니다.") + "\n");
         if (on == 0)
@@ -40,6 +40,18 @@ public partial class MainWindow
             if (preview.Power.Length > 5) lines.Add(T("외 {0}건", preview.Power.Length - 5));
         }
         if (preview.Conditional > 0) lines.Add(T("조건 예약 {0}건은 조건이 충족되면 실행되므로 시각을 미리 표시하지 않습니다.", preview.Conditional));
+        // Only what needs attention is listed. A missing approval and a locked PC are separate reasons with separate remedies.
+        void Note(string title, Schedule[] rules)
+        {
+            if (rules.Length == 0) return;
+            lines.Add("");
+            lines.Add(title);
+            lines.AddRange(rules.Take(3).Select(r => "·  " + Name(r)));
+            if (rules.Length > 3) lines.Add(T("외 {0}건", rules.Length - 3));
+        }
+        Note(T("지정 화면을 승인하지 않아 실행하지 않을 예약 {0}건", preview.Held.Length), preview.Held);
+        Note(T("PC가 잠겨 있으면 건너뛸 예약 {0}건", preview.SkippedWhileLocked.Length), preview.SkippedWhileLocked);
+        Note(T("화면을 끈 뒤 다시 켜는 예약이 없습니다 · {0}건", preview.NoWayOn.Length), preview.NoWayOn);
         return string.Join("\n", lines);
     }
 

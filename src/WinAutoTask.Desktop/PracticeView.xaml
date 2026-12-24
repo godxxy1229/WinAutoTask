@@ -1,0 +1,99 @@
+<UserControl x:Class="WinAutoTask.Desktop.PracticeView" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:l="clr-namespace:WinAutoTask.Desktop"
+ Focusable="False" IsTabStop="False" UseLayoutRounding="True" SizeChanged="Reflow">
+ <UserControl.Resources>
+  <Style x:Key="PracticeButton" TargetType="Button">
+   <Setter Property="Template" Value="{StaticResource DialogButton}"/>
+   <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+   <Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="BorderThickness" Value="1"/>
+   <Setter Property="MinHeight" Value="36"/>
+   <Setter Property="Padding" Value="14,6"/>
+   <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <Style x:Key="PracticeRule" TargetType="Border">
+   <Setter Property="Height" Value="1"/>
+   <Setter Property="Background" Value="{DynamicResource Line}"/>
+   <Setter Property="Margin" Value="0,16"/>
+  </Style>
+  <Style x:Key="PracticeSwitch" TargetType="CheckBox">
+   <Setter Property="Template" Value="{StaticResource SwitchTrack}"/>
+   <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardRing}"/>
+   <Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="MinWidth" Value="0"/>
+   <Setter Property="Margin" Value="12,0,0,0"/>
+   <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+ </UserControl.Resources>
+ <StackPanel>
+  <Grid x:Name="Cards">
+   <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+   <Border x:Name="SetupCard" Style="{StaticResource Panel}">
+    <StackPanel>
+     <DockPanel>
+      <CheckBox x:Name="EnabledSwitch" DockPanel.Dock="Right" Style="{StaticResource PracticeSwitch}"
+       Checked="SwitchChanged" Unchecked="SwitchChanged" AutomationProperties.Name="{l:T '예약 사용'}"/>
+      <TextBlock x:Name="Clock" FontFamily="Segoe UI Variable Display, Segoe UI, Malgun Gothic" FontSize="42" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular"/>
+     </DockPanel>
+     <TextBlock Text="{l:T '안내 화면 켜기'}" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"/>
+     <TextBlock x:Name="Detail" Style="{StaticResource Sub}" Margin="0,3,0,0"/>
+     <Border Style="{StaticResource PracticeRule}"/>
+     <DockPanel>
+      <Button x:Name="ResumeButton" DockPanel.Dock="Right" Style="{StaticResource PracticeButton}" Margin="12,0,0,0" Click="ResumeClick">
+       <TextBlock TextWrapping="Wrap" TextAlignment="Center"/>
+      </Button>
+      <StackPanel VerticalAlignment="Center">
+       <TextBlock Text="{l:T '전체 자동화'}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+       <TextBlock x:Name="PauseState" Style="{StaticResource Sub}" Margin="0,2,0,0"/>
+      </StackPanel>
+     </DockPanel>
+     <Border Style="{StaticResource PracticeRule}"/>
+     <DockPanel>
+      <CheckBox x:Name="LockSwitch" DockPanel.Dock="Right" Style="{StaticResource PracticeSwitch}"
+       Checked="SwitchChanged" Unchecked="SwitchChanged" AutomationProperties.Name="{l:T 'PC 잠금'}"/>
+      <StackPanel VerticalAlignment="Center">
+       <TextBlock Text="{l:T 'PC 잠금'}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+       <TextBlock x:Name="LockState" Style="{StaticResource Sub}" Margin="0,2,0,0"/>
+      </StackPanel>
+     </DockPanel>
+    </StackPanel>
+   </Border>
+   <!-- The picture takes the space the text leaves, so the card keeps its height when the reason changes. -->
+   <Border x:Name="ResultCard" Style="{StaticResource Panel}">
+    <DockPanel>
+     <DockPanel DockPanel.Dock="Top">
+      <TextBlock DockPanel.Dock="Right" Style="{StaticResource Sub}" VerticalAlignment="Center" Margin="12,0,0,0" Text="{l:T '월요일 09:00'}"/>
+      <TextBlock x:Name="ResultTitle" FontWeight="SemiBold" TextWrapping="Wrap"/>
+     </DockPanel>
+     <StackPanel DockPanel.Dock="Bottom">
+      <TextBlock x:Name="OutcomeText" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+      <TextBlock x:Name="WhyText" Style="{StaticResource Sub}" Margin="0,4,0,0"/>
+      <TextBlock x:Name="RecordText" Style="{StaticResource Sub}" Margin="0,6,0,0"/>
+     </StackPanel>
+     <Border x:Name="Stage" CornerRadius="8" BorderThickness="1" BorderBrush="{DynamicResource Line}" MinHeight="84" Margin="0,12" Padding="8">
+      <Viewbox MaxHeight="88">
+       <Canvas Width="140" Height="90">
+        <Path x:Name="ScreenShape" StrokeThickness="3" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+         Data="M23,5 H117 A6,6 0 0 1 123,11 V65 A6,6 0 0 1 117,71 H23 A6,6 0 0 1 17,65 V11 A6,6 0 0 1 23,5 Z M70,72 V84 M51,84 H89"/>
+        <Path x:Name="MarkShape" StrokeThickness="4" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+       </Canvas>
+      </Viewbox>
+     </Border>
+    </DockPanel>
+   </Border>
+  </Grid>
+  <Border Background="{DynamicResource Canvas}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="10" Padding="20,12" Margin="0,12,0,0">
+   <DockPanel>
+    <Button x:Name="RunButton" DockPanel.Dock="Right" Style="{StaticResource PracticeButton}" Click="RunClick">
+     <TextBlock TextWrapping="Wrap" TextAlignment="Center"/>
+    </Button>
+    <StackPanel VerticalAlignment="Center">
+     <TextBlock x:Name="LessonText" FontWeight="SemiBold" TextWrapping="Wrap"/>
+     <!-- Room for two lines, so the window does not jump between steps. -->
+     <TextBlock x:Name="HintText" Style="{StaticResource Sub}" Margin="0,2,0,0" MinHeight="36"/>
+    </StackPanel>
+   </DockPanel>
+  </Border>
+ </StackPanel>
+</UserControl>
