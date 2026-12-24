@@ -43,6 +43,21 @@ function Test-RuntimeInstallation {
     }
 }
 
+# State and LastTaskResult come from separate scheduler reads. The task may
+# complete between them. Read the result last and wait out SCHED_S_TASK_RUNNING
+# even when the state already says Ready. Never start a second installer.
+function Wait-BatchResult([string]$TaskName) {
+    $elapsed=[Diagnostics.Stopwatch]::StartNew()
+    while($elapsed.Elapsed -lt [TimeSpan]::FromMinutes(3)){
+        Start-Sleep -Seconds 1
+        if((Get-ScheduledTask -TaskName $TaskName).State -ne 'Ready'){continue}
+        $info=Get-ScheduledTaskInfo -TaskName $TaskName
+        if($info.LastRunTime.Year -lt 2020 -or $info.LastTaskResult -eq 0x41301){continue}
+        return $info
+    }
+    throw 'Batch task timed out'
+}
+
 # S4U supplies a non-interactive batch token. It cannot use the operator pipe.
 function Test-BatchReinstall {
     $user=[Security.Principal.WindowsIdentity]::GetCurrent().Name
@@ -54,12 +69,7 @@ function Test-BatchReinstall {
     $null=Register-ScheduledTask -TaskName $task -Action $action -Principal $account
     try {
         Start-ScheduledTask -TaskName $task
-        $deadline=[datetime]::UtcNow.AddMinutes(3)
-        do {
-            Start-Sleep -Seconds 1
-            $info=Get-ScheduledTaskInfo -TaskName $task
-            if([datetime]::UtcNow -gt $deadline){throw 'Batch task timed out'}
-        } while($info.LastRunTime.Year -lt 2020 -or (Get-ScheduledTask -TaskName $task).State -ne 'Ready')
+        $info=Wait-BatchResult $task
         if($info.LastTaskResult -ne 0 -or !(Test-Path -LiteralPath $log) -or
           !(Select-String -LiteralPath $log -Pattern 'Result: app=installed service=running automation=paused')){
             throw "Non-interactive install failed: $($info.LastTaskResult)"
