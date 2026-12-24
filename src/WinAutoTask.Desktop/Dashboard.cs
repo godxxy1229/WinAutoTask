@@ -3,8 +3,16 @@ using WinAutoTask.Core;
 using static WinAutoTask.Core.I18n;
 namespace WinAutoTask.Desktop;
 
-/// <summary>Day is empty for today, so an older result never looks like one from today.</summary>
-public sealed record ShortRow(string Clock, string Name, string Detail, string Status, string Day = "");
+/// <summary>Day is empty for today, so an older result never looks like one from today. Fault marks a failed run.</summary>
+public sealed record ShortRow(string Clock, string Name, string Detail, string Status, string Day = "", bool Fault = false);
+/// <summary>Result column of the history. A delivered display request is not listed as an unknown result of the same kind as an error.</summary>
+public sealed class ResultText : System.Windows.Data.IValueConverter
+{
+    public static ResultText Instance { get; } = new();
+    public object Convert(object value, Type type, object parameter, System.Globalization.CultureInfo culture) =>
+        value is Entry entry ? Dashboard.ResultOf(entry) : "";
+    public object ConvertBack(object value, Type type, object parameter, System.Globalization.CultureInfo culture) => throw new NotSupportedException();
+}
 /// <summary>The single most useful action for the Home page. Key selects the handler: tray, access, enable, resume, screen or locked.</summary>
 public sealed record NextStep(string Key, string Title, string Detail, string Action, Guid? Rule = null);
 // Keep one binding source per visible schedule. A three-second refresh must not
@@ -114,7 +122,24 @@ public sealed class Dashboard(Snapshot s)
         return s.Data.Paused ? T("중지") : T("대기");
     }
     ShortRow Row(Entry e) => new(Ui.Local(e.Due, "HH:mm:ss"),
-        Rules.FirstOrDefault(r => r.Id == e.Id)?.Name ?? e.Label, (e.Demo && !e.Reason.StartsWith(T("모의 실행"), StringComparison.CurrentCultureIgnoreCase) ? T("모의 실행") + " · " : "") + e.Label + "  ·  " + e.Reason, e.Result, Day(e.Due));
+        Rules.FirstOrDefault(r => r.Id == e.Id)?.Name ?? e.Label, (e.Demo && !e.Reason.StartsWith(T("모의 실행"), StringComparison.CurrentCultureIgnoreCase) ? T("모의 실행") + " · " : "") + e.Label + "  ·  " + e.Reason, ResultOf(e), Day(e.Due),
+        e.Status == Outcome.Failed);
+    /// <summary>
+    /// Windows took the display request and only the panel is unknown. This is normal, unlike a timeout or a partly
+    /// accepted request, which keep the general unknown result and count as something to check.
+    /// </summary>
+    internal static bool ScreenUnknown(Entry e) => e is { Status: Outcome.Unconfirmed, Sent: true, Demo: false } && e.Reason == T(AgentMessages.Panel);
+    internal static string ResultOf(Entry e) => ScreenUnknown(e) ? T("화면 상태 미확인") : e.Result;
+    /// <summary>Display requests of the last 24 hours among the latest runs. Empty when there are none.</summary>
+    public string ScreenNote
+    {
+        get
+        {
+            int sent = s.History.Count(e => ScreenUnknown(e) && e.At > s.Now.AddDays(-1));
+            // The first page holds 50 runs, so a full page can only give a lower limit.
+            return sent == 0 ? "" : T("화면 전원 요청 {0}건 전달 · 실제 화면 상태 미확인", s.History.Length >= 50 ? sent + "+" : sent);
+        }
+    }
     string Day(DateTimeOffset at) => at.LocalDateTime.Date == Now.Date ? "" :
         at.LocalDateTime.Date == Now.Date.AddDays(-1) ? T("어제") : DateText.Local(at, Now.Year, "MM.dd (ddd)", compact: true);
     public ShortRow[] Recent => s.History.Take(3).Select(Row).ToArray();

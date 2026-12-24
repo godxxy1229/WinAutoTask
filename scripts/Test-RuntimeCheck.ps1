@@ -69,7 +69,7 @@ if([IO.DriveInfo]::new([IO.Path]::GetPathRoot($samples)).DriveFormat -eq 'NTFS')
 [IO.File]::WriteAllText((Join-Path $samples 'note-other'),'Other')
 $test=@'
 #define RuntimeVersion "10.0.16"
-#define AppVersion "0.2.0-beta.14"
+#define AppVersion "0.2.0-beta.17"
 #define RuntimeHost "builds.dotnet.microsoft.com"
 #define MinSharedPatch 16
 [Setup]
@@ -206,9 +206,9 @@ begin
   Fixture := 'empty';
   TestVersion := '0.2.0-beta.9';
   Require(DowngradeText = '', 'numeric beta upgrade');
-  TestVersion := '0.2.0-beta.14';
+  TestVersion := '0.2.0-beta.17';
   Require(DowngradeText = '', 'reinstall');
-  TestVersion := '0.2.0-beta.15';
+  TestVersion := '0.2.0-beta.18';
   Require(DowngradeText <> '', 'newer beta');
   TestVersion := '0.2.0';
   Require(DowngradeText <> '', 'stable to beta');

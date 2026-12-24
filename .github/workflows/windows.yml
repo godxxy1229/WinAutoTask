@@ -1,7 +1,7 @@
 name: Windows release checks
 on:
   push:
-    branches: [main, 'feature/beta14-reliability']
+    branches: [main, 'feature/beta17-reliability']
   pull_request:
   workflow_dispatch:
 
@@ -48,7 +48,6 @@ jobs:
           if ($LASTEXITCODE) {exit 1}
           ./scripts/Test-Source.ps1
   package:
-    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
@@ -84,7 +83,7 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/Test-Package.ps1 -Arch $env:WAT_NATIVE_ARCH
-          $app="artifacts/beta14/$env:WAT_NATIVE_ARCH/Offline/app"
+          $app="artifacts/beta17/$env:WAT_NATIVE_ARCH/Offline/app"
           ./scripts/Test-Transport.ps1 -AppDirectory $app -TraceGc
           ./scripts/Test-Transport.ps1 -AppDirectory $app -TraceGc -TestGen0MiB 10
           ./scripts/Test-Transport.ps1 -AppDirectory $app -TraceGc -Schedules 9
@@ -100,11 +99,11 @@ jobs:
         run: |
           dotnet publish baseline/src/WinAutoTask.Service -r win-x64 -c Release --self-contained true -p:RestoreLockedMode=true -o artifacts/old-service
           if ($LASTEXITCODE) {exit 1}
-          ./scripts/Test-SandboxUpgrade.ps1 -PreviousApp artifacts/old-service -CurrentApp artifacts/beta14/arm64/Offline/app
+          ./scripts/Test-SandboxUpgrade.ps1 -PreviousApp artifacts/old-service -CurrentApp artifacts/beta17/arm64/Offline/app
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Windows-${{ matrix.arch }}
-          path: artifacts/beta14/${{ matrix.arch }}/release/*
+          path: artifacts/beta17/${{ matrix.arch }}/release/*
           if-no-files-found: error
           retention-days: 10
   install:
@@ -120,11 +119,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - { first: Setup, source: runtime }
+          - { first: Setup, source: runtime, os: windows-11-arm, arch: arm64 }
           - { first: Setup, source: clean }
           - { first: Offline, source: clean }
           - { first: Offline, source: clean, os: windows-2022, arch: x64 }
           - { first: Setup, source: clean, os: windows-11-arm, arch: arm64 }
           - { first: Offline, source: clean, os: windows-11-arm, arch: arm64 }
+          - { first: Setup, source: beta.14 }
+          - { first: Offline, source: beta.14, storage: preserve }
+          - { first: Setup, source: beta.14, os: windows-11-arm, arch: arm64 }
+          - { first: Offline, source: beta.14, os: windows-11-arm, arch: arm64, storage: preserve }
           - { first: Setup, source: beta.11 }
           - { first: Setup, source: beta.11, os: windows-2022, arch: x64 }
           - { first: Offline, source: beta.11 }
@@ -182,9 +187,31 @@ jobs:
             'beta.5' = 'ed68903bafa034839bf716d667d600d0e0aa9dab'
             'beta.8' = '0771706dddf70d5269e53ba9f687a8a5506a94e9'
             'beta.11' = '355d60e244075de9b13ed1740548aba2109fccfa'
+            'beta.14' = 'f8ddc93bd470cc176f5a1082a1c2bedc1d25d249'
           }
           $source = $env:SOURCE
           if (!$revisions.ContainsKey($source)) { throw 'Unknown upgrade source' }
+          if ($source -eq 'beta.14') {
+            $manifest = @{
+              'Setup-x64' = '2381ac3ca73e20d30e1c66b703dbd478ab7885bc34c369ed2091a47ed740e760'
+              'Offline-x64' = 'c44e6890333042a30b1d6f6ab01fd937e7c25c4871ab486367f632160ab04333'
+              'Setup-arm64' = 'dfca8945c4e0597d380e9f4ce089b4f332bea85a82e8c3c5ff50319ec9920b94'
+              'Offline-arm64' = '2771fc65df85e4a1e82c40b003e171378e555d9ed61fe01b0c186a796b172c4e'
+            }
+            $key = "$env:FIRST-$env:WAT_NATIVE_ARCH"
+            $file = "WinAutoTask-$key.exe"
+            $tags = @(gh api "repos/$env:GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name')
+            if ($LASTEXITCODE) { exit 1 }
+            if ("v0.2.0-$source" -in $tags) {
+              gh release download "v0.2.0-$source" --pattern $file --dir previous
+              if ($LASTEXITCODE -or (Get-FileHash "previous/$file").Hash -ne $manifest[$key]) { throw 'beta.14 asset verification failed' }
+              "installer=previous/$file" >> $env:GITHUB_OUTPUT
+            } else {
+              "revision=$($revisions[$source])" >> $env:GITHUB_OUTPUT
+              "installer=previous/artifacts/beta14/$env:WAT_NATIVE_ARCH/release/$file" >> $env:GITHUB_OUTPUT
+            }
+            return
+          }
           if ($source -eq 'beta.11') {
             "revision=$($revisions[$source])" >> $env:GITHUB_OUTPUT
             "installer=previous/artifacts/beta11/$env:WAT_NATIVE_ARCH/release/WinAutoTask-$env:FIRST-$env:WAT_NATIVE_ARCH.exe" >> $env:GITHUB_OUTPUT
@@ -234,7 +261,7 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/Get-Compiler.ps1
-          if ('${{ matrix.source }}' -eq 'beta.11') {
+          if ('${{ matrix.source }}' -in 'beta.11','beta.14') {
             ./previous/scripts/Build.ps1 -Arch $env:WAT_NATIVE_ARCH -ParallelSourceTests
           } else {
             ./previous/scripts/Build.ps1
@@ -253,7 +280,9 @@ jobs:
               $options.PreviousStorage = 'lzx'
               $options.DefaultUpgrade = $true
           }
-          if ($env:SOURCE -eq 'storage') {
+          if ($env:SOURCE -eq 'runtime') {
+              $options.CheckRuntime = $true
+          } elseif ($env:SOURCE -eq 'storage') {
               $options.CompareStorage = $true
           } elseif ($env:SOURCE -ne 'clean') {
               $options.PreviousVersion = "0.2.0-$env:SOURCE"

@@ -16,12 +16,25 @@ $timer=[Diagnostics.Stopwatch]::StartNew()
 $prior=@{}
 $failed=0
 $pending=New-Object Collections.Generic.List[object]
-if(-not ('WinAutoTaskMeasure' -as [type])){
+$guiWarned=$false
+if(-not ('WinAutoTaskGui' -as [type])){
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
-public static class WinAutoTaskMeasure {
-    [DllImport("user32.dll")] public static extern uint GetGuiResources(IntPtr process, uint flags);
+public static class WinAutoTaskGui {
+    [DllImport("user32.dll")] static extern uint GetGuiResources(IntPtr process, uint flags);
+    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, int id);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    // GDI and USER object counts. GetGuiResources returns 0 when it fails. A process with a window
+    // or tray icon never has zero of both, so that result is reported as unreadable (null).
+    public static int[] Read(int id) {
+        IntPtr process = OpenProcess(0x1000, false, id);
+        if (process == IntPtr.Zero) return null;
+        try {
+            int gdi = (int)GetGuiResources(process, 0), user = (int)GetGuiResources(process, 1);
+            return gdi > 0 || user > 0 ? new[] { gdi, user } : null;
+        } finally { CloseHandle(process); }
+    }
 }
 '@
 }
@@ -69,12 +82,13 @@ do {
                 $threads=$item.ThreadCount
                 $bytes=[math]::Round($item.PrivateBytes/1MB,2)
                 if($role -ne 'Service'){
-                    $process=$null
-                    try{
-                        $process=[Diagnostics.Process]::GetProcessById($procId)
-                        $gdi=[WinAutoTaskMeasure]::GetGuiResources($process.Handle,0)
-                        $userObjects=[WinAutoTaskMeasure]::GetGuiResources($process.Handle,1)
-                    }catch{ }finally{if($process){$process.Dispose()}}
+                    # Blank means unreadable. Measure-Report.ps1 then reports the value as missing.
+                    $gui=[WinAutoTaskGui]::Read($procId)
+                    if($gui){$gdi,$userObjects=$gui}
+                    elseif(!$guiWarned){
+                        $guiWarned=$true
+                        Write-Warning "GDI and USER objects of $role (PID $procId) could not be read. Without them the report cannot call it Stable. Run this script in the signed-in user's session."
+                    }
                 }
                 $current[$key]=@($ticks,$now)
                 if($prior.ContainsKey($key) -and $now -gt $prior[$key][1] -and $ticks -ge $prior[$key][0]){

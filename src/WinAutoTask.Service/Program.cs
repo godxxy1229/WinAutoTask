@@ -51,8 +51,8 @@ internal static class Program
         if (args is ["--display", string mode, string key, .. var screen] && screen.Length <= 1 && mode is "on" or "off")
         {
             if (!WindowsIdentity.GetCurrent().IsSystem) return 3;
-            if (screen is [var target]) return Measurement.DisplayExit(Screens.VerifiedTarget(key, target, mode == "on"));
-            return Measurement.DisplayExit(Screens.VerifiedPower(key, mode == "on") ? 0 : 2);
+            return Measurement.DisplayExit((int)(screen is [var target]
+                ? Screens.VerifiedTarget(key, target, mode == "on") : Screens.VerifiedPower(key, mode == "on")));
         }
         if (!demo && (!WindowsServiceHelpers.IsWindowsService() || !WindowsIdentity.GetCurrent().IsSystem))
         {
@@ -103,8 +103,11 @@ internal sealed class Worker(bool demo, IHostApplicationLifetime lifetime) : Bac
             using var store = new Store(root,demo,DateTimeOffset.UtcNow,Uptime(),true);
             store.CleanTemporary();
             string? hardware = demo ? null : Screens.Fingerprint();
+            Coordinator? current = null;
             await using var engine = new Coordinator(store, demo, demo ? new SandboxRegistrar() : new Registrar(), TimeProvider.System,
-                Uptime, (r, ct) => SystemActions.Run(r, hardware, ct), hardware, Awake, failures, Space()<100*1024*1024);
+                Uptime, (r, ct) => SystemActions.Run(r, r.Monitor ? current?.ApprovedDisplays() : null, ct), hardware, Awake, failures, Space()<100*1024*1024);
+            current = engine;
+            var displays = demo ? null : new DisplayWatch(() => Task.Run(Screens.Fingerprint), hardware, engine.DisplaysFound, Awake, Uptime);
             // The disposable test process reports aggregate GC counters only. A real
             // Windows service never enables this path and never forces a collection.
             using var samples = demo && Transport.SandboxId != "" &&
@@ -139,6 +142,7 @@ internal sealed class Worker(bool demo, IHostApplicationLifetime lifetime) : Bac
                             Audit.Log("Restart sentinel unavailable");
                         }
                     }
+                    displays?.Poll();
                     engine.SafeTick();
                     if (events != null && now - sampled >= 1000) { sampled = now; events.Sample(engine.Status, now); }
                     await Task.Delay(engine.DelayMilliseconds, stopping);
@@ -190,6 +194,8 @@ internal static class SystemActions
                 start.ArgumentList.Add("--display"); start.ArgumentList.Add(r.Action == ActionKind.MonitorOn ? "on" : "off"); start.ArgumentList.Add(hardware);
                 if (r.Display != null) start.ArgumentList.Add(r.Display);
                 break;
+            // The screens changed after the scheduler checked them. The new set has no approval.
+            case ActionKind.MonitorOn or ActionKind.MonitorOff: return Result.Skip(AgentMessages.LayoutChanged);
             case ActionKind.SyncTime:
                 start.FileName = Path.Combine(Environment.SystemDirectory, "w32tm.exe"); start.ArgumentList.Add("/resync"); break;
             case ActionKind.Shutdown or ActionKind.Restart or ActionKind.RandomShutdown:
@@ -201,9 +207,23 @@ internal static class SystemActions
         using var p = Process.Start(start);
         if (p == null) return Result.Fail("시스템 도구 실행 실패");
         try { await p.WaitForExitAsync(ct); }
-        catch (OperationCanceledException) { if ((r.Monitor || r.Action==ActionKind.SyncTime) && !p.HasExited) p.Kill(); return Result.Unknown("시스템 응답 없음"); }
-        if (r.Monitor && r.Display != null && p.ExitCode == 4) return Result.Skip(AgentMessages.ScreenMissing);
+        catch (OperationCanceledException)
+        {
+            if ((r.Monitor || r.Action==ActionKind.SyncTime) && !p.HasExited) p.Kill();
+            return Result.Unknown(r.Monitor ? AgentMessages.PanelTimeout : "시스템 응답 없음");
+        }
+        if (r.Monitor) return DisplayResult(p.ExitCode, r.Display != null);
         if (p.ExitCode != 0) return Result.Fail("시스템 도구 오류 " + p.ExitCode);
-        return r.Monitor ? Result.Unknown(AgentMessages.Panel) : r.Power ? Result.Unknown("전원 요청 전달") : Result.Ok("시간 서비스 응답");
+        return r.Power ? Result.Unknown("전원 요청 전달") : Result.Ok("시간 서비스 응답");
     }
+    // An accepted DDC/CI command is still unconfirmed because the screen may ignore it.
+    internal static Result DisplayResult(int code, bool oneScreen) => (Screens.HelperExit)code switch
+    {
+        Screens.HelperExit.Sent => Result.Unknown(AgentMessages.Panel),
+        Screens.HelperExit.Partial => Result.Unknown(AgentMessages.PanelPartial),
+        Screens.HelperExit.NoReply => Result.Fail(oneScreen ? AgentMessages.ScreenNoReply : AgentMessages.ScreensNoReply),
+        Screens.HelperExit.Missing => Result.Skip(AgentMessages.ScreenMissing),
+        Screens.HelperExit.LayoutChanged => Result.Skip(AgentMessages.LayoutChanged),
+        _ => Result.Fail("시스템 도구 오류 " + code)
+    };
 }

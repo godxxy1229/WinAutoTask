@@ -130,7 +130,14 @@
      </TextBlock>
     </StackPanel>
     <Border Grid.Column="2" CornerRadius="5" Background="{DynamicResource Canvas}" VerticalAlignment="Center" Padding="10,5" Margin="8,0,0,0">
-     <TextBlock Text="{Binding Status}" FontSize="12" Foreground="{DynamicResource Muted}"/>
+     <TextBlock Text="{Binding Status}" FontSize="12">
+      <TextBlock.Style>
+       <Style TargetType="TextBlock">
+        <Setter Property="Foreground" Value="{DynamicResource Muted}"/>
+        <Style.Triggers><DataTrigger Binding="{Binding Fault}" Value="True"><Setter Property="Foreground" Value="{DynamicResource Alert}"/><Setter Property="FontWeight" Value="SemiBold"/></DataTrigger></Style.Triggers>
+       </Style>
+      </TextBlock.Style>
+     </TextBlock>
     </Border>
    </Grid>
   </DataTemplate>
@@ -299,8 +306,12 @@
      AutomationProperties.LiveSetting="Polite" AutomationProperties.ItemType="{l:T '자동화 상태'}">
      <DockPanel>
       <TextBlock x:Name="StateGlyph" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE7BA;" FontSize="14" Foreground="{DynamicResource Alert}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-      <TextBlock x:Name="StateText" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+      <TextBlock x:Name="StateText" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
      </DockPanel>
+    </Border>
+    <!-- Answer to a tray request that needs no confirmation. Leaves by itself or with a page change. -->
+    <Border x:Name="EventNote" Visibility="Collapsed" Background="{DynamicResource Tint}" CornerRadius="6" Padding="12,8" Margin="0,0,0,12" HorizontalAlignment="Left">
+     <TextBlock x:Name="EventNoteText" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
     </Border>
     <Border x:Name="Warning" Background="{DynamicResource Hint}" CornerRadius="8" Padding="16,12" Margin="0,0,0,12" Visibility="Collapsed">
      <DockPanel>
@@ -311,6 +322,20 @@
     <!-- Reserved for the automatic resume hold. Filled by UpdateResumeHold. -->
     <TextBlock x:Name="ResumeHold" Visibility="Collapsed" TextWrapping="Wrap" Margin="0,0,0,12" AutomationProperties.LiveSetting="Polite"/>
     <StackPanel x:Name="Home">
+     <!-- The original program may run the same schedules. Shown until it is acknowledged once. -->
+     <Border x:Name="LegacyCard" Style="{StaticResource Panel}" Margin="0,0,0,16" Visibility="Collapsed" AutomationProperties.Name="{l:T '중복 실행 주의'}">
+      <DockPanel>
+       <Button x:Name="LegacyConfirm" DockPanel.Dock="Right" Content="{l:T '확인했습니다'}" Click="LegacyClick" VerticalAlignment="Center" Margin="14,0,0,0"/>
+       <Border Width="40" Height="40" CornerRadius="20" Background="{DynamicResource Hint}" VerticalAlignment="Center" Margin="0,0,14,0">
+        <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE7BA;" Foreground="{DynamicResource Alert}" FontSize="18" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+       </Border>
+       <StackPanel VerticalAlignment="Center">
+        <TextBlock x:Name="LegacyTitle" Text="{l:T '기존 WindowexeTaskOnOff가 실행 중입니다'}" FontWeight="SemiBold" FontSize="16" TextWrapping="Wrap"/>
+        <TextBlock x:Name="LegacyText" Style="{StaticResource Sub}" TextWrapping="Wrap" Margin="0,3,0,0" AutomationProperties.LiveSetting="Polite"
+         Text="{l:T '두 프로그램에 같은 예약이 있으면 두 번 실행될 수 있습니다. 기존 프로그램의 예약을 확인하고 한쪽만 사용하세요. WinAutoTask는 기존 프로그램을 변경하지 않습니다.'}"/>
+       </StackPanel>
+      </DockPanel>
+     </Border>
      <!-- One next step at most: tray needed by a schedule, permission, every schedule off, paused with schedules on, screen approval or a locked PC. -->
      <Border x:Name="NextStepCard" Style="{StaticResource Panel}" Margin="0,0,0,16" Visibility="Collapsed" AutomationProperties.Name="{l:T '다음 단계'}">
       <DockPanel>
@@ -347,6 +372,7 @@
         <TextBlock Style="{StaticResource Sub}" Text="{l:T 서비스}"/>
         <TextBlock x:Name="ServiceStatus" Text="{l:T '연결 중'}" FontSize="21" FontWeight="SemiBold" Margin="0,7,0,4"/>
         <TextBlock x:Name="Runtime" Style="{StaticResource Sub}"/>
+        <TextBlock x:Name="LinkInfo" Style="{StaticResource Sub}" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
        </StackPanel>
       </Border>
       <Border Style="{StaticResource Panel}" Margin="5,0">
@@ -399,6 +425,8 @@
                Click="OpenIncidents" Background="{DynamicResource Hint}" AutomationProperties.LiveSetting="Polite">
         <TextBlock x:Name="IncidentText" TextWrapping="Wrap" Foreground="{DynamicResource Ink}"/>
        </Button>
+       <TextBlock x:Name="IncidentClear" Style="{StaticResource Sub}" Margin="0,8,0,0" TextWrapping="Wrap" Visibility="Collapsed" Text="{l:T '최근 24시간 · 확인할 오류 없음'}"/>
+       <TextBlock x:Name="ScreenInfo" Style="{StaticResource Sub}" Margin="0,4,0,0" TextWrapping="Wrap" Visibility="Collapsed"/>
        <ItemsControl x:Name="Recent" ItemTemplate="{StaticResource EventRow}"/>
       </StackPanel>
      </Border>
@@ -450,7 +478,7 @@
      </Border>
      <ItemsControl x:Name="RuleCards" Margin="-6,-6,-6,0" ItemTemplate="{StaticResource ScheduleCard}" AutomationProperties.Name="{l:T '예약 목록'}">
       <ItemsControl.ItemsPanel>
-       <ItemsPanelTemplate><UniformGrid Columns="2" SizeChanged="ArrangeCards"/></ItemsPanelTemplate>
+       <ItemsPanelTemplate><l:CardPanel/></ItemsPanelTemplate>
       </ItemsControl.ItemsPanel>
      </ItemsControl>
      <TextBlock x:Name="CardEmpty" Style="{StaticResource Sub}" Margin="0,36" HorizontalAlignment="Center" Visibility="Collapsed"/>
@@ -498,12 +526,14 @@
          <DataGridTextColumn Header="{l:T '예정 시각'}" Binding="{Binding DueLocal}" Width="130"/>
          <DataGridTextColumn Header="{l:T 동작}" Binding="{Binding Label}" Width="115"/>
          <DataGridTextColumn Header="{l:T 전달}" Binding="{Binding Delivery}" Width="100"/>
-         <DataGridTextColumn Header="{l:T 결과}" Binding="{Binding Result}" Width="110"/>
+         <DataGridTextColumn Header="{l:T 결과}" Binding="{Binding Converter={x:Static l:ResultText.Instance}}" SortMemberPath="Status" Width="130"/>
          <DataGridTextColumn Header="{l:T '확인 내용'}" Binding="{Binding Reason}" Width="*" MinWidth="160"/>
         </DataGrid.Columns>
        </DataGrid>
        <TextBlock Margin="4,6" Text="{Binding ElementName=Log,Path=SelectedItem.AtLocal}"/>
        <TextBlock Margin="4,0" Text="{Binding ElementName=Log,Path=SelectedItem.Reason}" TextWrapping="Wrap"/>
+       <TextBlock x:Name="LogScreens" Style="{StaticResource Sub}" Margin="4,8,4,2" TextWrapping="Wrap" Visibility="Collapsed"
+        Text="{l:T '‘화면 상태 미확인’은 Windows에 요청을 전달했지만 실제 화면이 바뀌었는지는 알 수 없다는 뜻입니다. 오류로 세지 않습니다.'}"/>
       </StackPanel>
      </Border>
     </StackPanel>
@@ -588,6 +618,9 @@
        <TextBlock x:Name="UptimeInfo" Style="{StaticResource Sub}" Margin="0,14,0,0" LineHeight="23"/>
        <TextBlock x:Name="PlatformInfo" Style="{StaticResource Sub}" Margin="0,8,0,0" TextWrapping="Wrap"
                   LineHeight="23" IsVisibleChanged="ShowPlatformInfo"/>
+       <TextBlock Text="{l:T '이 창과 서비스의 통신'}" FontWeight="SemiBold" Margin="0,14,0,0"/>
+       <TextBlock x:Name="LinkDetail" Style="{StaticResource Sub}" Margin="0,4,0,0" TextWrapping="Wrap" LineHeight="23"/>
+       <TextBlock Style="{StaticResource Sub}" Margin="0,2,0,0" TextWrapping="Wrap" Text="{l:T '이 창이 열려 있는 동안 직접 확인한 내용입니다. 트레이의 연결 상태와 다를 수 있습니다.'}"/>
       </StackPanel>
      </Border>
      <Border x:Name="RecoveryCard" Style="{StaticResource Panel}" Margin="0,14,0,0">

@@ -14,7 +14,11 @@ Download the installer and `SHA256SUMS` from the same release. Compare the publi
 
 To explore safely, run `WinAutoTask.Desktop.exe --demo` from the installation folder. Keep the window open during simulation. The examples below use isolated schedules with simulated outcomes. Device, input and power commands are never sent in demo mode.
 
-## Using beta.14
+## Using beta.17
+
+- If you request a pause from the tray while editing, finish the edit, confirm the pause and check Home. Schedules may still run while confirmation is pending.
+- If WindowexeTaskOnOff is also running, check both sets of schedules for duplicate actions. The warning leaves the older app and its settings alone.
+- A monitor can accept a request without reporting its physical state. Home and History distinguish this from a timeout or failure. Check unattended control again after replacing a display. Closing the power countdown or pressing Esc cancels that occurrence.
 
 - **Home** shows service connectivity and readiness separately. Check for a missing tray, a locked session, a missing screen approval or a delayed automatic resume. Older results have a date or a Yesterday label. Use **Apply** to confirm a language change.
 - **Pause all** previews the scheduled runs you will skip, including a run at the end time. An indefinite pause previews the next 24 hours. Turning everything off can lose the mix of enabled and disabled schedules.
@@ -181,7 +185,16 @@ To check the installed service from PowerShell without changing settings or show
 
 Add `--strict` to read exit codes. 0 means normal, 2 disconnected, 3 rejected, 4 planned pause, 5 resume held and 6 protected or restricted. Application log events 200–204 record settled transitions (10 seconds, at most 12 per hour per service instance). See [idle measurement](measurement.md).
 
+### Interrupted updates
+
+- If setup detects a file lock, close the program using the file and retry. Check `State` and `Result` in `%ProgramData%\WinAutoTask\setup.log` for the service and recovery status.
+- Data changed after a snapshot is copied to `Backup\changed-*\Data` before rollback. Copies are not merged automatically. Recovery keeps all copies until complete, then keeps the first and, if different, the last copy from that recovery. Regular backup limits are unchanged.
+- Non-interactive setup, including SSH, uses a temporary local SYSTEM task to verify the paused service. Task Scheduler must be available. Regular control permissions stay in place.
+- If the shared .NET 10 runtime is removed, run the Offline installer to repair the app. If the missing runtime prevents the uninstall helper from starting, setup checks ownership and can remove the app using Windows functions. Save your edits first. Data and backups are retained.
+
 ### Recovery behavior
+
+If a database write temporarily fails, the service retries saving the result. Pending results are in memory and may be reported as unknown after a crash. Actions with uncertain outcomes are never automatically resent. If the database cannot be reopened with consistent settings and integrity, protection remains active.
 
 The Service Control Manager retries after 5, 30 and 120 seconds. The health task checks for an unresponsive running service and respects an intentional stop. Three abnormal restarts within ten minutes of the same boot restrict execution to existing enabled calendar schedules for display power. Below 100 MiB free the engine blocks new dispatches. It checks storage again at 500 MiB free and resumes only eligible display schedules after a successful check. A manual pause remains in effect. Inspect Diagnostics and explicitly resume to re-enable other schedules. A damaged or inconsistent database requires operator review.
 
@@ -197,10 +210,10 @@ $arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().
 ./scripts/Test-RuntimeCheck.ps1 -Arch $arch
 ./scripts/Build.ps1 -Arch $arch
 ./scripts/Test-Package.ps1 -Arch $arch
-./scripts/Test-Transport.ps1 -AppDirectory "artifacts/beta14/$arch/Offline/app" -Schedules 9 -Requests 100000 -TraceGc
+./scripts/Test-Transport.ps1 -AppDirectory "artifacts/beta17/$arch/Offline/app" -Schedules 9 -Requests 100000 -TraceGc
 ```
 
-The build uses locked NuGet dependencies, runs tests, and places both installers in `artifacts/beta14/<arch>/release`. For another run choose a new directory with `-Output artifacts/trial2` for build and package tests.
+The build uses locked NuGet dependencies, runs tests, and places both installers in `artifacts/beta17/<arch>/release`. For another run choose a new directory with `-Output artifacts/trial2` for build and package tests.
 
 - To check **data migration** with a previous service build, run `./scripts/Test-SandboxUpgrade.ps1 -PreviousApp artifacts/beta8/Offline/app`. Each version opens the same disposable database, isolated from your installation.
 - To measure **low load**, replace `-Requests 100000 -TraceGc` above with `-Requests 1 -ObserveSeconds 360`. The test reads the paused demo service every six seconds and checks for its first automatic backup.

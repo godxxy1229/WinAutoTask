@@ -2,9 +2,9 @@
 #Requires -RunAsAdministrator
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Release,[ValidateSet('Setup','Offline')][string]$First='Offline',
-    [string]$Previous,[ValidateSet('0.2.0-beta.1','0.2.0-beta.2','0.2.0-beta.3','0.2.0-beta.4','0.2.0-beta.5','0.2.0-beta.8','0.2.0-beta.11')][string]$PreviousVersion,
+    [string]$Previous,[ValidateSet('0.2.0-beta.1','0.2.0-beta.2','0.2.0-beta.3','0.2.0-beta.4','0.2.0-beta.5','0.2.0-beta.8','0.2.0-beta.11','0.2.0-beta.14')][string]$PreviousVersion,
     [ValidateSet('x64','arm64')][string]$Arch='x64',
-    [switch]$CompareStorage,[switch]$AutoUpgrade,
+    [switch]$CompareStorage,[switch]$CheckRuntime,[switch]$AutoUpgrade,
     # Passed to the previous Offline installer as /Storage, then confirmed on the installed files.
     [ValidateSet('lzx','xpress4k','none')][string]$PreviousStorage,
     # Upgrade without /Storage and expect the previous private runtime and mode to stay.
@@ -31,11 +31,12 @@ function Invoke-InstallerCheck([string]$Flavor,[string]$Storage='lzx',[string]$E
     $legacy=$Flavor -eq 'previous'
     $file=if($legacy){(Resolve-Path -LiteralPath $Previous).Path}
         else{(Resolve-Path -LiteralPath (Join-Path $Release "WinAutoTask-$Flavor-$Arch.exe")).Path}
-    $version=if($legacy){$PreviousVersion}else{'0.2.0-beta.14'}
+    $version=if($legacy){$PreviousVersion}else{'0.2.0-beta.17'}
     if((Get-Item $file).VersionInfo.ProductVersion.Trim() -ne $version){throw "Wrong installer version, expected $version"}
     $log=Join-Path $env:RUNNER_TEMP "installer-$Flavor.log"
     Write-Host "Starting $Flavor installation"
     $options='/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /LOG="'+$log+'"'
+    if($CheckRuntime -and $Flavor -eq 'Setup'){$options+=' /DownloadRuntime=yes'}
     # 'default' passes no option. Every other value is explicit, including auto.
     if(!$legacy -and $Flavor -eq 'Offline' -and $Storage -ne 'default'){$options+=" /Storage=$Storage"}
     if($legacy -and $PreviousStorage){$options+=" /Storage=$PreviousStorage"}
@@ -70,10 +71,25 @@ function Invoke-InstallerCheck([string]$Flavor,[string]$Storage='lzx',[string]$E
     if ($status -notmatch 'build=\d+ sqlite=3\.\d+\.\d+'){throw "Missing native platform versions: $status"}
     Write-Host "PASS $Flavor installed paused, service confirmed $status"
 }
-function Unregister-TestInstallation {
+function Unregister-TestInstallation([switch]$WithoutRuntime) {
     $uninstall=Get-ChildItem -LiteralPath $folder -Filter 'unins*.exe' | Select-Object -First 1
-    $p=Start-Process -FilePath $uninstall.FullName -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -WindowStyle Hidden -PassThru
+    $options='/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
+    $extra=@{}
+    if($WithoutRuntime){
+        # Limit host discovery only for the uninstaller and its helper. Keep the live service and SDK intact.
+        $empty=New-Item -Path (Join-Path $env:RUNNER_TEMP ('empty-'+[guid]::NewGuid().ToString('N'))) -ItemType Directory
+        $extra.Environment=@{DOTNET_ROOT=$empty.FullName;DOTNET_ROOT_X64=$empty.FullName;DOTNET_ROOT_ARM64=$empty.FullName;DOTNET_DISABLE_GUI_ERRORS='1'}
+        $trace=Join-Path $env:RUNNER_TEMP 'runtime-uninstall.log'
+        $options+=' /LOG="'+$trace+'"'
+    }
+    $p=Start-Process -FilePath $uninstall.FullName -ArgumentList $options -WindowStyle Hidden -PassThru @extra
     if(!$p.WaitForExit(120000) -or $p.ExitCode -ne 0){throw "Uninstall failed $($p.ExitCode)"}
+    if($WithoutRuntime -and (!(Select-String -LiteralPath $trace -SimpleMatch 'WinAutoTask built-in removal finished') -or
+       !(Test-Path (Join-Path $data 'paused')) -or
+       (Get-ScheduledTask | Where-Object TaskPath -eq '\WinAutoTask\'))){
+        Get-Content -LiteralPath $trace -Tail 40
+        throw 'Expected built-in removal with no scheduled tasks and paused data preserved'
+    }
     Start-Sleep -Seconds 3
     if((Get-Service WinAutoTask -ErrorAction SilentlyContinue) -or (Test-Path (Join-Path $folder 'WinAutoTask.Service.exe')) -or !(Test-Path (Join-Path $data 'state.db'))){throw 'Uninstall did not preserve only data'}
 }
@@ -92,6 +108,11 @@ function Get-TransitionSnapshot {
     if(!$db.Length){throw 'Rollback database is empty'}
     return $copies[0].Name + '/' + (Get-FileHash -LiteralPath $db.FullName).Hash
 }
+if($CheckRuntime){
+    . "$PSScriptRoot\Check-Prerequisite.ps1"
+    Test-RuntimeInstallation
+    return
+}
 if($CompareStorage){
     Invoke-StorageComparison
     Unregister-TestInstallation
@@ -104,7 +125,12 @@ if ($Previous) {
     elseif($AutoUpgrade){ Invoke-InstallerCheck 'Offline' 'auto' 'shared' }
     else{ Invoke-InstallerCheck $First }
     Confirm-Fixture
-    if($PreviousVersion -eq '0.2.0-beta.11'){
+    if($PreviousVersion -eq '0.2.0-beta.14' -and $First -eq 'Setup'){
+        . "$PSScriptRoot\Check-Prerequisite.ps1"
+        Test-BatchReinstall
+        Confirm-Fixture
+    }
+    if($PreviousVersion -in '0.2.0-beta.11','0.2.0-beta.14'){
         $original=Get-TransitionSnapshot
         Invoke-InstallerCheck $First
         Confirm-Fixture
@@ -113,7 +139,7 @@ if ($Previous) {
     }
     if($DefaultUpgrade){ Test-StoragePolicy $PreviousStorage }
     Test-OperationsFixture -Create
-    Write-Output "PASS cross-version upgrade $PreviousVersion to beta.14 ($First)"
+    Write-Output "PASS cross-version upgrade $PreviousVersion to beta.17 ($First)"
     Unregister-TestInstallation
     return
 }

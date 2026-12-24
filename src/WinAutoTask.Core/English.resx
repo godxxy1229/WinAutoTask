@@ -1019,4 +1019,37 @@
   <data name="건너뛸 실행 {0:N0}회" xml:space="preserve"><value>Runs to skip: {0:N0}</value></data>
   <data name="건너뛴 뒤 다음 실행 · {0} · {1}" xml:space="preserve"><value>Next run after skip · {0} · {1}</value></data>
   <data name="건너뛴 뒤 예정된 실행이 없습니다." xml:space="preserve"><value>No runs scheduled after the skip.</value></data>
+  <data name="화면 전원 요청 시간 초과 · 실제 상태 미확인" xml:space="preserve"><value>Display power request timed out · panel state unknown</value></data>
+  <data name="화면 전원 요청 실패 · Windows API 오류" xml:space="preserve"><value>Display power request failed · Windows API error</value></data>
+  <data name="일부 화면만 전원 명령 수락 · 실제 상태 미확인" xml:space="preserve"><value>Only some screens accepted the power command · panel state unknown</value></data>
+  <data name="화면이 전원 명령에 응답하지 않음" xml:space="preserve"><value>Screens did not respond to the power command</value></data>
+  <data name="화면 구성이 승인 때와 달라 실행 보류" xml:space="preserve"><value>Held because the connected screens differ from the approved setup</value></data>
+  <data name="이 창을 닫거나 Esc 키를 누르면 이번 예약이 취소됩니다." xml:space="preserve"><value>Closing this window or pressing Esc cancels this run.</value></data>
+  <data name="‘{0}’ 예약의 이번 실행을 취소했습니다. 예약 자체는 그대로 유지됩니다." xml:space="preserve"><value>This run of “{0}” was canceled. The schedule itself is kept.</value></data>
+  <data name="서비스와 연결이 끊겨 예약이 실행되지 않을 수 있습니다. 자동으로 다시 연결하고 있습니다." xml:space="preserve"><value>The service is disconnected, so schedules may not run. Reconnecting automatically.</value></data>
+  <data name="서비스와 다시 연결되었습니다." xml:space="preserve"><value>Reconnected to the service.</value></data>
+  <data name="화면 상태 미확인" xml:space="preserve"><value>Panel state unknown</value></data>
+  <data name="화면 전원 요청 {0}건 전달 · 실제 화면 상태 미확인" xml:space="preserve"><value>Display power requests sent: {0} · actual panel state unknown</value></data>
+  <data name="WindowexeTaskOnOff도 실행 중입니다. 같은 예약이 있으면 두 번 실행될 수 있습니다." xml:space="preserve"><value>WindowexeTaskOnOff is also running. Matching schedules may run twice.</value></data>
+  <data name="{0} 중단 → {1} 복구 · 약 {2}" xml:space="preserve"><value>Interrupted {0} → recovered {1} · about {2}</value></data>
+  <data name="{0}부터 응답 없음 · 마지막 응답 {1}" xml:space="preserve"><value>No reply since {0} · last reply {1}</value></data>
+  <data name="이 창을 연 뒤 통신 중단이 없습니다." xml:space="preserve"><value>No interruptions since this window opened.</value></data>
+  <data name="통신 복구됨 {0} · 약 {1} 중단" xml:space="preserve"><value>Reconnected {0} · interrupted for about {1}</value></data>
+  <data name="‘화면 상태 미확인’은 Windows에 요청을 전달했지만 실제 화면이 바뀌었는지는 알 수 없다는 뜻입니다. 오류로 세지 않습니다." xml:space="preserve"><value>“Panel state unknown” means that Windows took the request, but the app cannot tell whether the panel changed. It is not counted as an error.</value></data>
+  <data name="기존 WindowexeTaskOnOff가 실행 중입니다" xml:space="preserve"><value>The original WindowexeTaskOnOff is running</value></data>
+  <data name="두 프로그램에 같은 예약이 있으면 두 번 실행될 수 있습니다. 기존 프로그램의 예약을 확인하고 한쪽만 사용하세요. WinAutoTask는 기존 프로그램을 변경하지 않습니다." xml:space="preserve"><value>Schedules that exist in both programs may run twice. Check the schedules in the original program and use only one of them. WinAutoTask does not change the original program.</value></data>
+  <data name="이 창과 서비스의 통신" xml:space="preserve"><value>Connection between this window and the service</value></data>
+  <data name="이 창이 열려 있는 동안 직접 확인한 내용입니다. 트레이의 연결 상태와 다를 수 있습니다." xml:space="preserve"><value>Seen by this window while it was open. The tray app has its own connection, so its state may differ.</value></data>
+  <data name="중복 실행 주의" xml:space="preserve"><value>Possible duplicate runs</value></data>
+  <data name="최근 24시간 · 확인할 오류 없음" xml:space="preserve"><value>Last 24 hours · no errors to check</value></data>
+  <data name="확인했습니다" xml:space="preserve"><value>Got it</value></data>
+  <data name="서비스는 실행 중이지만 응답하지 않습니다. 자동으로 다시 확인합니다." xml:space="preserve"><value>The service is running but not responding. Checking again automatically.</value></data>
+  <data name="아직 재개하지 않았습니다. 열린 창을 닫거나 저장이 끝나면 재개 확인을 표시합니다." xml:space="preserve"><value>Not resumed yet. The resume confirmation appears when the open window closes or the save finishes.</value></data>
+  <data name="아직 중지되지 않았습니다." xml:space="preserve"><value>Not paused yet.</value></data>
+  <data name="아직 중지되지 않았습니다. 열린 창을 닫거나 저장이 끝나면 중지 확인을 표시합니다." xml:space="preserve"><value>Not paused yet. The pause confirmation appears when the open window closes or the save finishes.</value></data>
+  <data name="자동화가 이미 일시 중지되어 있습니다." xml:space="preserve"><value>Automation is already paused.</value></data>
+  <data name="자동화가 일시 중지되어 있지 않습니다." xml:space="preserve"><value>Automation is not paused.</value></data>
+  <data name="중지 요청을 보내지 않았습니다. 서비스 연결과 운영자 권한을 확인한 뒤 다시 시도하세요." xml:space="preserve"><value>The pause request was not sent. Check the service connection and operator access, then try again.</value></data>
+  <data name="확인하는 동안 설정이나 상태가 바뀌어 중지 요청을 보내지 않았습니다. 현재 상태를 확인하세요." xml:space="preserve"><value>The pause request was not sent because the settings or state changed while you were confirming. Check the current state.</value></data>
+  <data name="중지 요청을 처리하고 있습니다. 끝난 뒤 창을 닫으세요." xml:space="preserve"><value>The pause request is being processed. Close the window when it is done.</value></data>
 </root>

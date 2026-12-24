@@ -18,7 +18,7 @@ partial class Program
 {
     static string output = "", suffix = "";
     static bool korean = true;
-    const int TimeLimitSeconds = 150;
+    const int TimeLimitSeconds = 240;
     [STAThread]
     static int Main(string[] args)
     {
@@ -71,10 +71,7 @@ partial class Program
     }
     static void Capture(Window w, string name)
     {
-        w.UpdateLayout();
-        var root = (FrameworkElement)w.Content;
-        var bmp = new RenderTargetBitmap((int)root.ActualWidth, (int)root.ActualHeight, 96, 96, PixelFormats.Pbgra32);
-        bmp.Render(root);
+        var bmp = VisualChecks.Render(w);
         var png = new PngBitmapEncoder();
         png.Frames.Add(BitmapFrame.Create(bmp));
         using var file = File.Create(Path.Combine(output, name + suffix + ".png"));
@@ -553,6 +550,7 @@ partial class Program
     {
         CheckHomeRules();
         CheckHomeText();
+        CheckLinkAndLegacy();
         CheckSettingDifferences();
         await Until(() => w.Connected, 20000, "sandbox engine did not answer within 20 s");
         await Task.Delay(300);
@@ -691,6 +689,8 @@ partial class Program
         await CheckTimeline(w, Send);
         await CheckOperations(w, Send);
         await CheckDraftResumeAndState(w, Send);
+        await CheckTrayRequests(w, Send);
+        await CheckManyCards(w, Send);
         w.Width = 680; w.NavigateTo(0);
         await Task.Delay(400); Capture(w, "compact");
         await Send(new(Operation.Pause) { Version = (await Send(new(Operation.Read))).View!.Data.Version });

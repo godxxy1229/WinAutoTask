@@ -10,6 +10,43 @@ namespace WinAutoTask.UiChecks;
 // The compact 192-dpi render simulates the logical area of a 1920x1080 display at 200%.
 internal static class VisualChecks
 {
+    static WeakReference<Window>? settled;
+    /// <summary>
+    /// The finished frame of a window. The opening transition starts with the Loaded event, so an immediate capture used to
+    /// be partly transparent. This runs pending layout and Loaded work, gives the theme time for its own short transitions,
+    /// ends ours and then rejects any frame that is not opaque.
+    /// </summary>
+    internal static RenderTargetBitmap Render(Window window, int scale = 1)
+    {
+        var root = (FrameworkElement)window.Content;
+        bool first = settled == null || !settled.TryGetTarget(out var last) || last != window;
+        settled = new(window);
+        for (int i = 0; i < (first ? 12 : 2); i++)
+        {
+            window.UpdateLayout();
+            // Timers have a lower priority, so no refresh changes the page here.
+            window.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Loaded);
+            Thread.Sleep(20);
+        }
+        Motion.Finish(window);
+        window.UpdateLayout();
+        int width = (int)(root.ActualWidth * scale), height = (int)(root.ActualHeight * scale);
+        var bitmap = new RenderTargetBitmap(width, height, 96 * scale, 96 * scale, PixelFormats.Pbgra32);
+        bitmap.Render(root);
+        CheckOpaque(bitmap, window.Title);
+        return bitmap;
+    }
+    internal static void CheckOpaque(BitmapSource bitmap, string what)
+    {
+        byte[] pixel = new byte[4];
+        for (int y = 1; y < 16; y++)
+        for (int x = 1; x < 16; x++)
+        {
+            bitmap.CopyPixels(new Int32Rect(bitmap.PixelWidth * x / 16, bitmap.PixelHeight * y / 16, 1, 1), pixel, 4, 0);
+            // Text blending may round an opaque pixel down by a step or two. A running transition is far lower.
+            if (pixel[3] < 250) throw new Exception($"Capture of {what} is not finished: alpha {pixel[3]} at {x}/16, {y}/16");
+        }
+    }
     internal static void Timeline(System.Windows.Controls.Canvas track)
     {
         track.UpdateLayout();
@@ -125,9 +162,7 @@ internal static class VisualChecks
                         name is "Apply" or "ConfirmReplace" && (pos.Y < 0 || pos.Y + e.ActualHeight > root.ActualHeight + 1))
                         throw new InvalidOperationException($"{page} {mode}: clipped {name}");
                 }
-                var bmp = new RenderTargetBitmap((int)Math.Ceiling(root.ActualWidth * scale),
-                    (int)Math.Ceiling(root.ActualHeight * scale), 96 * scale, 96 * scale, PixelFormats.Pbgra32);
-                bmp.Render(root);
+                var bmp = Render(window, scale);
                 var png = new PngBitmapEncoder();
                 png.Frames.Add(BitmapFrame.Create(bmp));
                 using var file = File.Create(Path.Combine(output, $"{page}-{mode}{suffix}.png"));

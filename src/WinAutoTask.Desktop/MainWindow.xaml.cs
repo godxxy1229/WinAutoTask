@@ -32,7 +32,7 @@ public partial class MainWindow : Window
     public bool Connected => connected && model != null;
     public MainWindow(bool demo, int command)
     {
-        this.demo = demo; initial = command;
+        this.demo = demo; initial = command; waiting = IntentOf(command);
         Language = Ui.Xml;
         InitializeComponent();
         foreach (var grid in new[] { List, Log })
@@ -45,7 +45,8 @@ public partial class MainWindow : Window
         SizeChanged += (_, _) => Layout();
         Loaded += LoadedUi;
         undoTimer.Tick += (_, _) => UpdateUndo();
-        Closed += (_, _) => { ready = false; timer.Stop(); undoTimer.Stop(); undo = null; };
+        intentTimer.Tick += (_, _) => IntentTick();
+        Closed += (_, _) => { ready = false; timer.Stop(); undoTimer.Stop(); intentTimer.Stop(); undo = null; };
         Closing += ClosingWithDraft;
         // A minimized window polls every 30 s. Restoring it refreshes at once.
         timer.Tick += async (_, _) =>
@@ -90,7 +91,8 @@ public partial class MainWindow : Window
         await Refresh(true);
         if (!CanRefresh) return;
         timer.Start();
-        if (initial is 2 or 4) NavigateTo(initial);
+        if (waiting != null) ContinueIntent();
+        else if (initial == 2) NavigateTo(initial);
     }
     async Task StartSandbox()
     {
@@ -112,22 +114,18 @@ public partial class MainWindow : Window
     }
     public void NavigateTo(int command)
     {
+        if (IntentOf(command) is { } wanted) { Follow(wanted); return; }
         if (!ready) { initial = command; return; }
-        if (!IsEnabled || OwnedWindows.Count > 0)
-        {
-            if (OwnedWindows.Count > 0) OwnedWindows[0]!.Activate();
-            return;
-        }
+        if (DialogOpen) { TopDialog()?.Activate(); return; }
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Activate();
         SelectPage(PageOf(command));
-        if (command is 2 or 4 && !CanEdit)
+        if (command == 2 && !CanEdit)
         {
             Info(!connected ? T("서비스에 연결된 후 다시 시도하세요.") : T("현재 작업 상태와 운영자 권한을 확인하세요."));
             return;
         }
         if (command == 2 && CanEdit) AddClick(this, new());
-        if (command == 4 && CanEdit) PauseClick(this, new());
     }
     void SelectPage(int i) => ((RadioButton)NavBar.Children[i]).IsChecked = true;
     async void ChangePage(object sender, RoutedEventArgs e)
@@ -141,6 +139,7 @@ public partial class MainWindow : Window
         if (previous != index && model != null)
             Motion.Navigate(panels[index], (RadioButton)NavBar.Children[previous], (RadioButton)sender);
         if (index != 2) page = 0;
+        if (previous != index) HideNote();
         if (index == 3) ShowInstallation();
         else ResetLanguageChoice();
         if (index != 1) { Note(""); MoreActions.IsChecked = false; RuleCards.ItemsSource = null; }
@@ -174,6 +173,8 @@ public partial class MainWindow : Window
         if (totals is { Unknown: > 0 }) counts.Add(T("결과 미확인 {0}건", totals.Unknown));
         IncidentLink.Visibility = VisibleIf(counts.Count > 0);
         IncidentText.Text = counts.Count == 0 ? "" : T("최근 24시간 · {0}   ›", string.Join("  ·  ", counts));
+        // No fault is a different statement from an unknown screen state, so each has its own line.
+        IncidentClear.Visibility = VisibleIf(totals != null && counts.Count == 0);
     }
     bool CanEdit => connected && model?.CanEdit == true && !working;
     bool CanAct => connected && model != null && !working;
@@ -219,6 +220,7 @@ public partial class MainWindow : Window
         {
             if (last.HasValue) message += " · " + T("마지막 응답 {0}", last.Value.ToString("HH:mm:ss", Ui.Culture));
             AutoStatus.Text = NextName.Text = T("확인할 수 없음"); CountInfo.Text = Runtime.Text = ""; NextTime.Text = "—";
+            LinkInfo.Visibility = Visibility.Collapsed;
             ServiceStatus.Text = RailStatus.Text = last == null && connecting ? T("연결 중") : T("연결 끊김");
             RailStatus.ToolTip = StatusDot.ToolTip = RailStatus.Text;
             StatusDot.SetResourceReference(ForegroundProperty, "Alert");
@@ -244,13 +246,18 @@ public partial class MainWindow : Window
     {
         if (!CanRefresh) return;
         await refreshGate.WaitAsync(); refreshing = true;
+        bool answered = false;
         try
         {
             if (!CanRefresh) return;
             int resultFilter = index == 2 ? HistoryFilter.SelectedIndex : 0;
-            var reply = (await Transport.Call(new(Operation.Read) { Page = page, AttentionOnly = resultFilter == 5,
-                Filter = resultFilter is > 0 and <= 4 ? (Outcome)(resultFilter - 1) : null }, demo)).Localized();
+            var read = new Request(Operation.Read) { Page = page, AttentionOnly = resultFilter == 5,
+                Filter = resultFilter is > 0 and <= 4 ? (Outcome)(resultFilter - 1) : null };
+            var reply = (await (Testing && ReadService is { } hook ? hook(read) : Transport.Call(read, demo))).Localized();
             if (!CanRefresh) return;
+            answered = true;
+            link.Answered();
+            ShowLink();
             if (reply.Error == T("권한 없음"))
             {
                 SetConnected(false, T("서비스가 요청을 거부했습니다. 서비스와 앱이 같은 버전인지 확인한 뒤 다시 확인을 누르세요."));
@@ -261,7 +268,7 @@ public partial class MainWindow : Window
             if (reply.Error is { } reason) { SetConnected(false, reason); return; }
             if (reply.View is not { } s) throw new IOException();
             bool changed = model?.Data.Version != s.Data.Version;
-            model = s; vm = new(s); last = DateTime.Now;
+            model = s; vm = new(s); last = DateTime.Now; reads++;
             var d = s.Diagnostics;
             // The banner carries real faults only. Tray and permission states become the Home next step.
             SetConnected(true, string.Join("\n", vm.Warnings));
@@ -274,6 +281,10 @@ public partial class MainWindow : Window
             StatusDot.SetResourceReference(ForegroundProperty, vm.CheckingWindows ? "Blue" : "Good");
             RailStatus.ToolTip = StatusDot.ToolTip = rail + "\n" + T("마지막 응답 {0}", last.Value.ToString("HH:mm:ss", Ui.Culture));
             Runtime.Text = vm.Uptime;
+            LinkInfo.Text = link.Summary;
+            LinkInfo.Visibility = VisibleIf(LinkInfo.Text.Length > 0);
+            CheckLegacy();
+            ExpireNote();
             bool monitorOnly = d?.Mode == "MonitorOnly", needsOperator = d?.Mode is "NeedsOperator" or "Protected" or "Recovering";
             AutoStatus.Text = s.ClockHold ? T("시각 확인 필요") : s.Data.Paused ? (s.Issues.Any(i => i != T("Windows 예약 대조 중")) ? T("중지 확인 필요") :
                 vm.CheckingWindows ? T("Windows 예약 대조 중") : T("일시 중지")) :
@@ -317,6 +328,13 @@ public partial class MainWindow : Window
             MoreToday.Visibility = VisibleIf(vm.MoreToday > 0);
             MoreToday.Content = vm.MoreToday > 0 ? T("외 {0}건 보기", vm.MoreToday) : "";
             Bind(Recent, vm.Recent);
+            // Only the unfiltered first page holds the latest runs.
+            if (resultFilter == 0 && page == 0)
+            {
+                ScreenInfo.Text = vm.ScreenNote;
+                ScreenInfo.Visibility = VisibleIf(ScreenInfo.Text.Length > 0);
+            }
+            LogScreens.Visibility = VisibleIf(s.History.Any(Dashboard.ScreenUnknown));
             if (force || changed || Log.ItemsSource is not Entry[] old || !old.SequenceEqual(s.History)) Log.ItemsSource = s.History;
             NoIncidents.Visibility = VisibleIf(resultFilter == 5 && page == 0 && s.History.Length == 0);
             // The service keeps at most 500 entries, 50 per page, so page 10 is the last one.
@@ -339,8 +357,27 @@ public partial class MainWindow : Window
             viewVersion = s.Data.Version;
             Controls();
         }
-        catch (Exception) { if (CanRefresh) SetConnected(false, T("서비스와 연결할 수 없습니다. 설치 및 실행 상태를 확인하세요.")); }
+        catch (Exception)
+        {
+            if (!CanRefresh) return;
+            // A problem while showing a received answer is not an interruption.
+            if (!answered) link.Failed();
+            ShowLink();
+            SetConnected(false, Unreachable());
+        }
         finally { refreshing = false; refreshGate.Release(); }
+    }
+    LinkHistory link = new();
+    void ShowLink() => LinkDetail.Text = link.Details;
+    /// <summary>A running service that does not answer needs patience. A stopped one needs a different action.</summary>
+    string Unreachable()
+    {
+        try
+        {
+            if (!demo && Transport.ServicePid() > 0) return T("서비스는 실행 중이지만 응답하지 않습니다. 자동으로 다시 확인합니다.");
+        }
+        catch (Exception) { }
+        return T("서비스와 연결할 수 없습니다. 설치 및 실행 상태를 확인하세요.");
     }
     static string ModeName(string mode) => mode switch
     {
@@ -414,8 +451,10 @@ public partial class MainWindow : Window
             foreach (var column in List.Columns) column.Visibility = VisibleIf((column == OccurrenceColumn) == timeline);
             List.HeadersVisibility = timeline ? DataGridHeadersVisibility.None : DataGridHeadersVisibility.Column;
             List.RowHeight = timeline ? 64 : 46;
-            List.MaxHeight = timeline ? double.PositiveInfinity : 480;
         }
+        // A long timeline scrolls inside its own list, so only the visible rows are built.
+        double tall = !timeline ? 480 : rows.Length > CardPanel.BuildAll ? 640 : double.PositiveInfinity;
+        if (List.MaxHeight != tall) List.MaxHeight = tall;
         BulkGroup.Visibility = VisibleIf(!timeline);
         List.CanUserSortColumns = !timeline;
         updatingRows = true;
@@ -628,7 +667,7 @@ public partial class MainWindow : Window
         {
             case "tray": await StartTray(); break;
             case "access": RetryClick(sender, e); break;
-            case "resume": PauseClick(sender, e); break;
+            case "resume": if (CanEdit) await ResumeWithPreview(); break;
             case "locked": await Refresh(true); break;
             case "screen":
                 // The editor holds the screen test and the approval. Opening it approves nothing.
@@ -686,6 +725,8 @@ public partial class MainWindow : Window
             WindowStartupLocation = WindowStartupLocation.Manual,
             Left = Left, Top = Top, Width = Width, Height = Height
         };
+        next.waiting ??= waiting;
+        next.link = link;
         Application.Current.MainWindow = next;
         next.Show();
         if (WindowState == WindowState.Maximized) next.WindowState = WindowState.Maximized;

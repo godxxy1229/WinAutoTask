@@ -19,6 +19,11 @@ public static class AgentMessages
         ScreenNoReply = "지정 화면이 전원 명령에 응답하지 않음";
     // After 0.2.0-beta.14. Earlier versions clicked another pixel for this coordinate, so an operator has to confirm it first.
     public const string ClickScale = "배율이 다른 화면의 클릭 좌표 확인 필요 · 실행 보류";
+    // 0.2.0-beta.17. Panel means that Windows took the request and only the panel is unknown. These say that the request itself
+    // failed, timed out or reached some screens only, or that the approved set of screens is no longer the connected one.
+    public const string PanelTimeout = "화면 전원 요청 시간 초과 · 실제 상태 미확인", PanelFailed = "화면 전원 요청 실패 · Windows API 오류",
+        PanelPartial = "일부 화면만 전원 명령 수락 · 실제 상태 미확인", ScreensNoReply = "화면이 전원 명령에 응답하지 않음",
+        LayoutChanged = "화면 구성이 승인 때와 달라 실행 보류";
 
     // Stable storage code for every agent reason. Reasons in I18n.cs starts from this table.
     public static readonly FrozenDictionary<string, string> Codes = new Dictionary<string, string>
@@ -29,7 +34,9 @@ public static class AgentMessages
         ["sound_off"] = SoundOff, ["volume_muted"] = VolumeMuted, ["volume_unconfirmed"] = VolumeUnconfirmed,
         ["running"] = Running, ["exited"] = Exited, ["exit_error"] = ExitError, ["launch_unverified"] = LaunchUnverified,
         ["keep_display"] = KeepDisplay, ["screen_approval"] = ScreenApproval, ["screen_missing"] = ScreenMissing,
-        ["screen_no_reply"] = ScreenNoReply, ["click_scale"] = ClickScale
+        ["screen_no_reply"] = ScreenNoReply, ["click_scale"] = ClickScale,
+        ["panel_timeout"] = PanelTimeout, ["panel_failed"] = PanelFailed, ["panel_partial"] = PanelPartial,
+        ["screens_no_reply"] = ScreensNoReply, ["layout_changed"] = LayoutChanged
     }.ToFrozenDictionary(StringComparer.Ordinal);
     // The service accepts only these texts from a Report.
     public static readonly FrozenSet<string> All = Codes.Values.ToFrozenSet(StringComparer.Ordinal);
@@ -44,6 +51,13 @@ public static class AgentMessages
         long idle = Planner.IdleDelta(unchecked((uint)now), lastInput);
         return boundary >= 0 && now >= boundary && idle <= now && idle >= now - boundary;
     }
+
+    // Result of the power request that is broadcast to every window. returned is false when SendMessageTimeout gave 0.
+    // A returned call proves nothing about the panel. After a timeout some windows may already have acted on the request,
+    // so it is unconfirmed as well. Any other error, including an unexplained 0, is a failure. No outcome is sent again.
+    public const int TimeoutError = 1460;
+    public static Result Power(bool returned, int error) =>
+        returned ? Result.Unknown(Panel) : error == TimeoutError ? Result.Unknown(PanelTimeout) : Result.Fail(PanelFailed);
 
     // Accepted means Windows took the request. Shown means the shell reported the banner on screen.
     // Focus assist, a full-screen app or a newer notification leave the request accepted but not shown.

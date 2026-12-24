@@ -65,7 +65,7 @@ public partial class MainWindow
         {
             var preview = PreviewOf(view);
             bool risky = view.Data.Rules.Any(r => r.Enabled);
-            var message = ResumeMessage(view, preview, round > 0);
+            var message = ResumeMessage(view, preview, round > 0) + (risky ? LegacyWarning : "");
             if (view.Diagnostics?.Mode == "MonitorOnly")
             {
                 var ok = new CheckBox { Content = new TextBlock

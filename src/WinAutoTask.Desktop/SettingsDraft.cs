@@ -183,7 +183,10 @@ public partial class MainWindow
     }
     void ClosingWithDraft(object? sender, CancelEventArgs e)
     {
-        if (reopening || closeChecked || !ready || Dispatcher.HasShutdownStarted || !SettingsDirty) return;
+        if (reopening || !ready || Dispatcher.HasShutdownStarted) return;
+        // A pause the user asked for comes first, also after the draft question was already answered.
+        if (HoldsPause()) { e.Cancel = true; closeChecked = false; return; }
+        if (closeChecked || !SettingsDirty) return;
         e.Cancel = true;
         Dispatcher.InvokeAsync(async () =>
         {

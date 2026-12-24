@@ -41,15 +41,25 @@ public sealed class SetupRecoveryTests : IDisposable
         public override void ClosePrograms() { if (CloseError != null) throw CloseError; }
     }
 
+    sealed class FakeObserver(SetupLayout layout, FakeMachine machine) : SetupObserver(layout)
+    {
+        public string? ServiceWord;
+        public Exception? Error;
+        public override string Service() => Error != null ? throw Error : ServiceWord ?? (!machine.Registered ? "absent" : machine.Active ? "running" : "stopped");
+        public override string Tasks() => machine.TasksReady ? "ready" : "disabled";
+    }
+
     readonly DirectoryInfo root = Directory.CreateTempSubdirectory("wat-recovery-");
     readonly SetupLayout layout;
     readonly FakeMachine machine;
+    readonly FakeObserver observer;
     string State => Path.Combine(layout.DataDirectory, "state.db");
 
     public SetupRecoveryTests()
     {
-        layout = new(Path.Combine(root.FullName, "app"), Path.Combine(root.FullName, "data"));
+        layout = new(Path.Combine(root.FullName, "app"), Path.Combine(root.FullName, "data")) { LockGrace = TimeSpan.FromMilliseconds(50) };
         machine = new(layout);
+        observer = new(layout, machine);
         Directory.CreateDirectory(layout.AppDirectory);
         Directory.CreateDirectory(layout.DataDirectory);
         File.WriteAllText(layout.ServiceExe, "old");
@@ -65,7 +75,7 @@ public sealed class SetupRecoveryTests : IDisposable
     void Step(string verb)
     {
         var log = new SetupLog(layout);
-        try { new SetupWorkflow(layout, log, machine).Run(SetupCommand.Parse([verb])!); }
+        try { new SetupWorkflow(layout, log, machine, observer).Run(SetupCommand.Parse([verb])!); }
         finally { log.Flush(); }
     }
     string[] Results() => !File.Exists(layout.LogFile) ? [] : File.ReadAllLines(layout.LogFile)
@@ -84,7 +94,274 @@ public sealed class SetupRecoveryTests : IDisposable
         Assert.Equal("schedules", File.ReadAllText(State));
         Assert.Equal(SetupLayout.PauseReason, File.ReadAllText(layout.PauseMarker));
         Assert.True(machine.Active && machine.TasksReady);
-        Assert.Empty(Directory.GetDirectories(layout.BackupRoot));
+        Assert.False(Directory.Exists(layout.BackupRoot));
+    }
+
+    string LastState() => File.ReadAllLines(layout.LogFile).Last(l => l.Contains(" State: ", StringComparison.Ordinal)).Split(" State: ")[1];
+    string[] Changed() => Directory.GetDirectories(layout.BackupRoot).Where(d => SetupLayout.IsChangedDataName(Path.GetFileName(d))).Order(StringComparer.Ordinal).ToArray();
+    static string Kept(string folder) => File.ReadAllText(Path.Combine(folder, "Data", "state.db"));
+
+    [Theory]
+    [InlineData("WinAutoTask.Service.exe")]
+    [InlineData("WinAutoTask.Agent.exe")]
+    [InlineData("README.md")]
+    public void FileOpenForReadingStopsTheUpdateBeforeAnythingIsReplaced(string name)
+    {
+        File.WriteAllText(Path.Combine(layout.AppDirectory, "README.md"), "old text");
+        // Copying this file works. Only deleting it fails.
+        using (File.Open(Path.Combine(layout.AppDirectory, name), FileMode.Open, FileAccess.Read, FileShare.Read))
+            Assert.ThrowsAny<IOException>(() => Step("prepare"));
+        Assert.Equal("Result: app=unchanged service=running automation=paused before=running cause=file-locked", Assert.Single(Results()));
+        Assert.Equal("service=running tasks=ready recovery=complete", LastState());
+        Assert.Equal("old", File.ReadAllText(layout.ServiceExe));
+        Assert.Equal("old agent", File.ReadAllText(layout.AgentExe));
+        Assert.Equal("old text", File.ReadAllText(Path.Combine(layout.AppDirectory, "README.md")));
+        Assert.Equal("schedules", File.ReadAllText(State));
+        Assert.False(Directory.Exists(layout.BackupRoot));
+        // The same setup works once the file is free.
+        Step("prepare");
+        Assert.NotNull(SetupBackup.Pending(layout));
+    }
+
+    [Fact]
+    public void LoadedProgramStopsTheUpdateBeforeAnythingIsReplaced()
+    {
+        File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), layout.DesktopExe);
+        using var running = SetupProcessTests.Start(layout.DesktopExe, "");
+        try
+        {
+            var error = Assert.ThrowsAny<IOException>(() => Step("prepare"));
+            Assert.Contains("(" + running.Id + ")", error.Message);
+        }
+        finally { SetupProcessTests.End(running); }
+        Assert.Equal("Result: app=unchanged service=running automation=paused before=running cause=file-locked", Assert.Single(Results()));
+        Assert.True(File.Exists(layout.AgentExe) && File.Exists(layout.ServiceExe) && File.Exists(layout.DesktopExe));
+        Assert.Null(SetupBackup.Pending(layout));
+    }
+
+    [Fact]
+    public void LockThatAppearsDuringReplacementStillAllowsRecovery()
+    {
+        using (File.Open(layout.ServiceExe, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            // The lock came after the check: the agent is gone and the service program stays.
+            Assert.ThrowsAny<IOException>(() => SetupBackup.Create(layout, true, DateTime.UtcNow, "running"));
+            Assert.False(File.Exists(layout.AgentExe));
+            Assert.NotNull(SetupBackup.Pending(layout));
+            machine.Active = machine.TasksReady = false;
+            Step("rollback");
+        }
+        Assert.Equal("Result: app=restored service=running automation=paused before=running cause=stopped", Assert.Single(Results()));
+        Assert.Equal("service=running tasks=ready recovery=complete", LastState());
+        Assert.Equal("old", File.ReadAllText(layout.ServiceExe));
+        Assert.Equal("old agent", File.ReadAllText(layout.AgentExe));
+        Assert.Empty(Changed());
+        Assert.Null(SetupBackup.Pending(layout));
+    }
+
+    [Fact]
+    public void LockedNewProgramReportsTheRealStateAndRecoversOnRetry()
+    {
+        Step("prepare");
+        File.WriteAllText(layout.ServiceExe, "new");
+        File.WriteAllText(Path.Combine(layout.AppDirectory, "added.dll"), "new");
+        using (File.Open(layout.ServiceExe, FileMode.Open, FileAccess.Read, FileShare.Read))
+            Assert.ThrowsAny<Exception>(() => Step("rollback"));
+        Assert.Equal("Result: app=unverified service=stopped automation=paused before=running cause=stopped", Assert.Single(Results()));
+        Assert.Equal("service=stopped tasks=disabled recovery=pending", LastState());
+        // Everything that was free is already back.
+        Assert.Equal("old agent", File.ReadAllText(layout.AgentExe));
+        Assert.False(File.Exists(Path.Combine(layout.AppDirectory, "added.dll")));
+        Step("rollback");
+        Assert.Equal("Result: app=restored service=running automation=paused before=running cause=stopped", Results()[^1]);
+        Assert.Equal("service=running tasks=ready recovery=complete", LastState());
+        Assert.Equal("old", File.ReadAllText(layout.ServiceExe));
+    }
+
+    [Fact]
+    public void DataChangedAfterAnInterruptedUpdateIsKeptBeforeTheRetry()
+    {
+        Step("prepare");
+        // Power loss. The schedules are edited before setup runs again.
+        File.WriteAllText(State, "edited later");
+        File.WriteAllText(State + "-wal", "newest edit");
+        Step("prepare");
+        Assert.Equal("schedules", File.ReadAllText(State));
+        Assert.False(File.Exists(State + "-wal"));
+        var copy = Assert.Single(Changed());
+        Assert.Equal("edited later", Kept(copy));
+        Assert.Equal("newest edit", File.ReadAllText(Path.Combine(copy, "Data", "state.db-wal")));
+        Assert.Equal(SetupLayout.PauseReason, File.ReadAllText(Path.Combine(copy, "Data", "paused")));
+        Assert.Contains(File.ReadAllLines(layout.LogFile), l => l.Contains("changed data was kept", StringComparison.Ordinal) && l.EndsWith(Path.GetFileName(copy), StringComparison.Ordinal));
+        // It survives the rest of the update, and a later one.
+        Upgrade("0.2.0-beta.15");
+        Assert.Equal("edited later", Kept(Assert.Single(Changed())));
+    }
+
+    [Fact]
+    public void RepeatedRecoveryKeepsEachChangeOnce()
+    {
+        Step("prepare");
+        File.WriteAllText(State, "first edit");
+        for (int i = 0; i < 2; i++)
+        {
+            using (File.Open(State, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                Assert.ThrowsAny<IOException>(() => Step("rollback"));
+            Assert.Equal("first edit", Kept(Assert.Single(Changed())));
+            Assert.Equal("first edit", File.ReadAllText(State));
+        }
+        File.WriteAllText(State, "second edit");
+        Step("rollback");
+        Assert.Equal(["first edit", "second edit"], Changed().Select(Kept).Order());
+        Assert.Equal("schedules", File.ReadAllText(State));
+        Assert.DoesNotContain(Directory.GetDirectories(layout.BackupRoot), d => d.EndsWith(".tmp", StringComparison.Ordinal));
+    }
+
+    void FailedRollback()
+    {
+        using (File.Open(State, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            Assert.ThrowsAny<IOException>(() => Step("rollback"));
+        Assert.NotNull(SetupBackup.Pending(layout));
+    }
+
+    [Fact]
+    public void FinishedRecoveriesKeepOnlyTheNewestChange()
+    {
+        Assert.Equal(1, SetupLayout.KeptChangedData);
+        for (int i = 0; i < 3; i++)
+        {
+            Step("prepare");
+            File.WriteAllText(State, "edit " + i);
+            Step("rollback");
+            Assert.Equal("edit " + i, Kept(Assert.Single(Changed())));
+        }
+        // A recovery without any change leaves the copy alone.
+        Step("prepare");
+        Step("rollback");
+        Assert.Equal("edit 2", Kept(Assert.Single(Changed())));
+    }
+
+    [Fact]
+    public void UnfinishedRecoveryRemovesNoEarlierCopy()
+    {
+        Step("prepare");
+        File.WriteAllText(State, "earlier update");
+        Step("rollback");
+        // The clock was ahead when that copy was made.
+        Directory.Move(Assert.Single(Changed()), Path.Combine(layout.BackupRoot, "changed-29990101T000000Z"));
+        Step("prepare");
+        File.WriteAllText(State, "this update");
+        // Left by an attempt that ended while copying. It must never count as a copy.
+        Directory.CreateDirectory(Path.Combine(layout.BackupRoot, "changed.tmp", "Data"));
+        File.WriteAllText(Path.Combine(layout.BackupRoot, "changed.tmp", "Data", "state.db"), "half");
+        FailedRollback();
+        FailedRollback();
+        Assert.Equal(["earlier update", "this update"], Changed().Select(Kept).Order());
+        Step("rollback");
+        Assert.Equal("this update", Kept(Assert.Single(Changed())));
+    }
+
+    [Fact]
+    public void FirstCopyOfOneRecoveryIsNeverReplaced()
+    {
+        Step("prepare");
+        File.WriteAllText(State, "user edits");
+        FailedRollback();
+        var first = Assert.Single(Changed());
+        // The recovery stopped halfway, and a restart created an empty database each time.
+        foreach (var text in new[] { "empty 1", "empty 2" })
+        {
+            File.Delete(State);
+            File.WriteAllText(State, text);
+            FailedRollback();
+            Assert.Equal("user edits", Kept(first));
+        }
+        Assert.Equal(3, Changed().Length);
+        // The next setup repairs the update first and then continues with its own backup.
+        Step("prepare");
+        Assert.Equal("schedules", File.ReadAllText(State));
+        Assert.Equal(["empty 2", "user edits"], Changed().Select(Kept).Order());
+        Assert.Equal("user edits", Kept(first));
+        // A canceled update after that has its own backup and no new change.
+        Step("rollback");
+        Assert.Equal("user edits", Kept(first));
+    }
+
+    [Fact]
+    public void UnreadableDataIsNeverOverwritten()
+    {
+        Step("prepare");
+        File.WriteAllText(State, "edited later");
+        using (File.Open(State, FileMode.Open, FileAccess.Read, FileShare.None))
+            Assert.ThrowsAny<IOException>(() => Step("rollback"));
+        Assert.Equal("edited later", File.ReadAllText(State));
+        Assert.NotNull(SetupBackup.Pending(layout));
+    }
+
+    [Fact]
+    public void ResultFollowsTheObservedServiceState()
+    {
+        Step("prepare");
+        observer.ServiceWord = "stopping";
+        Step("rollback");
+        Assert.Contains(" service=stopping ", Assert.Single(Results()));
+        observer.Error = new Win32Exception(5);
+        Step("prepare");
+        Step("rollback");
+        Assert.Contains(" service=unverified ", Results()[^1]);
+    }
+
+    // Reading fails, while the folder still allows the file to be replaced.
+    static void DenyReading(string path, bool deny)
+    {
+        using var user = System.Security.Principal.WindowsIdentity.GetCurrent();
+        var rule = new System.Security.AccessControl.FileSystemAccessRule(user.User!, System.Security.AccessControl.FileSystemRights.ReadData,
+            System.Security.AccessControl.AccessControlType.Deny);
+        var file = new FileInfo(path);
+        var acl = file.GetAccessControl();
+        if (deny) acl.AddAccessRule(rule); else acl.RemoveAccessRule(rule);
+        file.SetAccessControl(acl);
+    }
+
+    [Fact]
+    public void RecoveryReplacesAProgramFileThatCannotBeRead()
+    {
+        Step("prepare");
+        File.WriteAllText(layout.AgentExe, "new agent");
+        DenyReading(layout.AgentExe, true);
+        Assert.Throws<UnauthorizedAccessException>(() => File.ReadAllText(layout.AgentExe));
+        Step("rollback");
+        Assert.Equal("Result: app=restored service=running automation=paused before=running cause=stopped", Assert.Single(Results()));
+        Assert.Equal("old agent", File.ReadAllText(layout.AgentExe));
+        Assert.Contains(File.ReadAllLines(layout.LogFile), l => l.Contains("could not be checked. Continuing the recovery. UnauthorizedAccessException", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void PreparationStopsWhenAProgramFileCannotBeChecked()
+    {
+        DenyReading(layout.AgentExe, true);
+        Assert.Throws<UnauthorizedAccessException>(() => Step("prepare"));
+        Assert.Equal("Result: app=unchanged service=running automation=paused before=running cause=access-denied", Assert.Single(Results()));
+        Assert.False(Directory.Exists(layout.BackupRoot));
+        DenyReading(layout.AgentExe, false);
+        Assert.Equal("old agent", File.ReadAllText(layout.AgentExe));
+        Assert.Equal("old", File.ReadAllText(layout.ServiceExe));
+    }
+
+    [Fact]
+    public void UnreadableBackupFileLeavesTheCurrentProgramInPlace()
+    {
+        Step("prepare");
+        File.WriteAllText(layout.AgentExe, "new agent");
+        var copy = Path.Combine(SetupBackup.Pending(layout)!.AppCopy, "WinAutoTask.Agent.exe");
+        DenyReading(copy, true);
+        Assert.Throws<UnauthorizedAccessException>(() => Step("rollback"));
+        Assert.Equal("new agent", File.ReadAllText(layout.AgentExe));
+        Assert.Equal("old", File.ReadAllText(layout.ServiceExe));
+        Assert.NotNull(SetupBackup.Pending(layout));
+        DenyReading(copy, false);
+        Step("rollback");
+        Assert.Equal("old agent", File.ReadAllText(layout.AgentExe));
     }
 
     [Theory]
@@ -121,6 +398,7 @@ public sealed class SetupRecoveryTests : IDisposable
     public void FailedRollbackKeepsPauseEvenWhenTheLiveDatabaseCannotBeDeleted()
     {
         Step("prepare");
+        File.WriteAllText(State, "written by the new version");
         using (File.Open(State, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
             Assert.ThrowsAny<IOException>(() => Step("rollback"));
         Assert.Equal(SetupLayout.PauseReason, File.ReadAllText(layout.PauseMarker));

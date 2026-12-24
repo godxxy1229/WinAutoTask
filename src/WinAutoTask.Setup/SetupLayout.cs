@@ -19,6 +19,14 @@ public sealed record SetupLayout(string AppDirectory, string DataRoot)
     /// <summary>File in the data folder that names the newest version that may have written it.</summary>
     public const string DataVersionName = "data-version";
     public const int KeptBackups = 1;
+    /// <summary>
+    /// Copies of data that changed after a backup, counted once a recovery has finished. The first copy of that
+    /// recovery is always kept as well, so repeated attempts cannot replace it.
+    /// </summary>
+    public const int KeptChangedData = 1;
+
+    /// <summary>How long setup waits for another program to release an installed file.</summary>
+    public TimeSpan LockGrace { get; init; } = TimeSpan.FromSeconds(10);
 
     /// <summary>SCM recovery: reset after one day, restart after 5, 30 and 120 seconds.</summary>
     public static readonly TimeSpan RecoveryReset = TimeSpan.FromDays(1);
@@ -92,4 +100,8 @@ public sealed record SetupLayout(string AppDirectory, string DataRoot)
     /// </summary>
     public static bool IsPreviousDataName(string name) =>
         System.Text.RegularExpressions.Regex.IsMatch(name, @"^previous-[0-9A-Za-z.-]+-\d{8}T\d{6}Z(-\d+)*$");
+
+    /// <summary>Data that changed after a backup, kept before that backup was restored. No setup may match it as a backup.</summary>
+    public static bool IsChangedDataName(string name) =>
+        System.Text.RegularExpressions.Regex.IsMatch(name, @"^changed-\d{8}T\d{6}Z(-\d+)?$");
 }

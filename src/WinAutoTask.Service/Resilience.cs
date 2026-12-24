@@ -93,10 +93,37 @@ public sealed partial class Coordinator
             else if(lowDisk && available>=500L*1024*1024){lowDisk=false;nextProbe=0;}
         }
     }
+    // An I/O failure can leave the connection unusable even when the file is healthy.
+    // Never retry by creating a fresh DB. A different profile or pause marker requires review.
+    int reopenAttempts;
+    bool reopen;
+    void RequestReopen()
+    {
+        if (fault || store.Unavailable || store.Uncertain || reopenAttempts >= 3)
+        {
+            Protect(false);
+            return;
+        }
+        if (reopen) return;
+        DropRecovery();
+        transient = reopen = true;
+        nextProbe = awake() + 1000;
+        Audit.Log("Storage: retrying existing database");
+        Reconcile();
+    }
+    internal void StorageError(IOException error)
+    {
+        lock (gate)
+        {
+            if (error.HResult is unchecked((int)0x80070020) or unchecked((int)0x80070021)) RequestReopen();
+            else Protect(false);
+        }
+    }
     public void StorageError(SqliteException e)
     {
         lock(gate)
         {
+            if (e.SqliteErrorCode is 10 or 14 && !store.Unavailable) { RequestReopen(); return; }
             if (e.SqliteErrorCode is 5 or 6 && !store.Unavailable &&
                 (pauseRequested || File.Exists(Path.Combine(store.Root,"paused")) == State.Paused))
             {
@@ -140,6 +167,25 @@ public sealed partial class Coordinator
     {
         if(!transient || lowDisk || awake()<nextProbe)return false;
         nextProbe=awake()+5000;
+        if (reopen)
+        {
+            if (++reopenAttempts > 3) { Protect(false); return false; }
+            try
+            {
+                if (!store.ReopenExisting()) { Protect(false); return false; }
+                reopen = false;
+            }
+            catch (SqliteException e) when (e.SqliteErrorCode is 5 or 6 or 10 or 14)
+            {
+                if (reopenAttempts >= 3) Protect(false);
+                return false;
+            }
+            catch (IOException)
+            {
+                if (reopenAttempts >= 3) Protect(false);
+                return false;
+            }
+        }
         if (restricted && !store.Limited)
         {
             try { store.Restrict(); }
@@ -180,16 +226,30 @@ public sealed partial class Coordinator
             return false;
         }
         if(!store.Probe()) { Protect(false); return false; }
+        store.FlushResults();
         var time=Now;
         long run=awake(),up=uptime();
         // The PC can also suspend while the writes above wait.
         ObserveWake(time);
         ObserveRollback(time, recovering: true);
         if(highWater==null && time>cursor)Missed(cursor,time,"서비스 또는 시계 공백");
+        // The same test as the scheduling loop, which could not finish its own check when a write failed right after a wake.
+        // clockSample and lastAwake are always taken together, and a failed pass changes neither.
+        bool gap = Math.Abs((time - clockSample).TotalMilliseconds - (run - lastAwake)) > 1200;
         foreach(var (id,j) in pending.ToArray())
+        {
+            // A power warning never outlives a sleep or a clock change, because nobody may be there to cancel it.
+            if (gap && j.Prompt && !j.Sent && j.Work == null) { Complete(id, Result.Skip("복귀 후 만료")); continue; }
+            // A brief contention need not discard a future, still undelivered deferred job.
+            // Never replay a delivery or bypass a prompt that has already been shown.
+            if (!fault && !restricted && !State.Paused && highWater == null && !j.Canceled &&
+                !j.Sent && j.Work == null && j.Target.AddSeconds(j.Prompt ? -60 : 0) > time &&
+                State.Rules.Any(r => r.Id == j.O.Rule.Id && DisplayDelay.SameWork(j.O.Rule, r))) continue;
             Complete(id,j.Sent||j.Work!=null?Result.Unknown("중단 후 결과 미확인"):Result.Skip("서비스 또는 시계 공백"));
+        }
         fault=transient=false;
         attempts=0;
+        reopenAttempts=0;
         if (highWater==null) store.RecordRecovery(time);
         ContinueRecovery(time,up);
         Anchor(time);
@@ -223,7 +283,7 @@ public sealed partial class Coordinator
                         if (!afterBoot.Contains(r.Id))
                             delay = Math.Min(delay, r.Minutes * 60000L - (up ??= uptime()));
                     }
-                    else if (!blocked && Eligible(r)) delay = Math.Min(delay, 250);
+                    else if (r.Trigger == Trigger.Idle && !blocked && Eligible(r)) delay = Math.Min(delay, 250);
                 }
                 return (int)Math.Clamp(delay, 50, 1000);
             }
@@ -247,7 +307,8 @@ public sealed partial class Coordinator
     {
         try{Tick();}
         catch(SqliteException e){StorageError(e);}
-        catch(Exception e)when(e is IOException or UnauthorizedAccessException){StopOnFault();}
+        catch(IOException e){StorageError(e);}
+        catch(UnauthorizedAccessException){StopOnFault();}
     }
     Diagnostics Metrics(bool op)
     {
@@ -309,6 +370,7 @@ public sealed partial class Coordinator
             zoneCheck=default;
             highWater=null;
             Anchor(Now);DropRecovery();
+            reopen=false;reopenAttempts=0;
             replies.Clear();replyOrder.Clear();afterBoot.Clear();idleEpoch.Clear();notices.Clear();announced.Clear();
             Rebuild();Reconcile();
             Audit.Log("Backup restored paused");

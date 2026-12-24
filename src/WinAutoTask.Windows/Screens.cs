@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -11,10 +13,27 @@ public static class Screens
     [DllImport("kernel32.dll")] static extern uint SetThreadExecutionState(uint flags);
     public static Result Request(bool on)
     {
+        long began = Stopwatch.GetTimestamp();
         if (on) SetThreadExecutionState(2);
-        SendMessageTimeoutW(0xffff, 0x0112, 0xf170, on ? -1 : 2, 0x02 | 0x20, 500, out _);
-        return Result.Unknown(AgentMessages.Panel);
+        // The 500 ms limit applies to each window, so the whole call can take much longer. The runtime clears the last error first.
+        bool returned = SendMessageTimeoutW(0xffff, 0x0112, 0xf170, on ? -1 : 2, 0x02 | 0x20, 500, out _) != 0;
+        int error = returned ? 0 : Marshal.GetLastPInvokeError();
+        var result = AgentMessages.Power(returned, error);
+        Note("all", returned ? "sent" : error == AgentMessages.TimeoutError ? "timeout" : "failed", error, began);
+        return result;
     }
+
+    // Receives one short code for a power request that failed or was slow. The tray connects its own log.
+    public static Action<string>? Diagnostic { get; set; }
+    public const int SlowMs = 1000;
+    // Fixed words, a Windows error number and the elapsed time. Never a screen name or ID. Null when there is nothing to report.
+    public static string? Describe(string scope, string outcome, int error, double ms) => outcome == "sent" && ms < SlowMs ? null :
+        string.Create(CultureInfo.InvariantCulture, $"display-{scope}:{outcome}:{error}:{ms / 1000:0.0}s");
+    static void Note(string scope, string outcome, int error, long began)
+    {
+        if (Diagnostic is { } write && Describe(scope, outcome, error, Stopwatch.GetElapsedTime(began).TotalMilliseconds) is { } code) write(code);
+    }
+
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     struct DisplayDevice
     {
@@ -53,27 +72,29 @@ public static class Screens
     [DllImport("dxva2.dll")] static extern bool DestroyPhysicalMonitor(nint handle);
     [DllImport("dxva2.dll")] static extern bool SetVCPFeature(nint mon, byte feature, uint value);
     [DllImport("dxva2.dll")] static extern bool GetVCPFeatureAndVCPFeatureReply(nint mon, byte feature, out int type, out uint value, out uint maximum);
+    // Exit codes of the display helper. 3 is taken by a caller that is not the service account.
+    public enum HelperExit { Sent = 0, NoReply = 2, Missing = 4, LayoutChanged = 5, Partial = 6 }
     // Called only in a bounded child for an operator-verified topology with reversible D6 power modes.
-    public static bool VerifiedPower(string expectedId, bool on)
+    public static HelperExit VerifiedPower(string expectedId, bool on)
     {
-        if (string.IsNullOrWhiteSpace(expectedId) || Fingerprint() != expectedId) return false;
+        if (string.IsNullOrWhiteSpace(expectedId) || Fingerprint() != expectedId) return HelperExit.LayoutChanged;
         var monitors = new List<nint>();
-        if (!EnumDisplayMonitors(0, 0, (m, _, _, _) => { monitors.Add(m); return true; }, 0) || monitors.Count == 0) return false;
+        if (!EnumDisplayMonitors(0, 0, (m, _, _, _) => { monitors.Add(m); return true; }, 0) || monitors.Count == 0) return HelperExit.NoReply;
         List<Physical> all = [];
         try
         {
             foreach (nint m in monitors)
             {
-                if (!GetNumberOfPhysicalMonitorsFromHMONITOR(m, out uint count) || count is 0 or > 16) return false;
+                if (!GetNumberOfPhysicalMonitorsFromHMONITOR(m, out uint count) || count is 0 or > 16) return HelperExit.NoReply;
                 var array = new Physical[count];
-                if (!GetPhysicalMonitorsFromHMONITOR(m, count, array)) return false;
+                if (!GetPhysicalMonitorsFromHMONITOR(m, count, array)) return HelperExit.NoReply;
                 all.AddRange(array);
             }
-            if (!on && all.Any(p => !GetVCPFeatureAndVCPFeatureReply(p.Handle, 0xd6, out _, out _, out _))) return false;
-            if (Fingerprint() != expectedId) return false;
-            bool complete = true;
-            foreach (var p in all) complete &= SetVCPFeature(p.Handle, 0xd6, on ? 1u : 4u);
-            return complete;
+            if (!on && all.Any(p => !GetVCPFeatureAndVCPFeatureReply(p.Handle, 0xd6, out _, out _, out _))) return HelperExit.NoReply;
+            if (Fingerprint() != expectedId) return HelperExit.LayoutChanged;
+            int accepted = 0;
+            foreach (var p in all) if (SetVCPFeature(p.Handle, 0xd6, on ? 1u : 4u)) accepted++;
+            return accepted == all.Count ? HelperExit.Sent : accepted == 0 ? HelperExit.NoReply : HelperExit.Partial;
         }
         finally { foreach (var p in all) DestroyPhysicalMonitor(p.Handle); }
     }
@@ -166,17 +187,24 @@ public static class Screens
         finally { DestroyPhysicalMonitor(one[0].Handle); }
     }
     // Tray agent. A sent command is still unconfirmed because the screen may ignore it.
-    public static Result Target(string target, bool on, Func<bool> canSend) => TargetPower(target, on, canSend) switch
+    public static Result Target(string target, bool on, Func<bool> canSend)
     {
-        TargetOutcome.Sent => Result.Unknown(AgentMessages.Panel),
-        TargetOutcome.Missing => Result.Skip(AgentMessages.ScreenMissing),
-        TargetOutcome.Canceled => Result.Skip(AgentMessages.KeepDisplay),
-        _ => Result.Fail(AgentMessages.ScreenNoReply)
-    };
-    // Service child. Same topology check as VerifiedPower, then one screen only. Exit code 4 means the screen was not found.
-    public static int VerifiedTarget(string expectedId, string target, bool on)
+        long began = Stopwatch.GetTimestamp();
+        var outcome = TargetPower(target, on, canSend);
+        Note("one", outcome.ToString().ToLowerInvariant(), 0, began);
+        return outcome switch
+        {
+            TargetOutcome.Sent => Result.Unknown(AgentMessages.Panel),
+            TargetOutcome.Missing => Result.Skip(AgentMessages.ScreenMissing),
+            TargetOutcome.Canceled => Result.Skip(AgentMessages.KeepDisplay),
+            _ => Result.Fail(AgentMessages.ScreenNoReply)
+        };
+    }
+    // Service child. Same topology check as VerifiedPower, then one screen only.
+    public static HelperExit VerifiedTarget(string expectedId, string target, bool on)
     {
-        if (string.IsNullOrWhiteSpace(expectedId) || Fingerprint() != expectedId) return 2;
-        return TargetPower(target, on) switch { TargetOutcome.Sent => 0, TargetOutcome.Missing => 4, _ => 2 };
+        if (string.IsNullOrWhiteSpace(expectedId) || Fingerprint() != expectedId) return HelperExit.LayoutChanged;
+        return TargetPower(target, on) switch
+        { TargetOutcome.Sent => HelperExit.Sent, TargetOutcome.Missing => HelperExit.Missing, _ => HelperExit.NoReply };
     }
 }

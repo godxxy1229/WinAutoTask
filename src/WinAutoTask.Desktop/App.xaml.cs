@@ -24,7 +24,8 @@ public partial class App : Application
         bool demo = e.Args.Contains("--demo") || (!e.Args.Contains("--live") && Transport.ServicePid() == 0);
         string name = @"Local\WinAutoTask.UI." + (demo ? "Demo" : "Live");
         mutex = new Mutex(false, name, out bool first);
-        string[] actions = ["--home", "--history", "--add", "--settings", "--pause", "--diagnostics"];
+        // The position is the signal number shared with a running window, so new commands are only added at the end.
+        string[] actions = ["--home", "--history", "--add", "--settings", "--pause", "--diagnostics", "--resume"];
         int command = Math.Max(0, Array.FindIndex(actions, e.Args.Contains));
         if (!first)
         {

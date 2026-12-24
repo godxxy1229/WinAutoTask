@@ -1,3 +1,4 @@
+using Microsoft.Data.Sqlite;
 using WinAutoTask.Core;
 
 namespace WinAutoTask.Service;
@@ -142,16 +143,24 @@ public sealed partial class Coordinator
         agentGeneration = (int)req.Version;
         List<Dispatch> tasks = [];
         var hotkeys = blocked || restricted ? [] : State.Rules.Where(r => r.Enabled && r.Trigger == Trigger.Hotkey).ToArray();
+        var presses = restricted || s.Locked || req.Version != State.Generation ? [] : Presses(req, now);
         if (!blocked && !s.Locked && req.Version == State.Generation)
         {
-            foreach (var press in (req.Pressed ?? []).Distinct().Take(8))
+            for (int i = 0; i < presses.Length; i++)
             {
-                // A press counts only for the revision that was registered when the key was pressed.
-                if (press is not { Revision: > 0 } ||
-                    hotkeys.FirstOrDefault(r => r.Id == press.Id && r.Revision == press.Revision) is not { } rule) continue;
-                var o = new Occurrence(rule, now, "key/" + req.RequestId.ToString("N"));
-                SupersedeRecovery(rule);
-                if (store.Claim(o, now)) Start(o);
+                bool claimed = false;
+                try
+                {
+                    SupersedeRecovery(presses[i].Rule);
+                    claimed = store.Claim(presses[i], now);
+                    if (claimed) Start(presses[i]);
+                }
+                catch (Exception e) when (e is SqliteException or IOException)
+                {
+                    // The tray never sends these presses again. Record that they were not run, but don't run them late.
+                    store.SkipLater(presses.Skip(claimed ? i + 1 : i), now);
+                    throw;
+                }
             }
             while (notices.TryDequeue(out var n)) if (n.Expires >= now && n.Generation == State.Generation) tasks.Add(n);
             foreach (var (id, j) in pending)
@@ -176,8 +185,16 @@ public sealed partial class Coordinator
                     NoInputSince: j.NoInputSince));
             }
         }
+        // The keys stay registered until the tray hears about a storage wait. A press in that moment is recorded only.
+        // A press during a hold that an operator asked for is ignored as before.
+        else if (transient && !fault && !State.Paused && !pauseRequested && highWater == null) store.SkipLater(presses, now);
         return new(Jobs: tasks.ToArray(), Generation: State.Generation, Hotkeys: hotkeys, Paused: blocked, DoubleClick: State.Settings.DoubleClick,
-            CanEdit: peer.Operator, Signal:revision, MonitorOnly:restricted, Alert: ServiceAlert, FastPulse:pending.Count>0||hotkeys.Length>0||
+            CanEdit: peer.Operator, Signal:revision, MonitorOnly:restricted, Alert: ServiceAlert, FastPulse:pending.Count>0||
                 (!blocked && State.Rules.Any(r=>r.Enabled && r.Trigger==Trigger.Idle)));
     }
+    // A press counts only for the revision that was registered when the key was pressed.
+    Occurrence[] Presses(Request req, DateTimeOffset now) => (req.Pressed ?? []).Distinct().Take(8)
+        .Select(p => p is { Revision: > 0 } ? State.Rules.FirstOrDefault(r => r.Enabled && r.Trigger == Trigger.Hotkey &&
+            r.Id == p.Id && r.Revision == p.Revision) : null)
+        .OfType<Schedule>().Select(r => new Occurrence(r, now, "key/" + req.RequestId.ToString("N"))).ToArray();
 }

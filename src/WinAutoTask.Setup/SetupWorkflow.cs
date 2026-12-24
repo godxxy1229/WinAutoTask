@@ -3,14 +3,17 @@ using System.Security.Principal;
 namespace WinAutoTask.Setup;
 
 /// <summary>Setup steps called by the Inno Setup script. Each step only touches WinAutoTask resources.</summary>
-public sealed class SetupWorkflow(SetupLayout layout, SetupLog log, SetupMachine? system = null)
+public sealed class SetupWorkflow(SetupLayout layout, SetupLog log, SetupMachine? system = null, SetupObserver? state = null)
 {
     readonly SetupMachine machine = system ?? new SetupMachine(layout);
+    // A replaced machine must never be reported with the state of the real PC.
+    readonly SetupObserver? observer = state ?? (system == null ? new SetupObserver(layout) : null);
 
     // Progress of this step, reported once when the setup run ends here.
     string app = "unchanged", service = "unchanged", cause = "none";
     string? before;
-    bool pauseSet;
+    // Set once this step starts to stop or replace anything. From then on the result states what is really there.
+    bool pauseSet, touched;
 
     public void Run(SetupCommand command)
     {
@@ -43,7 +46,33 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log, SetupMachine
         }
     }
 
-    void Report() => log.Write(new SetupResult(app, service, Automation(), before ?? PauseState(), cause).ToString());
+    void Report()
+    {
+        if (touched) Observe();
+        log.Write(new SetupResult(app, service, Automation(), before ?? PauseState(), cause).ToString());
+    }
+
+    /// <summary>Replaces the expected service state with the current one, and logs the tasks and an unfinished recovery.</summary>
+    void Observe()
+    {
+        string Read(Func<string> query)
+        {
+            try { return query(); }
+            catch (Exception e)
+            {
+                log.Write("State could not be read: " + e.GetType().Name);
+                return "unverified";
+            }
+        }
+        // Without an observer, only a started service can still be starting.
+        var now = Read(() => observer?.Service() ??
+            (!machine.ServiceIsOurs() ? "absent" : !machine.ServiceIsActive() ? "stopped" : service == "starting" ? service : "running"));
+        var tasks = observer == null ? "unverified" : Read(observer.Tasks);
+        log.Write($"State: service={now} tasks={tasks} recovery={(File.Exists(layout.PendingFile) ? "pending" : "complete")}");
+        // Without a previous installation there was no service either.
+        if (now == "absent" && (app == "not-installed" || app == "unchanged")) return;
+        service = now;
+    }
 
     string PauseState() => !Directory.Exists(layout.DataDirectory) ? "new" : File.Exists(layout.PauseMarker) ? "paused" : "running";
 
@@ -106,6 +135,7 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log, SetupMachine
         }
         bool hadService = machine.ServiceIsOurs();
         restart |= hadService && machine.ServiceIsActive();
+        touched = true;
         try
         {
             machine.QuiesceTasks();
@@ -113,6 +143,8 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log, SetupMachine
             machine.ClosePrograms();
             before ??= PauseState();
             WritePauseMarker();
+            // Last point where the previous version is still complete.
+            FileLocks.RequireFree(layout);
             var backup = SetupBackup.Create(layout, hadService, DateTime.UtcNow, before);
             log.Write("Backup created: " + Path.GetFileName(backup.Directory));
         }
@@ -255,9 +287,21 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log, SetupMachine
         if (SetupLayout.IsUnder(AppContext.BaseDirectory, layout.AppDirectory)) throw new SetupReviewException("Rollback must run from the setup temporary folder.");
         app = "unverified";
         bool ours = machine.ServiceIsOurs();
+        touched = true;
         machine.QuiesceTasks();
         if (ours) machine.StopService();
         machine.ClosePrograms();
+        WritePauseMarker();
+        // Files that already match need no replacement, so a remaining lock is not a failure yet.
+        // Neither is a check that could not run. The recovery itself decides file by file.
+        try
+        {
+            if (FileLocks.WaitUntilFree(layout) is { } blocked) log.Write("Program files are still in use. " + blocked);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or AggregateException)
+        {
+            log.Write("Program files could not be checked. Continuing the recovery. " + e.GetType().Name);
+        }
         backup.Restore(layout, log);
         WritePauseMarker();
         if (backup.HadService)
@@ -275,6 +319,7 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log, SetupMachine
         File.Delete(layout.PendingFile);
         app = backup.HadService ? "restored" : "not-installed";
         log.Write("Previous state restored from " + Path.GetFileName(backup.Directory) + ".");
+        CleanUp(() => backup.PruneChangedData(layout, log));
         return backup.HadService;
     }
 

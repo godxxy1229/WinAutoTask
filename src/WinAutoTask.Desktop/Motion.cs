@@ -96,6 +96,29 @@ internal static class Motion
         }
     }
 
+    /// <summary>
+    /// Ends every transition started here at its final value. Captures call it, because a frame in the middle of a
+    /// transition is partly transparent. Base values are already final, so removing the animation is enough.
+    /// </summary>
+    internal static void Finish(DependencyObject root)
+    {
+        if (root is UIElement element)
+        {
+            if (element.HasAnimatedProperties) element.BeginAnimation(UIElement.OpacityProperty, null);
+            if (element.RenderTransform is ScaleTransform { IsFrozen: false } scale)
+            {
+                scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+                scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            }
+            else if (element.RenderTransform is TranslateTransform { IsFrozen: false } move)
+            {
+                move.BeginAnimation(TranslateTransform.XProperty, null);
+                move.BeginAnimation(TranslateTransform.YProperty, null);
+            }
+        }
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++) Finish(VisualTreeHelper.GetChild(root, i));
+    }
+
     internal static void Dialog(Window window)
     {
         if (!Enabled || window.Content is not FrameworkElement root) return;

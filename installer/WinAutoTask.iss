@@ -1,7 +1,7 @@
 ﻿; WinAutoTask machine-wide installer (Inno Setup 6.4 or later).
 ; Compile with:
 ;   ISCC /DAppSource=<absolute app folder> /DOutputRoot=<absolute output folder> /DVariant=Lite|Offline
-;        /DRuntimeUrl=<official .NET 10 Desktop Runtime URL> /DTargetArch=<x64|arm64> /DRuntimeHash=<sha256> /DAppVersion=0.2.0-beta.14 WinAutoTask.iss
+;        /DRuntimeUrl=<official .NET 10 Desktop Runtime URL> /DTargetArch=<x64|arm64> /DRuntimeHash=<sha256> /DAppVersion=0.2.0-beta.17 WinAutoTask.iss
 ; RuntimeUrl and RuntimeHash are required only for the Lite variant.
 ; Offline also requires /DSharedSource=<Lite app folder> /DMinSharedPatch=<bundled patch>.
 ; The interactive runtime check reads only local folders and the registry. Setup downloads nothing
@@ -30,7 +30,7 @@
   #define Variant "Lite"
 #endif
 #ifndef AppVersion
-  #define AppVersion "0.2.0-beta.14"
+  #define AppVersion "0.2.0-beta.17"
 #endif
 #if Variant == "Lite"
   #ifndef RuntimeUrl
@@ -324,6 +324,12 @@ english.OutcomeUnverified=Setup could not confirm the previous version or its au
 korean.OutcomeUnverified=이전 버전이나 자동화 상태를 확인하지 못했습니다. 사용하기 전에 서비스와 예약을 확인하세요.
 english.UninstallFailed=WinAutoTask could not be unregistered, so nothing was removed.%n%n%1
 korean.UninstallFailed=WinAutoTask 등록을 해제하지 못해 아무것도 제거하지 않았습니다.%n%n%1
+english.BuiltInConfirm=The .NET 10 Desktop Runtime ({#TargetArch}) is missing, so WinAutoTask's own uninstaller step cannot start.%n%nRemove WinAutoTask with built-in Windows functions instead? Settings, history and backups are kept.%n%nTo repair WinAutoTask, select No and run WinAutoTask-Offline-{#TargetArch}.exe.
+korean.BuiltInConfirm=.NET 10 데스크톱 런타임({#TargetArch})이 없어 WinAutoTask의 제거 도우미를 시작할 수 없습니다.%n%nWindows 기본 기능으로 WinAutoTask를 제거할까요? 설정, 기록 및 백업은 보관됩니다.%n%n복구해서 계속 사용하려면 ‘아니요’를 누르고 WinAutoTask-Offline-{#TargetArch}.exe를 실행하세요.
+english.BuiltInReview=An administrator needs to review the existing service, scheduled tasks or program folder.%n%n%1
+korean.BuiltInReview=기존 서비스, 예약 작업 또는 프로그램 폴더를 관리자가 확인해야 합니다.%n%n%1
+english.BuiltInStopped=Removal stopped before any program file was deleted. The service may be stopped. Run the uninstaller again, or repair with WinAutoTask-Offline-{#TargetArch}.exe.%n%n%1
+korean.BuiltInStopped=프로그램 파일을 삭제하기 전에 제거를 중단했습니다. 서비스가 중지되어 있을 수 있습니다. 제거를 다시 실행하거나 WinAutoTask-Offline-{#TargetArch}.exe로 복구하세요.%n%n%1
 english.FinishedPaused=Open WinAutoTask to create or review schedules. Automation stays paused until you select Resume automation. Settings and history are kept in %1.
 korean.FinishedPaused=WinAutoTask를 열고 예약을 만들거나 확인하세요. 직접 ‘자동화 재개’를 누를 때까지 일시 중지됩니다. 설정과 기록은 %1에 보관됩니다.
 english.ShortcutComment=Open WinAutoTask
@@ -1768,12 +1774,412 @@ begin
   end;
 end;
 
+{ Removal without .NET. After .NET 10 was removed, the setup helper of the shared layout cannot start,
+  which would leave the service and tasks impossible to uninstall. This path uses only Windows APIs.
+  It makes the helper's ownership checks first and stops before any file is removed if one fails. }
+type
+  TServiceState = record
+    ServiceType: DWORD;
+    CurrentState: DWORD;
+    ControlsAccepted: DWORD;
+    Win32ExitCode: DWORD;
+    SpecificExitCode: DWORD;
+    CheckPoint: DWORD;
+    WaitHint: DWORD;
+    ProcessId: DWORD;
+    Flags: DWORD;
+  end;
+
+const
+  ServiceName = 'WinAutoTask';
+  ServiceKey = 'SYSTEM\CurrentControlSet\Services\WinAutoTask';
+  TaskCheck = 0;
+  TaskStop = 1;
+  TaskDelete = 2;
+
+var
+  BuiltInRemoval: Boolean;
+
+function OpenSCManager(Machine, Database: UINT_PTR; Access: DWORD): UINT_PTR;
+  external 'OpenSCManagerW@advapi32.dll stdcall uninstallonly';
+function OpenService(Manager: UINT_PTR; Name: String; Access: DWORD): UINT_PTR;
+  external 'OpenServiceW@advapi32.dll stdcall uninstallonly';
+function QueryServiceStatusEx(Service: UINT_PTR; Level: Integer; var State: TServiceState; Size: DWORD; var Needed: DWORD): BOOL;
+  external 'QueryServiceStatusEx@advapi32.dll stdcall uninstallonly';
+function ControlService(Service: UINT_PTR; Control: DWORD; var State: TServiceState): BOOL;
+  external 'ControlService@advapi32.dll stdcall uninstallonly';
+function DeleteService(Service: UINT_PTR): BOOL;
+  external 'DeleteService@advapi32.dll stdcall uninstallonly';
+function CloseServiceHandle(Handle: UINT_PTR): BOOL;
+  external 'CloseServiceHandle@advapi32.dll stdcall uninstallonly';
+function OpenProcess(Access: DWORD; Inherit: BOOL; Id: DWORD): UINT_PTR;
+  external 'OpenProcess@kernel32.dll stdcall uninstallonly';
+function WaitForSingleObject(Handle: UINT_PTR; Milliseconds: DWORD): DWORD;
+  external 'WaitForSingleObject@kernel32.dll stdcall uninstallonly';
+function CloseHandle(Handle: UINT_PTR): BOOL;
+  external 'CloseHandle@kernel32.dll stdcall uninstallonly';
+function GetFileAttributes(Path: String): DWORD;
+  external 'GetFileAttributesW@kernel32.dll stdcall uninstallonly';
+
+{ The .NET host failed before any helper code ran. The helper's own refusals are small positive codes
+  and never lead here. The range is 0x80008081 to 0x800080A7. }
+function HelperNeedsRuntime(Code: Integer): Boolean;
+begin
+  Result := (Code >= -2147450751) and (Code <= -2147450713);
+end;
+
+function ProgramPath(const Name: String): String;
+begin
+  Result := ExpandConstant('{app}\WinAutoTask.') + Name + '.exe';
+end;
+
+function SameFile(const A, B: String): Boolean;
+begin
+  Result := (A <> '') and (CompareText(ExpandFileName(A), ExpandFileName(B)) = 0);
+end;
+
+{ The executable of a service command line, with or without quotes and arguments. }
+function CommandProgram(Command: String): String;
+var
+  P: Integer;
+begin
+  Result := '';
+  Command := Trim(Command);
+  if Copy(Command, 1, 1) = '"' then
+  begin
+    Delete(Command, 1, 1);
+    P := Pos('"', Command);
+    if P > 1 then Result := Copy(Command, 1, P - 1);
+    Exit;
+  end;
+  P := Pos('.exe', Lowercase(Command));
+  if P > 0 then Result := Copy(Command, 1, P + 3);
+end;
+
+{ Checks the path and its parents, like the setup helper. }
+function LinkedPath(Path: String): Boolean;
+var
+  Attributes: DWORD;
+begin
+  Result := False;
+  while Length(Path) > 3 do
+  begin
+    Attributes := GetFileAttributes(Path);
+    if (Attributes <> $FFFFFFFF) and ((Attributes and $400) <> 0) then Result := True;
+    Path := ExtractFileDir(Path);
+  end;
+end;
+
+function LinkInside(const Dir: String): Boolean;
+var
+  FindRec: TFindRec;
+begin
+  Result := False;
+  if not FindFirst(AddBackslash(Dir) + '*', FindRec) then Exit;
+  try
+    repeat
+      if (FindRec.Name <> '.') and (FindRec.Name <> '..') then
+      begin
+        if (FindRec.Attributes and $400) <> 0 then
+          Result := True
+        else if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+          Result := LinkInside(AddBackslash(Dir) + FindRec.Name);
+      end;
+    until Result or not FindNext(FindRec);
+  finally
+    FindClose(FindRec);
+  end;
+end;
+
+{ True when a service with our name exists. Raises an error when it runs another program. }
+function OwnService: Boolean;
+var
+  Command: String;
+begin
+  Result := RegKeyExists(HKLM, ServiceKey);
+  if not Result then Exit;
+  if not RegQueryStringValue(HKLM, ServiceKey, 'ImagePath', Command) then Command := '';
+  if not SameFile(CommandProgram(Command), ProgramPath('Service')) then
+    RaiseException('Service WinAutoTask is registered for another program.');
+end;
+
+function ChildFolder(Parent: Variant; const Name: String; var Child: Variant): Boolean;
+var
+  Folders, Item: Variant;
+  I, Count: Integer;
+begin
+  Result := False;
+  Folders := Parent.GetFolders(0);
+  Count := Folders.Count;
+  for I := 1 to Count do
+  begin
+    Item := Folders.Item(I);
+    if CompareText(Item.Name, Name) = 0 then
+    begin
+      Child := Item;
+      Result := True;
+      Exit;
+    end;
+  end;
+end;
+
+function TaskProgram(Task: Variant): String;
+var
+  Actions, Action: Variant;
+begin
+  Result := '';
+  try
+    Actions := Task.Definition.Actions;
+    if Actions.Count = 0 then Exit;
+    Action := Actions.Item(1);
+    Result := Action.Path;
+  except
+    { Not a program action, so it is not one of ours. }
+    Result := '';
+  end;
+end;
+
+function TaskAuthor(Task: Variant): String;
+begin
+  try
+    Result := Task.Definition.RegistrationInfo.Author;
+  except
+    Result := '';
+  end;
+end;
+
+procedure StopOrDelete(Folder, Task: Variant; const Name: String; Step: Integer);
+begin
+  if Step = TaskCheck then Exit;
+  { The health task would start the service again. }
+  if (Step = TaskStop) and (CompareText(Name, 'Health') = 0) then Task.Enabled := False;
+  if Task.State = 4 then Task.Stop(0);
+  if Step = TaskDelete then Folder.DeleteTask(Name, 0);
+end;
+
+{ Visits only our own tasks. Raises an error when a task with one of our names runs another program. }
+procedure VisitTasks(Step: Integer);
+var
+  Scheduler, Root, Folder, Schedules, Tasks, Task: Variant;
+  I, Count: Integer;
+  Name, Expected: String;
+begin
+  Scheduler := CreateOleObject('Schedule.Service');
+  Scheduler.Connect;
+  Root := Scheduler.GetFolder('\');
+  if not ChildFolder(Root, 'WinAutoTask', Folder) then Exit;
+  if (Step = TaskDelete) and ChildFolder(Folder, 'Schedules', Schedules) then
+  begin
+    Tasks := Schedules.GetTasks(1);
+    Count := Tasks.Count;
+    for I := Count downto 1 do
+    begin
+      Task := Tasks.Item(I);
+      Name := Task.Name;
+      if (TaskAuthor(Task) = 'WinAutoTask.Managed.v1') and SameFile(TaskProgram(Task), ProgramPath('Service')) then
+        StopOrDelete(Schedules, Task, Name, Step);
+    end;
+    if (Schedules.GetTasks(1).Count = 0) and (Schedules.GetFolders(0).Count = 0) then
+      Folder.DeleteFolder('Schedules', 0);
+  end;
+  Tasks := Folder.GetTasks(1);
+  Count := Tasks.Count;
+  for I := Count downto 1 do
+  begin
+    Task := Tasks.Item(I);
+    Name := Task.Name;
+    Expected := '';
+    if CompareText(Name, 'Agent') = 0 then Expected := ProgramPath('Agent');
+    if CompareText(Name, 'Health') = 0 then Expected := ProgramPath('Service');
+    if Expected <> '' then
+    begin
+      if not SameFile(TaskProgram(Task), Expected) then
+        RaiseException('Scheduled task ' + Name + ' belongs to another program.');
+      StopOrDelete(Folder, Task, Name, Step);
+    end
+    { A state check that an interrupted setup left behind. }
+    else if (Pos('SetupCheck-', Name) = 1) and (TaskAuthor(Task) = 'WinAutoTask.Setup.v1') then
+      StopOrDelete(Folder, Task, Name, Step);
+  end;
+  if Step = TaskDelete then
+    if (Folder.GetTasks(1).Count = 0) and (Folder.GetFolders(0).Count = 0) then
+      Root.DeleteFolder('WinAutoTask', 0);
+end;
+
+{ Read-only. Raises an error unless everything belongs to this installation. }
+procedure RequireOwnInstallation;
+var
+  Dir: String;
+  Registered: Boolean;
+begin
+  Dir := ExpandConstant('{app}');
+  if not SameFile(Dir, ExpandConstant('{commonpf64}\WinAutoTask')) then
+    RaiseException('Unexpected program folder: ' + Dir);
+  if LinkedPath(Dir) or LinkInside(Dir) then
+    RaiseException('Unexpected link in the program folder.');
+  Registered := OwnService;
+  VisitTasks(TaskCheck);
+  if Registered then Log('WinAutoTask service and tasks belong to this installation')
+  else Log('WinAutoTask service is not registered');
+end;
+
+function ServiceState(Service: UINT_PTR): TServiceState;
+var
+  Needed: DWORD;
+begin
+  if not QueryServiceStatusEx(Service, 0, Result, 36, Needed) then
+    RaiseException('Service state: ' + SysErrorMessage(DLLGetLastError));
+end;
+
+{ Stops the service and waits until its process has ended, so its files can be removed. }
+procedure StopRunningService(Service: UINT_PTR);
+var
+  State, Ignored: TServiceState;
+  Process: UINT_PTR;
+  Waited: Integer;
+begin
+  State := ServiceState(Service);
+  if State.CurrentState = 1 then Exit;
+  Process := 0;
+  if State.ProcessId <> 0 then Process := OpenProcess($100000, False, State.ProcessId);
+  try
+    Waited := 0;
+    while State.CurrentState <> 1 do
+    begin
+      if Waited >= 90000 then RaiseException('The service did not stop in time.');
+      { A service that is still starting refuses the first request. }
+      if State.CurrentState <> 3 then ControlService(Service, 1, Ignored);
+      Sleep(500);
+      Waited := Waited + 500;
+      State := ServiceState(Service);
+    end;
+    if Process <> 0 then
+      if WaitForSingleObject(Process, 30000) <> 0 then RaiseException('The service process did not end in time.');
+  finally
+    if Process <> 0 then CloseHandle(Process);
+  end;
+end;
+
+procedure ChangeOwnService(Remove: Boolean);
+var
+  Manager, Service: UINT_PTR;
+  Error: Integer;
+begin
+  if not OwnService then Exit;
+  Manager := OpenSCManager(0, 0, 1);
+  if Manager = 0 then RaiseException('Service manager: ' + SysErrorMessage(DLLGetLastError));
+  try
+    { Delete, stop and query only. }
+    Service := OpenService(Manager, ServiceName, $10024);
+    if Service = 0 then
+    begin
+      Error := DLLGetLastError;
+      if Error = 1060 then Exit;
+      RaiseException('Service: ' + SysErrorMessage(Error));
+    end;
+    try
+      StopRunningService(Service);
+      if Remove then
+        if not DeleteService(Service) then
+        begin
+          Error := DLLGetLastError;
+          { Already marked for deletion. Windows removes it when its last handle closes. }
+          if Error <> 1072 then RaiseException('Delete service: ' + SysErrorMessage(Error));
+        end;
+    finally
+      CloseServiceHandle(Service);
+    end;
+  finally
+    CloseServiceHandle(Manager);
+  end;
+end;
+
+{ Ends only programs that run from this folder. A program that stays open keeps its file, nothing more. }
+procedure CloseOwnPrograms;
+var
+  Locator, Wmi, Found, Process: Variant;
+  I, N, Count: Integer;
+  Names: TArrayOfString;
+  Path: String;
+begin
+  SetArrayLength(Names, 2);
+  Names[0] := 'Agent';
+  Names[1] := 'Desktop';
+  try
+    Locator := CreateOleObject('WbemScripting.SWbemLocator');
+    Wmi := Locator.ConnectServer('.', 'root\CIMV2');
+    for N := 0 to 1 do
+    begin
+      Found := Wmi.ExecQuery('SELECT * FROM Win32_Process WHERE Name = ''WinAutoTask.' + Names[N] + '.exe''');
+      Count := Found.Count;
+      for I := 0 to Count - 1 do
+      begin
+        Process := Found.ItemIndex(I);
+        Path := '';
+        if not VarIsNull(Process.ExecutablePath) then Path := Process.ExecutablePath;
+        if SameFile(Path, ProgramPath(Names[N])) then Process.Terminate(0);
+      end;
+    end;
+  except
+    Log('WinAutoTask programs were not closed: ' + GetExceptionMessage);
+  end;
+end;
+
+{ The kept data must not start running schedules by itself after a later installation. }
+procedure KeepAutomationPaused;
+var
+  Data, Marker: String;
+begin
+  Data := ExpandConstant('{commonappdata}\WinAutoTask\Data');
+  Marker := Data + '\paused';
+  if not DirExists(Data) or FileExists(Marker) then Exit;
+  if LinkedPath(Data) then
+    Log('Pause marker skipped. The data folder is a link')
+  else if not SaveStringToFile(Marker, 'install', False) then
+    Log('Pause marker could not be written');
+end;
+
+{ Same order as the helper's uninstall step. Data, backups and the operators group are kept. }
+procedure RemoveWithoutHelper;
+begin
+  RequireOwnInstallation;
+  VisitTasks(TaskStop);
+  ChangeOwnService(False);
+  CloseOwnPrograms;
+  VisitTasks(TaskDelete);
+  ChangeOwnService(True);
+  KeepAutomationPaused;
+  Log('WinAutoTask built-in removal finished');
+end;
+
+{ Offers removal or repair when the helper cannot start. An unattended uninstall continues after the same checks. }
+function OfferBuiltInRemoval(Code: Integer): Boolean;
+begin
+  Log(Format('WinAutoTask uninstall path: built-in. The setup helper needs .NET 10. Code %d', [Code]));
+  Result := False;
+  try
+    RequireOwnInstallation;
+  except
+    Log('WinAutoTask built-in removal refused: ' + GetExceptionMessage);
+    SuppressibleMsgBox(FmtMessage(CustomMessage('UninstallFailed'), [FmtMessage(CustomMessage('BuiltInReview'), [GetExceptionMessage])]),
+      mbCriticalError, MB_OK, IDOK);
+    Exit;
+  end;
+  Result := UninstallSilent;
+  if not Result then
+    Result := MsgBox(CustomMessage('BuiltInConfirm'), mbConfirmation, MB_YESNO) = IDYES;
+  BuiltInRemoval := Result;
+end;
+
 function InitializeUninstall: Boolean;
 var
   Code: Integer;
 begin
   Result := RunHelper(ExpandConstant('{app}\') + HelperName, 'check --uninstall', Code);
-  if not Result then
+  if Result then Exit;
+  if HelperNeedsRuntime(Code) then
+    Result := OfferBuiltInRemoval(Code)
+  else
     SuppressibleMsgBox(FmtMessage(CustomMessage('UninstallFailed'), [HelperFailureText(Code)]), mbCriticalError, MB_OK, IDOK);
 end;
 
@@ -1783,6 +2189,17 @@ var
 begin
   if CurUninstallStep <> usUninstall then
     Exit;
-  if not RunHelper(ExpandConstant('{app}\') + HelperName, 'uninstall', Code) then
-    RaiseException(FmtMessage(CustomMessage('UninstallFailed'), [HelperFailureText(Code)]));
+  if not BuiltInRemoval then
+  begin
+    if RunHelper(ExpandConstant('{app}\') + HelperName, 'uninstall', Code) then Exit;
+    { .NET may have been removed while the confirmation was open. }
+    if not HelperNeedsRuntime(Code) then
+      RaiseException(FmtMessage(CustomMessage('UninstallFailed'), [HelperFailureText(Code)]));
+  end;
+  try
+    RemoveWithoutHelper;
+  except
+    Log('WinAutoTask built-in removal stopped: ' + GetExceptionMessage);
+    RaiseException(FmtMessage(CustomMessage('BuiltInStopped'), [GetExceptionMessage]));
+  end;
 end;

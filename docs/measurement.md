@@ -16,7 +16,7 @@ Measurement is opt-in. Nothing is recorded unless an administrator creates `%Pro
 | Service | `measure\service.csv` | Startup to listener ready, CPU, private memory, handles, threads, GC counts, pipe connections accepted, served and failed, peak concurrent connections. At most one row per minute, plus rows at start and stop. |
 | `scripts/Measure-Idle.ps1` | `runs.csv` | Self-reported and observed runs combined. Each run appears once. Use this file for totals. |
 | `scripts/Measure-Idle.ps1` | `short-lived.csv` | The outside view only. The observer opens a handle when a process starts and reads it after exit. |
-| `scripts/Measure-Idle.ps1` | `samples.csv` | Service and agent samples, one per minute. |
+| `scripts/Measure-Idle.ps1` | `samples.csv` | Samples of the service, the agent and an open settings window, one per minute. GDI and USER objects are recorded for the agent and settings window only. |
 | `scripts/Measure.ps1` | CSV | Long-running service, agent and desktop samples for 24 h, 72 h and 30 day trends. |
 | `scripts/Measure-Report.ps1` | Console, optional JSON | Memory, handles, CPU and restarts per process instance from a long CSV. |
 
@@ -59,23 +59,42 @@ Run `Measure-Idle.ps1` from an elevated PowerShell 7.4 or later on x64 or ARM64.
 - A nonzero `ShortLivedMissed` means the observer lost some starts. Self-reported runs are still complete. A lost run that was also killed appears in neither source.
 - Self-reported CPU ends just before exit, so it is slightly lower than the observed value for the same run.
 - Compare `ServiceCpuMsPerMinute` with `CpuMsPerMinute` per role to separate resident cost from helper cost. Both are CPU time and say nothing about resident memory.
+- `ResidentByRole` shows the first and last values and the CPU time per minute of the agent and settings window. It describes the process with the most samples. If `GuiSamples` is lower than `Samples`, some GDI and USER counts could not be read.
 - Daily health cost ≈ `HealthCpuMsP50 × 1440`. Compare profiles on the same hardware.
 - Pipe counters are cumulative since service start. `accepted − served − request_faults` equals rejected peers plus connections still active.
 - Keep the 100 s failure window in mind before changing the health interval. Compare hang recovery time, hotkey latency and operator access revocation before and after any change.
 
 ## Long-run report
 
-`Measure-Report.ps1` compares the median of the first and last quarter within one process instance, after a 60 minute warm-up. A PID and its start time identify an instance.
+`Measure-Report.ps1` compares the median of the first and last quarter within one process instance, after a 60 minute warm-up. A PID and its start time identify an instance. Check the service and agent results separately.
 
 | Result | Meaning |
 | --- | --- |
-| `Stable` | One uninterrupted instance covers `-MinimumHours` (72 by default) with at least 90% of the samples and no growth past a limit. |
+| `Stable` | One uninterrupted instance covers `-MinimumHours` (72 by default) and lasts until the recording ends. Every required value was measured throughout and none grew past a limit. |
 | `Growing` | An instance grew by more than 10 MiB of private memory, 100 handles, or 50 GDI or USER objects. `Growing` lists which. |
-| `Interrupted` | The process restarted, or the service was missing from a sample. A restart resets memory, so this never counts as a leak pass. |
-| `Incomplete` | No instance ran long enough, or too many samples are missing. |
+| `Interrupted` | The process restarted or ended before the recording did, or the service was missing from a sample. A restart resets memory, so this never counts as a leak pass. |
+| `Incomplete` | No instance ran long enough, or a required value is missing for too long or too often. |
 | `NoData` | The process never appeared. |
 
-Use `-MinimumHours 720` for a 30 day run. The growth limits are starting points for review and can be changed with parameters. The settings window opens and closes in normal use, and the agent restarts at sign-in, so `Interrupted` is expected for them unless the session stays signed in. CSV files made before beta.14 have no start time, so a reused PID cannot be told apart.
+### Required values
+
+| Role | Required values |
+| --- | --- |
+| Service | Private memory, handles |
+| Agent, settings window | Private memory, handles, GDI objects, USER objects |
+
+Each required value is checked from the end of the 60 minute warm-up to the last sample. At least 90% of the samples must have a valid value, and no gap may exceed 60 minutes. The time before the first valid value and after the last one counts as a gap. Change the gap limit with `-MaxGapMinutes`. If samples are more than 40 minutes apart, the limit rises to 1.5 intervals, up to 90 minutes. Time the PC spent asleep is a gap as well.
+
+Blank values and failed readings count as missing. If GDI and USER objects are both 0, Windows refused the query, so they count as missing too. When several users are signed in, the required values of every session are checked.
+
+- `Reasons` explains why a role is not `Stable` and names the PID.
+- `Unmeasured` lists required values without a single valid reading.
+- `Metrics` holds the number and share of valid samples, the longest gap and the UTC time of the last valid value.
+- `EndGapMinutes` is the time between the last sample of the instance and the end of the recording.
+
+Run `Measure.ps1` in the session of the signed-in user. It warns once if GDI and USER objects cannot be read. The agent and settings window can then never be `Stable`, so check with `-Once` before starting a long run.
+
+Use `-MinimumHours 720` for a 30 day run. The growth limits are starting points for review and can be changed with parameters. The settings window opens and closes in normal use, and the agent restarts at sign-in, so `Interrupted` is expected for them unless the session stays signed in. CSV files made before beta.14 have no start time, so a reused PID cannot be told apart. A `samples.csv` from an earlier version has no GDI and USER objects, so its agent result is `Incomplete`.
 
 ## Idle behavior
 

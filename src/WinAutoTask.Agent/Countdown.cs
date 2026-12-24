@@ -67,6 +67,8 @@ sealed class CountdownForm : Form
     readonly Func<DateTimeOffset> clock;
     readonly TaskCompletionSource<DialogResult> choice = new(TaskCreationOptions.RunContinuationsAsynchronously);
     readonly Label glyph = NewLabel("glyph"), heading = NewLabel("heading"), count = NewLabel("count"), body = NewLabel("body"), due = NewLabel("due");
+    // The title bar X, Alt+F4 and Esc all mean cancel. The dialog says so instead of leaving it to be found out.
+    readonly Label hint = NewLabel("hint");
     readonly Meter meter;
     readonly Panel footer = new() { Name = "footer" };
     internal readonly FluentButton Cancel, Defer;
@@ -101,13 +103,16 @@ sealed class CountdownForm : Form
         body.Text = Message(0).Split('\n')[^1].Trim();
         due.Text = T("예정 시각") + "  " + job.Expires.ToLocalTime().ToString("T", CultureInfo.CurrentCulture);
         due.ForeColor = palette.Muted;
+        hint.Text = T("이 창을 닫거나 Esc 키를 누르면 이번 예약이 취소됩니다.");
+        hint.ForeColor = palette.Muted;
         meter = new Meter(palette) { Name = "meter" };
         Defer = new FluentButton(palette, false) { Name = "defer", Text = T("10분 연기"), Enabled = !job.Deferred, TabIndex = 0 };
         Cancel = new FluentButton(palette, true) { Name = "cancel", Text = T("이번 예약 취소"), TabIndex = 1 };
         footer.BackColor = palette.Footer;
         footer.Controls.AddRange([Defer, Cancel]);
         footer.Paint += PaintFooterEdge;
-        Controls.AddRange([glyph, heading, count, meter, body, due, footer]);
+        AccessibleDescription = Cancel.AccessibleDescription = hint.Text;
+        Controls.AddRange([glyph, heading, count, meter, body, due, hint, footer]);
         CancelButton = Cancel;
         ActiveControl = Cancel;
         Cancel.Click += (_, _) => choice.TrySetResult(DialogResult.Cancel);
@@ -143,10 +148,10 @@ sealed class CountdownForm : Form
         count.AccessibleName = meter.AccessibleName = Message(seconds).Replace('\n', ' ');
         if (seconds is 30 or 10) Announce();
     }
-    void Announce()
+    void Announce(string more = "")
     {
         if (IsHandleCreated && Visible)
-            count.AccessibilityObject.RaiseAutomationNotification(AutomationNotificationKind.Other, AutomationNotificationProcessing.ImportantMostRecent, count.AccessibleName ?? "");
+            count.AccessibilityObject.RaiseAutomationNotification(AutomationNotificationKind.Other, AutomationNotificationProcessing.ImportantMostRecent, (count.AccessibleName + " " + more).Trim());
     }
     // Large text shrinks in steps only when the dialog would not fit the work area height.
     int HeightLimit => work.Height - (int)Math.Round(56 * ratio);
@@ -170,7 +175,7 @@ sealed class CountdownForm : Form
         heading.Font = F(strong, 20 * t, weight);
         count.Font = F(strong, 40 * Math.Min(t, 1.5f), weight);
         body.Font = F(regular, 14 * t);
-        due.Font = F(regular, 12 * t);
+        due.Font = hint.Font = F(regular, 12 * t);
         if (IconFamily != null) glyph.Font = F(IconFamily, 24 * t);
         Defer.Font = Cancel.Font = F(regular, 14 * t);
         foreach (var f in old) f.Dispose();
@@ -192,7 +197,8 @@ sealed class CountdownForm : Form
         y = Place(count, y + row + S(12), S(4));
         meter.Bounds = new(x, y, w, Math.Max(2, S(4)));
         y = Place(body, meter.Bottom + S(16), S(4));
-        y = Place(due, y, pad);
+        y = Place(due, y, S(4));
+        y = Place(hint, y, pad);
         int fp = pad - inset, bgap = Math.Max(0, gap - 2 * inset);
         int fh = 2 * fp + (stack ? 2 * bh + bgap : bh);
         footer.Bounds = new(0, y, w + 2 * pad, fh);
@@ -216,7 +222,7 @@ sealed class CountdownForm : Form
     {
         if (ClientSize.Width > work.Width) yield return "wider than work area";
         if (ClientSize.Height > HeightLimit) yield return "taller than work area";
-        Control[] stackOrder = [heading, count, meter, body, due, footer];
+        Control[] stackOrder = [heading, count, meter, body, due, hint, footer];
         for (int i = 1; i < stackOrder.Length; i++)
             if (stackOrder[i].Top < stackOrder[i - 1].Bottom) yield return "overlap " + stackOrder[i].Name;
         foreach (Control c in Controls.Cast<Control>().Concat(footer.Controls.Cast<Control>()))
@@ -231,11 +237,12 @@ sealed class CountdownForm : Form
         if (!TopMost || MinimizeBox || MaximizeBox || FormBorderStyle != FormBorderStyle.FixedDialog) yield return "window style";
         if (palette.Theme == CountdownTheme.Contrast && (Cancel.FlatStyle != FlatStyle.System || Defer.FlatStyle != FlatStyle.System)) yield return "high contrast buttons";
         if (Cancel.Text != T("이번 예약 취소") || Defer.Text != T("10분 연기") || Text != T("WinAutoTask · 전원 예약") || !due.Text.StartsWith(T("예정 시각"), StringComparison.Ordinal)
-            || count.Text != T("{0}초", Seconds) || heading.Text != T(job.Rule.Label)) yield return "strings";
-        if (!I18n.IsKorean && new[] { Text, heading.Text, count.Text, body.Text, Defer.Text, Cancel.Text, count.AccessibleName ?? "" }.Any(v => v.Any(ch => ch is >= '\uAC00' and <= '\uD7A3')))
+            || count.Text != T("{0}초", Seconds) || heading.Text != T(job.Rule.Label)
+            || hint.Text != T("이 창을 닫거나 Esc 키를 누르면 이번 예약이 취소됩니다.") || Cancel.AccessibleDescription != hint.Text) yield return "strings";
+        if (!I18n.IsKorean && new[] { Text, heading.Text, count.Text, body.Text, hint.Text, Defer.Text, Cancel.Text, count.AccessibleName ?? "" }.Any(v => v.Any(ch => ch is >= '\uAC00' and <= '\uD7A3')))
             yield return "untranslated text";
     }
-    protected override void OnShown(EventArgs e) { base.OnShown(e); Announce(); }
+    protected override void OnShown(EventArgs e) { base.OnShown(e); Announce(hint.Text); }
     protected override void OnFormClosed(FormClosedEventArgs e) { choice.TrySetResult(DialogResult.Cancel); base.OnFormClosed(e); }
     protected override void OnHandleCreated(EventArgs e)
     {
@@ -391,6 +398,8 @@ static class CountdownCheck
             Expect(expiry.Result == DialogResult.OK && expiry.Now >= start.AddSeconds(60) && expiry.Now < start.AddSeconds(61) && expiry.Seconds == 1, "expiry returns OK only at the deadline");
             Expect(Decide(Job(start), (n, v) => { if (n == 3) v.Cancel.Press(); return true; }).Result == DialogResult.Cancel, "cancel button");
             Expect(Decide(Job(start), (n, v) => { if (n == 3) v.Defer.Press(); return true; }).Result == DialogResult.Retry, "defer button");
+            // A window handle is created but the dialog is never shown. This is the message the title bar X and Alt+F4 send.
+            Expect(Decide(Job(start), (n, v) => { if (n == 3) { _ = v.Handle; v.Close(); } return true; }).Result == DialogResult.Cancel, "closing the window cancels");
             Expect(Decide(Job(start, deferred: true), (n, v) => { if (n == 3) v.Defer.Press(); return !v.Defer.Enabled; }).Result == DialogResult.OK, "second deferral is refused");
             using (var cts = new CancellationTokenSource())
                 Expect(Decide(Job(start), (n, _) => { if (n == 3) cts.Cancel(); return true; }, cts.Token).Result == DialogResult.Abort, "session cancellation");

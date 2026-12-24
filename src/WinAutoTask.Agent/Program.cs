@@ -38,18 +38,30 @@ sealed class Hotkeys : NativeWindow, IDisposable
     [DllImport("user32.dll")] static extern bool UnregisterHotKey(nint h, int id);
     readonly HotkeyBindings bindings;
     public string? Error => bindings.Incomplete ? Failed : null;
-    public HotkeyPress[] Pressed => bindings.Pressed;
-    public Hotkeys()
+    readonly Action arrived;
+    // arrived is raised on the UI thread as soon as a registered key is pressed.
+    public Hotkeys(Action arrived)
     {
+        this.arrived = arrived;
         CreateHandle(new CreateParams { Parent = new IntPtr(-3) });
         bindings = new((id, modifiers, key) => RegisterHotKey(Handle, id, modifiers, key), id => UnregisterHotKey(Handle, id));
     }
     // Called on every pulse. Unchanged schedules keep their registration, and failed ones are retried at limited intervals.
     public void Update(Schedule[] rules) => bindings.Update(rules, Environment.TickCount64);
-    public void Sent(HotkeyPress[] presses) => bindings.Sent(presses);
+    // Empties the list before the request is sent, so the same key pressed again during that request is kept for the next one.
+    public HotkeyPress[] Take()
+    {
+        var presses = bindings.Pressed;
+        bindings.Sent(presses);
+        return presses;
+    }
     protected override void WndProc(ref Message m)
     {
-        if (m.Msg == 0x312) bindings.Press(m.WParam.ToInt32());
+        if (m.Msg == 0x312)
+        {
+            bindings.Press(m.WParam.ToInt32());
+            if (bindings.Pressed.Length > 0) arrived();
+        }
         base.WndProc(ref m);
     }
     public void Dispose() { Update([]); DestroyHandle(); }
@@ -67,8 +79,12 @@ sealed class Tray : ApplicationContext
     readonly NotifyIcon tray = new();
     readonly Dictionary<TrayState, Icon> icons = [];
     readonly System.Windows.Forms.Timer timer = new() { Interval = 600 };
-    readonly Hotkeys hotkeys = new();
+    readonly Hotkeys hotkeys;
     readonly Launcher launcher;
+    readonly SerialRequests pulses;
+    readonly LinkMonitor link = new("pulse"), watchLink = new("watch");
+    // Presses from a request that never reached the service. They are kept for one early retry only.
+    HotkeyPress[] unsent = [];
     readonly ToolStripMenuItem status = new() { Enabled = false }, home = new(), add = new(), history = new(), settings = new(), toggle = new() { Enabled = false };
     CancellationTokenSource session = new();
     int generation = -1, running, runningScreens;
@@ -82,7 +98,7 @@ sealed class Tray : ApplicationContext
         if (rule.Display != null) Interlocked.Decrement(ref runningScreens);
         else Interlocked.Decrement(ref running);
     }
-    bool busy, paused = true, doubleClick, connected;
+    bool paused = true, doubleClick, connected;
     string statusKey = Connecting;
     // A stable service text for a condition that needs attention, such as a protective stop or a clock rollback.
     // It replaces the paused look. The pause command is replaced only while automation is held.
@@ -109,22 +125,26 @@ sealed class Tray : ApplicationContext
     readonly SemaphoreSlim noticeTurn = new(1, 1);
     public Tray()
     {
+        pulses = new(Pulse);
+        hotkeys = new(() => RequestPulse(true));
         launcher = new Launcher(() => Notify(T("설정 화면을 열지 못했습니다."), ToolTipIcon.Error));
         var menu = new ContextMenuStrip();
         menu.Items.AddRange([status, home, add, history, settings, new ToolStripSeparator(), toggle]);
-        home.Click += (_, _) => launcher.Open("--home");
-        add.Click += (_, _) => launcher.Open("--add");
-        history.Click += (_, _) => launcher.Open("--history");
-        settings.Click += (_, _) => launcher.Open("--settings");
+        // Opening the menu while disconnected retries at once.
+        menu.Opening += (_, _) => { if (link.Failures > 0) { link.Hurry(); RequestPulse(false); } };
+        home.Click += (_, _) => launcher.Open(DesktopCommand.Home);
+        add.Click += (_, _) => launcher.Open(DesktopCommand.Add);
+        history.Click += (_, _) => launcher.Open(DesktopCommand.History);
+        settings.Click += (_, _) => launcher.Open(DesktopCommand.Settings);
         toggle.Click += (_, _) => launcher.Open(ToggleCommand);
         tray.ContextMenuStrip = menu;
-        tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left && !doubleClick) launcher.Open("--home"); };
+        tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left && !doubleClick) launcher.Open(DesktopCommand.Home); };
         tray.MouseDoubleClick += (_, e) => { if (e.Button == MouseButtons.Left && doubleClick) launcher.Open(ToggleCommand); };
         tray.BalloonTipShown += (_, _) => BalloonShown();
         shell = FindWindowW("Shell_TrayWnd", null);
         Render();
         tray.Visible = true;
-        timer.Tick += async (_, _) => await Pulse();
+        timer.Tick += (_, _) => RequestPulse(false);
         watchdog = new System.Threading.Timer(_ =>
         {
             if (Awake() - Interlocked.Read(ref lastProgress) > 60000) Environment.Exit(12);
@@ -134,7 +154,7 @@ sealed class Tray : ApplicationContext
     // While the service holds automation with an alert, resuming is not the next step. Checking the cause is.
     // An alert while automation still runs, such as a failed backup, keeps the pause command.
     bool Held => alert != null && paused;
-    string ToggleCommand => Held ? "--diagnostics" : "--pause";
+    string ToggleCommand => DesktopCommand.Toggle(paused, Held);
     void PruneUnshown(long now)
     {
         int old = 0;
@@ -230,44 +250,67 @@ sealed class Tray : ApplicationContext
         tray.Visible = true;
         AgentLog.Note("tray-restored");
     }
-    void Invalidate()
+    void StopSessionWork()
     {
         session.Cancel(); session.Dispose(); session = new();
+    }
+    void Invalidate()
+    {
+        StopSessionWork();
         hotkeys.Update([]);
+        unsent = [];
     }
     readonly CancellationTokenSource stopWatching = new();
     bool watching;
     async Task Watch(long observed)
     {
-        if(watching || stopWatching.IsCancellationRequested)return;
+        if(watching || stopWatching.IsCancellationRequested || Awake()<watchLink.NextTry)return;
         watching=true;
         try
         {
             while(!stopWatching.IsCancellationRequested && connected)
             {
                 var reply=await Transport.Call(new(Operation.Watch){Version=observed},false,9000,stopWatching.Token);
-                if(stopWatching.IsCancellationRequested || reply.Error!=null)return;
-                if(reply.Signal!=observed)await Pulse();
+                if(stopWatching.IsCancellationRequested)return;
+                if(reply.Error!=null){Write(watchLink.Fail("reply-error",Awake()));return;}
+                Write(watchLink.Recover(Awake(),out _));
+                if(reply.Signal!=observed)await pulses.Request(true);
                 observed=reply.Signal;
             }
         }
+        catch(Exception) when(stopWatching.IsCancellationRequested){}
         catch(Exception e)
-        { AgentLog.Note("watch:"+e.GetType().Name); }
+        { Write(watchLink.Fail(CallFault.Describe(e),Awake())); }
         finally{watching=false;}
     }
-    async Task Pulse()
+    static void Write(string? line) { if (line != null) AgentLog.Write(line); }
+    // follow asks for one more pulse right after a request that is already running.
+    async void RequestPulse(bool follow) => await pulses.Request(follow);
+    // Runs through pulses only, never twice at the same time. Returns false when the service did not give a usable reply.
+    async Task<bool> Pulse()
     {
-        if (busy) return;
-        busy = true;
+        HotkeyPress[] pressed = [];
         try
         {
-            launcher.Tick();
             RefreshLanguage();
             RestoreTrayIcon();
+            // A failed connection attempt polls the pipe for up to 1.6 seconds. Once disconnected, ask Windows for the
+            // service state first, which is cheap enough to keep a restarted service from waiting for the tray.
+            if (link.Failures > 1)
+            {
+                int service = Transport.ServicePid();
+                bool due = link.Due(service, Awake());
+                if (service <= 0) { Lost("service-stopped", false); return false; }
+                if (!due) { ShowLost(); return false; }
+            }
             var info = SessionActions.Read(hotkeys.Error);
-            var pressed = hotkeys.Pressed;
+            pressed = [.. unsent.Union(hotkeys.Take())];
+            unsent = [];
             var req = new Request(Operation.Pulse) { Session = info, Pressed = pressed.Length > 0 ? pressed : null, Version = generation };
             var reply = await Transport.Call(req, false, 2000);
+            if (reply.Error != null && reply.Error != "권한 없음") { Lost("reply-error", false); return false; }
+            if (link.Failures > 0) watchLink.Hurry();
+            Write(link.Recover(Awake(), out bool announce));
             if (reply.Error == "권한 없음")
             {
                 Invalidate();
@@ -276,10 +319,8 @@ sealed class Tray : ApplicationContext
                 Show("권한 없음", TrayState.Warning);
                 timer.Interval = 3000;
                 AgentLog.Note("pulse-denied");
-                return;
+                return true;
             }
-            if (reply.Error != null) throw new IOException();
-            hotkeys.Sent(pressed);
             connected = true;
             lastPulse = Environment.TickCount64;
             if (generation != reply.Generation || paused != reply.Paused || info.Locked) Invalidate();
@@ -295,25 +336,52 @@ sealed class Tray : ApplicationContext
             else if(reply.MonitorOnly) Show("복구 후 모니터 예약만 실행",TrayState.Warning);
             else if (hotkeys.Error is { } error) Show(error, TrayState.Warning);
             else Show(ActiveText, TrayState.Active);
-            foreach (var job in reply.Jobs ?? [])
+            var jobs = reply.Jobs ?? [];
+            // A second balloon would hide whether a scheduled notice was shown, so arriving work leaves this one out.
+            if (announce && jobs.Length == 0) _ = Notify(T("서비스와 다시 연결되었습니다."), ToolTipIcon.Info);
+            foreach (var job in jobs)
             {
                 if (paused || info.Locked || job.Generation != generation || !completed.Add(job.Token)) continue;
                 _ = Handle(job, session.Token);
             }
             await RetryReport();
+            return true;
         }
         catch (Exception ex)
         {
-            Invalidate();
-            toggle.Enabled = false;
-            alert = null;
-            long now = Environment.TickCount64;
-            if (!connected && now - started < StartupGrace) Show(Connecting, TrayState.Connecting);
-            else if (connected && now - lastPulse < ReplyGrace) Show(Waiting, TrayState.Connecting);
-            else Show(Disconnected, TrayState.Offline);
-            AgentLog.Note("pulse-failed:" + ex.GetType().Name);
+            // A missed pause must not leave input automation running. Keep only the
+            // registrations until the fast retry so a transient timeout avoids hotkey churn.
+            bool tolerate = connected && link.Failures == 0 && CallFault.TimedOut(ex);
+            Lost(CallFault.Describe(ex), tolerate);
+            if (tolerate && pressed.Length > 0)
+            {
+                // A press that may have been received is never sent again, because it could run twice.
+                if (CallFault.Undelivered(ex)) unsent = pressed;
+                else AgentLog.Note("hotkey-unconfirmed");
+            }
+            return false;
         }
-        finally { Interlocked.Exchange(ref lastProgress, Awake()); busy = false; }
+        finally { Interlocked.Exchange(ref lastProgress, Awake()); }
+    }
+    void Lost(string what, bool tolerate)
+    {
+        long now = Awake();
+        Write(link.Fail(what, now));
+        timer.Interval = link.Interval(now, timer.Interval);
+        if (tolerate) { StopSessionWork(); return; }
+        Invalidate();
+        toggle.Enabled = false;
+        alert = null;
+        ShowLost();
+    }
+    void ShowLost()
+    {
+        long now = Environment.TickCount64;
+        if (!connected && now - started < StartupGrace) Show(Connecting, TrayState.Connecting);
+        else if (connected && now - lastPulse < ReplyGrace) Show(Waiting, TrayState.Connecting);
+        else Show(Disconnected, TrayState.Offline);
+        if (link.Alert(Awake()))
+            _ = Notify(T("서비스와 연결이 끊겨 예약이 실행되지 않을 수 있습니다. 자동으로 다시 연결하고 있습니다."), ToolTipIcon.Warning);
     }
     // A failed retry must not be treated as a lost service connection.
     async Task RetryReport()
@@ -324,7 +392,7 @@ sealed class Tray : ApplicationContext
         {
             if (item.Tries + 1 < ReportTries) reports.Enqueue((item.Request, item.Tries + 1));
             else AgentLog.Note("report-dropped");
-            AgentLog.Note("report-retry-failed:" + ex.GetType().Name);
+            AgentLog.Note("report-retry-failed:" + CallFault.Describe(ex));
         }
     }
     async Task Handle(Dispatch d, CancellationToken sessionToken)
@@ -338,6 +406,9 @@ sealed class Tray : ApplicationContext
             if (d.Prompt)
             {
                 var decision = await Countdown.ShowAsync(d, sessionToken);
+                // The service never runs a power action without a confirmation, so this holds even if the report is lost.
+                if (decision == DialogResult.Cancel)
+                    _ = Notify(T("‘{0}’ 예약의 이번 실행을 취소했습니다. 예약 자체는 그대로 유지됩니다.", T(d.Rule.Label)), ToolTipIcon.Info);
                 req = decision == DialogResult.Abort ? req with { Result = Result.Skip(AgentMessages.Pause) }
                     : decision == DialogResult.Cancel ? req with { Result = Result.Skip(AgentMessages.Cancel) }
                     : new Request(Operation.Confirm) { Token = d.Token, Defer = decision == DialogResult.Retry };
@@ -390,7 +461,7 @@ sealed class Tray : ApplicationContext
         catch (Exception ex)
         {
             if (req.Op == Operation.Report && reports.Count < 64) reports.Enqueue((req, 0));
-            AgentLog.Note("report-failed:" + ex.GetType().Name);
+            AgentLog.Note("report-failed:" + CallFault.Describe(ex));
         }
     }
     protected override void Dispose(bool disposing)

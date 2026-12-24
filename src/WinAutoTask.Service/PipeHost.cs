@@ -166,7 +166,8 @@ internal sealed class PipeHost(Coordinator coordinator, bool demo)
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
                 // Raised by the store, not by the pipe. Same policy as the scheduling loop.
-                coordinator.StopOnFault();
+                if (e is IOException io) coordinator.StorageError(io);
+                else coordinator.StopOnFault();
                 result = new("저장소 오류 · 복구 상태를 확인하세요.");
             }
             await Transport.WriteAsync(pipe, result, deadline.Token);

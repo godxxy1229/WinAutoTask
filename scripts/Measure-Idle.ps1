@@ -5,6 +5,7 @@ Opt-in idle cost measurement for an installed WinAutoTask (O2). Read-only except
 .DESCRIPTION
 Reads the rows that the health task, reconcile helper and display helper write about their own runs, watches
 process starts from the outside, samples the service and agent, and summarizes the service's opt-in counters.
+An open settings window is sampled as well. GDI and USER objects are read for the agent and settings window only.
 A run seen by both sources counts once. runs.csv holds that combined list. short-lived.csv is the outside view only.
 Creating %ProgramData%\WinAutoTask\Data\measure enables the counters for processes started afterwards.
 The health task and helpers pick it up on their next run. The service needs a restart (-Restart) to start writing.
@@ -54,6 +55,15 @@ public static class WinAutoTaskIdle {
     [DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(SafeProcessHandle h, out uint code);
     [DllImport("kernel32.dll")] static extern bool GetProcessTimes(SafeProcessHandle h, out long created, out long exited, out long kernel, out long user);
     [DllImport("kernel32.dll")] static extern bool K32GetProcessMemoryInfo(SafeProcessHandle h, out Counters c, uint size);
+    [DllImport("user32.dll")] static extern uint GetGuiResources(SafeProcessHandle h, uint flags);
+    // GDI and USER object counts. GetGuiResources returns 0 when it fails. A process with a window
+    // or tray icon never has zero of both, so that result is reported as unreadable (null).
+    public static int[] Gui(int pid) {
+        using var h = OpenProcess(0x1000, false, pid);
+        if (h.IsInvalid) return null;
+        int gdi = (int)GetGuiResources(h, 0), user = (int)GetGuiResources(h, 1);
+        return gdi > 0 || user > 0 ? new[] { gdi, user } : null;
+    }
     public sealed class StartInfo {
         public int Id, Parent;
         public string Name;
@@ -125,10 +135,36 @@ function Get-WatSample([string]$role,[int]$id){
     try{
         # Windows may give the number of an exited process to another program.
         if($p.ProcessName -notlike 'WinAutoTask*'){return $null}
+        $gdi=$userObjects=$null
+        if($role -ne 'Service'){
+            $gui=[WinAutoTaskIdle]::Gui($id)
+            if($gui){$gdi,$userObjects=$gui}
+        }
         return [pscustomobject]@{Utc=[datetime]::UtcNow.ToString('O');Role=$role;ProcessId=$id;CpuMs=[long]$p.TotalProcessorTime.TotalMilliseconds;
             PrivateMiB=[math]::Round($p.PrivateMemorySize64/1MB,2);WorkingSetMiB=[math]::Round($p.WorkingSet64/1MB,2);Handles=$p.HandleCount;Threads=$p.Threads.Count
-            StartedUtc=$p.StartTime.ToUniversalTime().ToString('O')}
+            GDIObjects=$gdi;UserObjects=$userObjects;StartedUtc=$p.StartTime.ToUniversalTime().ToString('O')}
     }catch{return $null}finally{$p.Dispose()}
+}
+# First and last valid values of the most sampled process of one role. Values that were never read stay blank.
+# GuiSamples below Samples means that GDI and USER objects are missing for part of the run.
+function Get-WatResidentSummary([object[]]$Samples,[string]$Role){
+    $set=@($Samples | Where-Object {$_ -and $_.Role -eq $Role})
+    $groups=@($set | Group-Object {[string]$_.ProcessId + '|' + $_.StartedUtc} | Sort-Object Count -Descending)
+    $rows=@(if($groups.Count){$groups[0].Group})
+    $span=0;$cpu=$null
+    if($rows.Count -gt 1){
+        $span=((ConvertTo-WatUtc $rows[-1].Utc)-(ConvertTo-WatUtc $rows[0].Utc)).TotalMinutes
+        if($span -gt 0){$cpu=[math]::Round(($rows[-1].CpuMs-$rows[0].CpuMs)/$span,1)}
+    }
+    $item=[ordered]@{Role=$Role;Processes=$groups.Count;Samples=$rows.Count
+        GuiSamples=@($rows | Where-Object {$null -ne $_.GDIObjects -and $null -ne $_.UserObjects}).Count
+        Minutes=[math]::Round($span,1);CpuMsPerMinute=$cpu}
+    foreach($name in 'PrivateMiB','Handles','GDIObjects','UserObjects'){
+        $valid=@($rows | Where-Object {$null -ne $_.$name} | ForEach-Object {$_.$name})
+        $item[$name + 'First']=$(if($valid.Count){$valid[0]})
+        $item[$name + 'Last']=$(if($valid.Count){$valid[-1]})
+    }
+    return [pscustomobject]$item
 }
 function ConvertTo-WatUtc([string]$text){
     return [datetime]::Parse($text,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind)
@@ -313,8 +349,10 @@ try{
                 $samples.Add($s)
                 if(!$first -and $s.ProcessId -eq $svcId -and [datetime]::UtcNow -ge $baselineAt){$first=$s}
             }
-            foreach($agent in @(Get-Process -Name 'WinAutoTask.Agent' -ErrorAction SilentlyContinue)){
-                $a=Get-WatSample 'Agent' $agent.Id; if($a){$samples.Add($a)}; $agent.Dispose()
+            foreach($role in 'Agent','Desktop'){
+                foreach($resident in @(Get-Process -Name ('WinAutoTask.' + $role) -ErrorAction SilentlyContinue)){
+                    $a=Get-WatSample $role $resident.Id; if($a){$samples.Add($a)}; $resident.Dispose()
+                }
             }
             $nextSample=[datetime]::UtcNow.AddSeconds(60)
         }
@@ -357,6 +395,7 @@ $healthExits=@($health | Where-Object {
 $roles=@('Health','Reconcile','Display') + @($runs | ForEach-Object {$_.Role} | Where-Object {$_ -notin 'Health','Reconcile','Display','Probe','Service'} | Sort-Object -Unique)
 $byRole=@($roles | ForEach-Object {Get-WatRunSummary $runs $_ $observedMinutes})
 $reconcile=$byRole | Where-Object Role -eq 'Reconcile'
+$residents=@('Agent','Desktop' | ForEach-Object {Get-WatResidentSummary $samples.ToArray() $_})
 $elapsedMin=$null; $svcCpuPerMin=$null
 if($first -and $last){
     $elapsedMin=([datetime]$last.Utc-[datetime]$first.Utc).TotalMinutes
@@ -384,7 +423,7 @@ $summary=[ordered]@{
     ReconcileRuns=$reconcile.Runs
     ReconcileCpuMsTotal=$reconcile.CpuMsTotal
     ObservedMinutes=[math]::Round($observedMinutes,2)
-    # The agent and settings window are resident processes. samples.csv already covers them.
+    # The agent and settings window are resident processes. ResidentByRole and samples.csv cover them.
     ShortLivedCpuMsTotal=($byRole | Where-Object {$_.Role -notin 'WinAutoTask.Agent.exe','WinAutoTask.Desktop.exe'} | Measure-Object CpuMsTotal -Sum).Sum
     ShortLivedCpuMsObserved=$(if($short.Count){($short | Where-Object { $_.Role -notin 'Probe','Service' } | Measure-Object CpuMs -Sum).Sum}else{0})
     ShortLivedMissed=$watch.Missed
@@ -397,6 +436,7 @@ $summary=[ordered]@{
     PipeAcceptFaults=$(if($lastCounter){[long]$lastCounter.accept_faults}else{$null})
     PipePeakActive=$(if($lastCounter){[long]$lastCounter.peak_active}else{$null})
     RunsByRole=$byRole
+    ResidentByRole=$residents
 }
 $failures=New-Object Collections.Generic.List[string]
 if($Smoke){
@@ -414,7 +454,11 @@ if($Smoke){
 }
 $summary.SmokeFailures=@($failures)
 $summary | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $Output 'summary.json') -Encoding UTF8
-[pscustomobject]$summary | Select-Object -Property * -ExcludeProperty RunsByRole | Format-List | Out-String -Width 160 | Write-Output
+[pscustomobject]$summary | Select-Object -Property * -ExcludeProperty RunsByRole,ResidentByRole | Format-List | Out-String -Width 160 | Write-Output
 $byRole | Format-Table -AutoSize | Out-String -Width 160 | Write-Output
+$residents | Format-List | Out-String -Width 160 | Write-Output
+foreach($item in $residents){
+    if($item.GuiSamples -lt $item.Samples){Write-Warning ($item.Role + ' GDI and USER objects were read in ' + $item.GuiSamples + ' of ' + $item.Samples + ' samples.')}
+}
 if($failures.Count){Write-Error ('Idle smoke failed: ' + ($failures -join '; ')) -ErrorAction Continue; exit 1}
 Write-Output $Output

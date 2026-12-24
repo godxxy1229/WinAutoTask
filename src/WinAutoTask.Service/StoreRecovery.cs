@@ -32,6 +32,29 @@ public sealed partial class Store
         ClockReview=false;
         Checkpoint=now;
     }
+    internal bool ReopenExisting()
+    {
+        // Load() performs startup migration and marks in-flight work interrupted.
+        // Here we keep the same generation and retry final writes against the same state.
+        var existing = db;
+        db = Open(Path.Combine(root, "state.db"), SqliteOpenMode.ReadWrite);
+        bool accepted = false;
+        try
+        {
+            if ((long)Scalar("PRAGMA user_version")! != 1 ||
+                (string?)Scalar("PRAGMA quick_check") != "ok" ||
+                Get("state") != Json.Write(Current) || Get("boot") != Boot ||
+                Get("uncertain") == "1" || ClockReview != (Get("clock-review") == "1")) return false;
+            Sql("PRAGMA synchronous=FULL");
+            accepted = true;
+            return true;
+        }
+        finally
+        {
+            if (accepted) existing.Dispose();
+            else { db.Dispose(); db = existing; }
+        }
+    }
     internal bool Probe()
     {
         if(Unavailable || Uncertain || File.Exists(marker)!=Current.Paused)return false;
@@ -147,6 +170,7 @@ public sealed partial class Store
                 if(File.Exists(live+suffix))File.Move(live+suffix,Path.Combine(saved,"state.db"+suffix));
             if(File.Exists(live))File.Replace(staged,live,Path.Combine(saved,"state.db"));
             else File.Move(staged,live);
+            unsaved.Clear();
             Checkpoint=null; Uncertain=false;
             Load(now,ticks);
             Unrestrict();

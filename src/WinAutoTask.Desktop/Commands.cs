@@ -25,6 +25,7 @@ public partial class MainWindow
     internal Func<ImportReview, bool?>? ShowImport { get; set; }
     internal Func<string?>? PickImportFile { get; set; }
     internal Func<string?>? PickExportFile { get; set; }
+    internal Func<Request, Task<Response>>? ReadService { get; set; }
     /// <summary>Sends one change. Recovery requests skip the editor permission check because the service decides.</summary>
     async Task<bool> Change(Request request, bool edit = true)
     {
@@ -48,7 +49,7 @@ public partial class MainWindow
         if (!CanEdit || model?.Data is not { Paused: true, Until: { } whenDue } current) return;
         if (Confirm(T("자동 재개 취소"), T("{0} 자동 재개를 취소하고 직접 재개할 때까지 중지합니다.", Ui.Local(whenDue, "MM.dd HH:mm")),
             T("자동 재개 취소"), DialogTone.Question, T("돌아가기")))
-            await Change(new(Operation.Pause) { Version = current.Version });
+            await SendPause(current.Version, null);
     }
     /// <summary>
     /// Replaces the end of a timed pause with one request, so automation never resumes in between. The request carries the
@@ -60,22 +61,15 @@ public partial class MainWindow
         if (!CanEdit || model is not { Data: { Paused: true, Until: not null } } s) return;
         var picker = new PausePicker(s);
         if (picker.CreateDialog(this).Ask())
-            await Change(new(Operation.Pause) { Version = s.Data.Version, Until = picker.Confirmed() });
+            await SendPause(s.Data.Version, picker.Confirmed());
     }
     async void PauseClick(object sender, RoutedEventArgs e)
     {
         if (!CanEdit || model == null) return;
-        var s = model.Data;
-        if (s.Paused)
-        {
-            // Resuming with no schedule turned on is allowed. The preview says exactly what will happen next.
-            await ResumeWithPreview();
-            return;
-        }
-        var picker = new PausePicker(model);
-        if (!Dialogs.Confirm(this, T("모두 일시 중지"), T("예약, 전원 작업, 단축키와 반복 입력을 중지합니다.\n이미 전달된 요청은 취소하지 못할 수 있습니다."), picker, T("중지"),
-            tone: DialogTone.Question, cancel: T("돌아가기"))) return;
-        await Change(new(Operation.Pause) { Version = s.Version, Until = picker.Confirmed() });
+        // The button does what its label says. The tray never comes here because it names pause or resume itself.
+        // Resuming with no schedule turned on is allowed. The preview says exactly what will happen next.
+        if (model.Data.Paused) await ResumeWithPreview();
+        else await PauseWithPicker();
     }
     async void LeaveMonitorClick(object sender, RoutedEventArgs e)
     {

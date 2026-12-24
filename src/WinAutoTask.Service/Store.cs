@@ -242,7 +242,43 @@ public sealed partial class Store : IDisposable
         } while (it.MoveNext());
         tx.Commit();
     }
+    // Jobs are at-most-once. Retain only their final writes after a busy/failed
+    // commit, never the commands themselves. A blocked engine accepts no new work.
+    // Claimed is false for a key press that never got a row.
+    readonly Queue<(Occurrence Item, Result Result, DateTimeOffset At, bool Claimed)> unsaved = new();
     public void Finish(Occurrence o, Result result, DateTimeOffset now)
+    {
+        try { WriteResult(o, result, now); }
+        catch (Exception e) when (e is SqliteException or IOException)
+        {
+            // At most 256 in flight and one additional claim which hit the limit.
+            if (unsaved.Count(u => u.Claimed) < 257) unsaved.Enqueue((o, result, now, true));
+            else Audit.Log("Result retry capacity exhausted");
+            throw;
+        }
+    }
+    // Key presses that were not run because the store did not answer. Only the record is kept, so they never run later.
+    // They have their own limit and cannot take the place of a job result.
+    internal const int UnclaimedLimit = 64;
+    internal void SkipLater(IEnumerable<Occurrence> items, DateTimeOffset now)
+    {
+        foreach (var o in items)
+        {
+            if (unsaved.Count(u => !u.Claimed) >= UnclaimedLimit) { Audit.Log("Key press record capacity exhausted"); return; }
+            unsaved.Enqueue((o, Result.Skip("서비스 또는 시계 공백"), now, false));
+        }
+    }
+    internal void FlushResults()
+    {
+        while (unsaved.TryPeek(out var next))
+        {
+            if (next.Claimed) WriteResult(next.Item, next.Result, next.At);
+            // Inserted as a finished row. An existing row, in progress or finished, is left alone.
+            else SkipBatch([next.Item], next.At, next.Result.Reason);
+            unsaved.Dequeue();
+        }
+    }
+    void WriteResult(Occurrence o, Result result, DateTimeOffset now)
     {
         Sql("UPDATE runs SET status=$p0,reason=$p1,at=$p2,sent=$p3 WHERE id=$p4 AND slot=$p5 AND status=-1",
             (int)result.Status, Reasons.Encode(result.Reason), now.ToUnixTimeMilliseconds(), result.Sent ? 1 : 0, o.Rule.Id.ToString("N"), o.Key);

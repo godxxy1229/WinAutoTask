@@ -11,7 +11,7 @@ Windows PC에서 모니터 전원, 프로그램 실행, 알림 등을 예약합�
 
 ## 설치 파일 선택
 
-이 소스는 **0.2.0-beta.14** 후보입니다. Windows **설정 → 시스템 → 정보 → 시스템 종류**를 확인한 뒤 [공개된 릴리스](https://github.com/godxxy1229/WinAutoTask/releases)에서 맞는 파일 하나를 선택하세요.
+이 소스는 **0.2.0-beta.17** 후보입니다. Windows **설정 → 시스템 → 정보 → 시스템 종류**를 확인한 뒤 [공개된 릴리스](https://github.com/godxxy1229/WinAutoTask/releases)에서 맞는 파일 하나를 선택하세요.
 
 | 설치 방식 | Windows x64 | Windows 11 Arm64 시험판 |
 | --- | --- | --- |
@@ -19,6 +19,8 @@ Windows PC에서 모니터 전원, 프로그램 실행, 알림 등을 예약합�
 | 오프라인 | `WinAutoTask-Offline-x64.exe` | `WinAutoTask-Offline-arm64.exe` |
 
 일반판은 필요할 때 동의 후 같은 아키텍처의 .NET 10 Desktop Runtime을 추가합니다. .NET 8은 유지됩니다. 오프라인판은 기존 런타임을 사용하거나 앱 전용 런타임을 [압축해 설치](docs/guide.ko.md#설치-저장-공간)합니다.
+
+**beta.17 후보**는 설치 중 파일이 잠기면 교체 전에 멈추고, 일시적인 저장 오류가 풀리면 실행 결과를 다시 기록합니다. 편집 중 트레이에서 중지를 요청하면 확인이 끝날 때까지 대기 안내가 표시됩니다. [변경된 사용법과 복구 절차](docs/guide.ko.md#beta17-사용-팁)
 
 ## 첫 예약 만들기
 

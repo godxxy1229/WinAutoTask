@@ -21,7 +21,8 @@ public partial class MainWindow
     void UpdateStateLine()
     {
         string text = "", glyph = "\uE7BA";
-        if (!connected)
+        if (waiting == TrayIntent.Pause && IntentBlocked && !(connected && model?.Data.Paused == true)) text = WaitingText(TrayIntent.Pause);
+        else if (!connected)
         {
             if (ServiceStatus.Text != T("연결 중")) text = ServiceStatus.Text + " · " + T("자동화 상태를 확인할 수 없음");
         }
@@ -46,6 +47,9 @@ public partial class MainWindow
         StateText.Text = text;
         StateLine.ToolTip = text.Length > 0 ? text : null;
         AutomationProperties.SetName(StateLine, text);
-        if (text.Length > 0 && UIElementAutomationPeer.FromElement(StateLine) is { } peer) peer.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+        if (text.Length > 0) Announce(StateText);
     }
+    /// <summary>A text block has an automation peer. A border has none, so it could never be announced.</summary>
+    static void Announce(System.Windows.Controls.TextBlock text) =>
+        UIElementAutomationPeer.FromElement(text)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
 }

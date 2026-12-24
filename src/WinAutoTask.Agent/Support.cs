@@ -41,6 +41,13 @@ static class AgentLog
             if (last.Count >= 256) last.Clear();
             last[code] = now;
         }
+        Write(code);
+    }
+    // For callers that already limit how often they write, such as LinkMonitor.
+    public static void Write(string code)
+    {
+        if (file == null) return;
+        code = Clean(code);
         string line = DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ") + " " + code + Environment.NewLine;
         ThreadPool.UnsafeQueueUserWorkItem(_ => Append(line), null);
     }
@@ -74,21 +81,39 @@ static class Outcomes
     };
 }
 
-// Opens the settings window once per cold start. Clicks during startup are coalesced into one follow-up request.
+// Opens the settings window once per cold start. Clicks during startup are coalesced into one follow-up request,
+// and a pause or resume among them is kept. The timer runs only while such a request is waiting.
 sealed class Launcher(Action failed) : IDisposable
 {
     const int ReadyLimit = 15000;
+    System.Windows.Forms.Timer? retry;
     Process? pending;
     string? current, queued;
     long since;
     public void Open(string arg)
     {
-        if (Starting()) { if (arg != current) queued = arg; return; }
+        if (Starting())
+        {
+            queued = DesktopCommand.Queue(current, queued, arg);
+            if (retry == null)
+            {
+                retry = new() { Interval = 300 };
+                retry.Tick += (_, _) => Tick();
+            }
+            retry.Enabled = queued != null;
+            return;
+        }
+        // A request still waiting for this moment is older than this click, but a waiting pause or resume is kept.
+        arg = DesktopCommand.Queue(null, queued, arg) ?? arg;
+        queued = null;
+        if (retry != null) retry.Enabled = false;
         Start(arg);
     }
-    public void Tick()
+    void Tick()
     {
-        if (queued == null || Starting()) return;
+        if (queued != null && Starting()) return;
+        retry!.Enabled = false;
+        if (queued == null) return;
         var next = queued;
         queued = null;
         Start(next);
@@ -123,7 +148,7 @@ sealed class Launcher(Action failed) : IDisposable
             failed();
         }
     }
-    public void Dispose() { pending?.Dispose(); pending = null; }
+    public void Dispose() { retry?.Dispose(); pending?.Dispose(); pending = null; }
 }
 
 enum TrayState { Connecting, Active, Paused, Warning, Offline }

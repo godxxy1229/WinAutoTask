@@ -223,6 +223,7 @@ public sealed partial class Coordinator : IAsyncDisposable
 
     Response HandleCore(Request req, Peer peer)
     {
+        long arrived = awake();
         lock (gate)
         {
             var now = Now;
@@ -246,7 +247,7 @@ public sealed partial class Coordinator : IAsyncDisposable
             if (req.Op is Operation.Pulse or Operation.Report or Operation.Confirm)
             {
                 if (!peer.Agent || demo) return new("권한 없음");
-                return SessionRequest(req, peer);
+                return TimedSession(req, peer, arrived);
             }
             if (!peer.Operator) return new("운영자 권한이 필요합니다.");
             // A storage wait refuses the change, but an operator acted after the wake. Keep the displays as they are.
@@ -515,7 +516,7 @@ public sealed partial class Coordinator : IAsyncDisposable
             foreach (var r in State.Rules)
             {
                 if (!r.Enabled || r.Calendar) continue;
-                if (r.Trigger == Trigger.AfterBoot && up >= r.Minutes * 60000L && afterBoot.Add(r.Id))
+                if (r.Trigger == Trigger.AfterBoot && up >= r.Minutes * 60000L && !afterBoot.Contains(r.Id))
                     due.Add(new(r, now.AddMilliseconds(r.Minutes * 60000L - up), "boot/" + store.Boot + "/" + r.Minutes));
                 if (r.Trigger == Trigger.Idle && Online && active is { IdleSeconds: long idle } && idle >= 0)
                 {
@@ -523,7 +524,6 @@ public sealed partial class Coordinator : IAsyncDisposable
                     string epoch = active.Id + "/" + active.InputEpoch;
                     if (idle >= limit && idleEpoch.GetValueOrDefault(r.Id) != epoch)
                     {
-                        idleEpoch[r.Id] = epoch;
                         due.Add(new(r, now.AddSeconds(limit - idle), "idle/" + store.Boot + "/" + epoch + "/" + limit));
                     }
                     // One claim per distinct input epoch.
@@ -535,7 +535,13 @@ public sealed partial class Coordinator : IAsyncDisposable
             foreach (var o in due) SupersedeRecovery(o.Rule);
             foreach (var o in due)
             {
-                if (!store.Claim(o, now)) continue;
+                // A failed transaction must leave the trigger eligible for the recovery pass.
+                // A duplicate is already durable and can be retired just like a new claim.
+                bool claimed = store.Claim(o, now);
+                if (o.Rule.Trigger == Trigger.AfterBoot) afterBoot.Add(o.Rule.Id);
+                if (o.Rule.Trigger == Trigger.Idle && active is { } session)
+                    idleEpoch[o.Rule.Id] = session.Id + "/" + session.InputEpoch;
+                if (!claimed) continue;
                 string? reason = DateRules.Exclusion(o.Rule, o.Due, zone) ?? (blocked ? "전체 일시 중지" : gap || Planner.TooLate(o.Due, now) ? "실행 시각 경과" :
                     o.Rule.Calendar && o.Due < started.AddSeconds(State.Settings.StartWait) ? "시작 대기 중" :
                     due.Any(d => d.Rule.Id != o.Rule.Id && Planner.SameTarget(o.Rule,d.Rule) && DateRules.Exclusion(d.Rule, d.Due, zone) == null) ||
@@ -544,7 +550,7 @@ public sealed partial class Coordinator : IAsyncDisposable
                 Start(o);
             }
             if (recovery != null) RecoverDisplay(now);
-            ProcessJobs(now);
+            TimedJobs(now);
             if (now >= cursor) cursor = now;
             clockSample = now;
             lastAwake = monotonic;

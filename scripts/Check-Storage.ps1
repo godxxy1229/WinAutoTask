@@ -162,11 +162,11 @@ function Test-StorageRollback {
 
 # Unattended failure before any file is replaced. The lock is held on a document, which
 # Restart Manager does not inspect, and closing applications is disabled as well.
-function Test-BlockedUpgrade([string]$Expected) {
+function Test-BlockedUpgrade([string]$Expected,[IO.FileShare]$Share = [IO.FileShare]::None) {
     $log=Join-Path $env:RUNNER_TEMP 'installer-blocked.log'
     $backups=Join-Path $env:ProgramData 'WinAutoTask\Backup'
     $count=@(Get-ChildItem -LiteralPath $backups -Directory).Count
-    $held=[IO.File]::Open((Join-Path $folder 'README.md'),[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::None)
+    $held=[IO.File]::Open((Join-Path $folder 'README.md'),[IO.FileMode]::Open,[IO.FileAccess]::Read,$Share)
     try {
         Confirm-SetupResult '^Result: app=unchanged service=(running|starting) automation=paused before=paused cause=file-locked$' {
             $p=Start-Process -FilePath (Join-Path $Release "WinAutoTask-Offline-$Arch.exe") -WindowStyle Hidden -PassThru -ArgumentList (
@@ -200,6 +200,7 @@ function Test-InterruptedUpgrade([string]$Expected) {
 # Starts from an upgrade that already kept $Kept without a /Storage option.
 function Test-StoragePolicy([string]$Kept) {
     Test-BlockedUpgrade $Kept
+    Test-BlockedUpgrade $Kept ([IO.FileShare]::Read)
     # The sole synthetic rule is disabled. Check a cancellation from a running
     # profile, then an interrupted upgrade that began with a timed pause.
     $stage=New-SetupStage

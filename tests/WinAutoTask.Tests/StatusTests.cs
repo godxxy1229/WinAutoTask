@@ -7,6 +7,17 @@ namespace WinAutoTask.Tests;
 
 public sealed partial class EngineTests
 {
+    // Reconciliation runs on a real worker thread. Do not advance minutes of virtual
+    // time while that thread is waiting for its first timeslice on a busy runner.
+    void WaitForPauseRegistration()
+    {
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            engine.Tick();
+            return Read().ExternalCount >= 0;
+        }, TimeSpan.FromSeconds(5)), "Timed out waiting for the sandbox registrar.");
+    }
+
     // From artifacts/beta8-review/evidence/pause.cs.txt, extended with the status fields
     // used by the home screen and by --check --strict.
     [Theory]
@@ -23,6 +34,7 @@ public sealed partial class EngineTests
         var until = clock.Now.AddSeconds(60);
         Assert.Null(Send(Operation.Pause, until: until).Error);
         if (after) { Assert.Null(Pulse().Error); seen = clock.Now; }
+        WaitForPauseRegistration();
         for (int i = 0; i < 180; i++) Step(1000);
         var view = Read();
         bool held = before && !after;
@@ -70,6 +82,7 @@ public sealed partial class EngineTests
         var reply = Pulse();
         Assert.True(reply.Paused);
         Assert.Empty(reply.Jobs!);
+        WaitForPauseRegistration();
         Step(1000);
         Assert.False(db.Current.Paused);
         Assert.Equal(paused + 1, db.Current.Generation);
@@ -199,13 +212,13 @@ public sealed partial class EngineTests
             Assert.Null(Send(Operation.Save, [rule]).Error);
             Assert.Equal(1000, engine.DelayMilliseconds);
             Assert.Null(Send(Operation.Resume).Error);
-            Assert.Equal(250, engine.DelayMilliseconds);
+            Assert.Equal(rule.Trigger == Trigger.Idle ? 250 : 1000, engine.DelayMilliseconds);
             Assert.Null(Send(Operation.Pause, until: clock.Now.AddMinutes(1)).Error);
             Assert.Equal(1000, engine.DelayMilliseconds);
             Step(59800);
             Assert.Equal(200, engine.DelayMilliseconds);
             Step(200);
-            Assert.Equal(250, engine.DelayMilliseconds);
+            Assert.Equal(rule.Trigger == Trigger.Idle ? 250 : 1000, engine.DelayMilliseconds);
             Assert.Null(Send(Operation.Pause).Error);
         }
     }

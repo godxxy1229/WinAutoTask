@@ -30,14 +30,6 @@ public partial class MainWindow
         Scroll.ScrollToTop();
     }
 
-    void ArrangeCards(object sender, SizeChangedEventArgs e)
-    {
-        // Width includes both half-gutters. The window's own scroll viewer owns scrolling.
-        int columns = Math.Clamp((int)(e.NewSize.Width / 348), 1, 4);
-        var panel = (UniformGrid)sender;
-        if (panel.Columns != columns) panel.Columns = columns;
-    }
-
     void UpdateViews(int count)
     {
         bool cards = CardsActive, table = TableMode.IsChecked == true;
@@ -125,6 +117,10 @@ public partial class MainWindow
     void RevealCard(RuleRow row, bool focus = false)
     {
         RuleCards.UpdateLayout();
+        // A card outside the visible rows is built first.
+        int position = RuleCards.Items.IndexOf(row);
+        if (position >= 0 && RuleCards.ItemContainerGenerator.ContainerFromIndex(position) == null)
+            Descendant<CardPanel>(RuleCards)?.BringIndexIntoViewPublic(position);
         if (RuleCards.ItemContainerGenerator.ContainerFromItem(row) is FrameworkElement item)
         {
             item.BringIntoView();
