@@ -208,7 +208,10 @@ public partial class MainWindow : Window
         LeaveMonitor.IsEnabled = ClockButton.IsEnabled = DiagBackup.IsEnabled = CanEdit;
         RestoreButton.IsEnabled = CanAct && model?.Diagnostics?.CanRestore == true && BackupList.SelectedItem is string;
         BackupList.IsEnabled = model?.Diagnostics?.Backups.Length > 0;
-        LanguageBox.IsEnabled = ApplyLanguage.IsEnabled = !working;
+        LanguageBox.IsEnabled = ApplyLanguage.IsEnabled = !working && !editing;
+        // Modal ownership already guards the editor itself. Keep the main controls
+        // guarded between closing the editor, rechecking the version and saving.
+        if (Content is UIElement page) page.IsEnabled = !editing;
         ShowDraftState();
     }
     void SetConnected(bool online, string? text = null, bool connecting = false)
@@ -238,8 +241,9 @@ public partial class MainWindow : Window
         else List.IsEnabled = Log.IsEnabled = true;
         HeaderButtons();
         Warning.Visibility = VisibleIf(message.Length > 0);
+        bool announce = change || WarningText.Text != message;
         WarningText.Text = message;
-        if (change && UIElementAutomationPeer.FromElement(WarningText) is { } peer) peer.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+        if (announce && UIElementAutomationPeer.FromElement(WarningText) is { } peer) peer.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
         UpdateStateLine();
     }
     bool CanRefresh => ready && !reopening && !Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished;
@@ -668,6 +672,7 @@ public partial class MainWindow : Window
         switch (NextAction.Tag as string)
         {
             case "tray": await StartTray(); break;
+            case "tray-rights": SelectPage(4); break;
             case "access": RetryClick(sender, e); break;
             case "resume": if (CanEdit) await ResumeWithPreview(); break;
             case "locked": await Refresh(true); break;
@@ -708,12 +713,12 @@ public partial class MainWindow : Window
         ApplyLanguage.Visibility = VisibleIf(LanguageBox.SelectedItem is ComboBoxItem { Tag: string value } && value != I18n.Language);
     async void ApplyLanguageClick(object sender, RoutedEventArgs e)
     {
-        if (!ready || reopening || working || OwnedWindows.Count > 0 ||
+        if (!ready || reopening || working || editing || OwnedWindows.Count > 0 ||
             LanguageBox.SelectedItem is not ComboBoxItem { Tag: string value } || value == I18n.Language) return;
         // The window is rebuilt for a new language, so an unsaved draft is saved or discarded first.
         // Keeping the draft leaves the choice and the Apply button in place.
         if (SettingsDirty && (!await LeaveSettings() || SettingsDirty)) return;
-        if (!ready || reopening || working) return;
+        if (!ready || reopening || working || editing) return;
         try { SetLanguage(value); }
         catch (Exception) { Info(T("언어 설정을 저장하지 못했습니다.")); return; }
         Reopen(3);

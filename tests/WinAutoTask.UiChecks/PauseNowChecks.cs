@@ -61,6 +61,18 @@ partial class Program
             EditDrafts.Conflict(Guid.NewGuid(), running, elsewhere)];
         if (conflicts.Distinct().Count() != 3 || !korean && conflicts.Any(Hangul)) throw new Exception("Conflicts are not told apart: " + string.Join(" | ", conflicts));
         if (!EditDrafts.Stored(rule, elsewhere with { Rules = [rule with { Revision = 9 }] }) || EditDrafts.Stored(rule, elsewhere)) throw new Exception("Wrong stored check");
+
+        // A changed timed pause keeps the chosen length, but never starts on one that newly brings the resume forward.
+        DateTimeOffset nine = new(DateTime.SpecifyKind(DateTime.Today.AddHours(9), DateTimeKind.Local));
+        PausePicker Change(DateTimeOffset end) => new(View(paused with { Until = end }) with { Now = nine }, () => nine);
+        var picker = Change(nine.AddHours(3));
+        picker.Select(T("오늘까지"));
+        if (picker.SelectedLabel != T("오늘까지")) throw new Exception("The chosen pause length was lost");
+        picker = Change(nine.AddHours(3));
+        picker.Select(T("지금부터 1시간"));
+        if (picker.SelectedLabel != T("1시간 연장") || picker.Confirmed() != nine.AddHours(4)) throw new Exception("A longer pause was shortened by an earlier choice");
+        picker.Select(T("지금부터 1시간"), shorten: true);
+        if (picker.Confirmed() != nine.AddHours(1)) throw new Exception("A deliberate shorter pause was lost");
         Console.WriteLine("PASS pause reports for every answer and state, and edits after a pause or a conflict");
     }
 
@@ -114,6 +126,18 @@ partial class Program
         Editor? open = null;
         try
         {
+            // The practice has made-up pause buttons. A real request closes it first and then asks on its own.
+            asked.Clear();
+            var practice = new PracticeView().CreateDialog(w);
+            practice.WindowStartupLocation = WindowStartupLocation.Manual;
+            practice.Left = practice.Top = -20000; practice.ShowActivated = practice.ShowInTaskbar = false;
+            practice.Show();
+            w.NavigateTo(4);
+            if (practice.IsVisible || WaitingStrip.Find(practice) != null || asked.Count != 0) throw new Exception("A real pause request appeared in the practice");
+            await Until(() => asked.Count > 0, 6000, "The pause request was lost with the practice");
+            await Task.Delay(500);
+            if (asked is not [var only] || only != T("모두 일시 중지") || (await Read()).Data.Paused) throw new Exception("Expected one confirmation after the practice: " + string.Join(" | ", asked));
+
             // One request, no second question. Nothing claims a pause before the service has answered.
             asked.Clear();
             open = edit((await Read()).Data);
@@ -151,6 +175,7 @@ partial class Program
             // The real edit path. Exceptions from the hook are kept, because the window calls it from an event handler.
             Exception? problem = null;
             int opened = 0, questions = 0;
+            string closing = "";
             void Host(Action<Editor> body) => w.ShowEditor = editor =>
             {
                 opened++;
@@ -189,10 +214,20 @@ partial class Program
                 w.NavigateTo(4);
                 Click(editor);
                 PumpUntil(() => Says(editor, PausedText), "No pause before saving");
+                // The window is closed during the read before the save, when no dialog is open any more.
+                w.ReadService = request =>
+                {
+                    if (w.OwnedWindows.OfType<Editor>().Any(x => x.IsVisible)) return send(request);
+                    w.ReadService = null;
+                    w.Close();
+                    closing = w.EventNoteText.Text;
+                    return send(request);
+                };
             });
             w.NavigateTo(2);
             await Stored("Saved after a pause");
             if (opened != 1 || asked.Count != 0 || !(await Read()).Data.Paused) throw new Exception("A pause got in the way of saving: " + string.Join(" | ", asked));
+            if (!w.IsVisible || closing != T("예약을 저장하고 있습니다. 끝난 뒤 창을 닫으세요.")) throw new Exception("The window closed before the edit was saved: " + closing);
 
             // Someone else saves meanwhile. The same input opens again, asks before it is dropped and is saved on the new state.
             await Run();
@@ -212,8 +247,12 @@ partial class Program
                     return;
                 }
                 if (editor.RuleName.Text != "Draft kept") throw new Exception("The draft was lost after a conflict");
+                // One question, also while the time is not valid.
+                int? minute = editor.Minute.Number;
+                editor.Minute.Digits.Text = "";
                 editor.Close();
                 if (!editor.IsVisible || questions != 1) throw new Exception("The reopened draft closes without a question");
+                editor.Minute.Set(minute ?? 0);
             });
             w.NavigateTo(2);
             await Stored("Draft kept");

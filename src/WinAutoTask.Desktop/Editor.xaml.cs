@@ -24,6 +24,8 @@ public partial class Editor : Window
     readonly CheckBox[] checks = new CheckBox[7];
     bool updating = true;
     public Schedule? Saved { get; private set; }
+    /// <summary>Opened again with input that was never stored. Closing then asks even when nothing was changed since.</summary>
+    internal bool Unsaved { get; init; }
     /// <summary>A screen the operator approved while saving. The caller records it after the schedule is saved.</summary>
     public string? ApproveScreen { get; private set; }
     sealed record ScreenOption(string? Id, string Text) { public override string ToString() => Text; }
@@ -108,7 +110,7 @@ public partial class Editor : Window
         {
             var draft = Read();
             // A date picked in the exception list but not added yet is an unsaved edit too.
-            if (Saved == null && (draft != original || (draft.Calendar && (!ValidClock || DraftDate == null || PendingDates))) &&
+            if (Saved == null && (Unsaved || draft != original || (draft.Calendar && (!ValidClock || DraftDate == null || PendingDates))) &&
                 !Dialogs.Ask(this, T("편집 취소"), T("저장하지 않은 편집 내용을 버릴까요?"), T("버리기"), DialogTone.Warning, T("계속 편집"))) e.Cancel = true;
         };
         var refresh = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };

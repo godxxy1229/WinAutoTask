@@ -1155,4 +1155,6 @@
   <data name="확인하는 동안 설정이나 상태가 바뀌었습니다. 새 종료 시각과 건너뛸 예약을 다시 확인하세요." xml:space="preserve"><value>The settings or state changed while you were confirming. Check the new end time and the schedules that will be skipped again.</value></data>
   <data name="중지 기간을 바꾸지 못했습니다. 현재 중지 상태를 확인하세요." xml:space="preserve"><value>The pause length could not be changed. Check the current pause.</value></data>
   <data name="저장하지 않았습니다. 편집 내용은 다시 열어 둡니다. 서비스 연결과 운영자 권한을 확인한 뒤 다시 저장하세요." xml:space="preserve"><value>Not saved. Your edit opens again. Check the service connection and operator permission, then save again.</value></data>
+  <data name="삭제할 예약을 담은 백업 1개를 24시간 보호합니다. 필요한 경우 이전 백업을 교체합니다." xml:space="preserve"><value>One backup containing these schedules is protected for 24 hours. It may replace the previous backup.</value></data>
+  <data name="예약을 저장하고 있습니다. 끝난 뒤 창을 닫으세요." xml:space="preserve"><value>The schedule is being saved. Close the window when it is done.</value></data>
 </root>

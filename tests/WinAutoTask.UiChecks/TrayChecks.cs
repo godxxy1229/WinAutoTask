@@ -311,6 +311,27 @@ partial class Program
             if (await Timed(() => EditOutside("Again"), "after an outside edit") != 2 || (await Read()).Data.Until == null ||
                 !message.StartsWith(T("확인하는 동안 설정이나 상태가 바뀌었습니다. 새 종료 시각과 건너뛸 예약을 다시 확인하세요."), StringComparison.Ordinal))
                 throw new Exception("A changed timed pause was not shown again: " + message);
+
+            // Changing the end while someone else extends it. The same length is shown again and counts from the new end.
+            var planned = (await Read()).Data.Until!.Value;
+            int changes = 0;
+            Dialogs.Present = dialog =>
+            {
+                message = MessageOf(dialog);
+                if (dialog.Input is not PausePicker picker) return true;
+                if (++changes == 1)
+                {
+                    picker.Select(T("1시간 연장"));
+                    Outside(_ => new(Operation.Pause) { Until = planned.AddHours(1) });
+                }
+                else if (picker.SelectedLabel != T("1시간 연장")) throw new Exception("The chosen length was lost while changing a pause");
+                return true;
+            };
+            await Until(() => w.ChangePause.IsVisible && w.ChangePause.IsEnabled, 8000, "The timed pause cannot be changed");
+            Press(w, "ChangePause");
+            await Until(() => changes == 2 && w.Pause.IsEnabled, 9000, "The changed pause was not shown again");
+            await Task.Delay(500);
+            if ((await Read()).Data.Until != planned.AddHours(2)) throw new Exception("The extension does not count from the new end: " + message);
             await Resume();
             if (await Timed(() => Outside(_ => new(Operation.Pause)), "after an outside pause") != 1 || (await Read()).Data.Until != null ||
                 message != T("확인하는 동안 다른 곳에서 중지 상태를 바꿨습니다. 기존 중지를 그대로 두었습니다."))

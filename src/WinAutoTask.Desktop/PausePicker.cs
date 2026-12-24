@@ -35,11 +35,14 @@ internal sealed class PausePicker : StackPanel
     /// <summary>What the primary button does with the current choice while a timed pause is changed.</summary>
     internal string ActionLabel => until == null ? T("자동 재개 취소") : T("중지 기간 변경");
     internal string SelectedLabel => choices[Length.SelectedIndex].Label;
-    /// <summary>Selects the same length again after the dialog had to be shown with a newer state. An unknown length keeps the default.</summary>
-    internal void Select(string? label)
+    /// <summary>
+    /// Selects the same length again after the dialog had to be shown with a newer state. A length that would now bring the
+    /// planned resume forward is only kept when it was chosen to do that. Otherwise the default stays.
+    /// </summary>
+    internal void Select(string? label, bool shorten = false)
     {
         int at = Array.FindIndex(choices, c => c.Label == label);
-        if (at >= 0) Length.SelectedIndex = at;
+        if (at >= 0 && (shorten || current is not { } planned || choices[at].End(clock()) is not { } end || end >= planned)) Length.SelectedIndex = at;
     }
 
     internal PausePicker(Snapshot snapshot, Func<DateTimeOffset>? clock = null)

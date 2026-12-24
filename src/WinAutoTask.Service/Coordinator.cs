@@ -166,7 +166,7 @@ public sealed partial class Coordinator : IAsyncDisposable
                 // A busy database during the upgrade sweep must not delay the next
                 // chance to take a verified snapshot for another full day.
                 if (nextMaintenance > now.AddMinutes(5) &&
-                    !(store.ReplacedAt is { } held && now - held < TimeSpan.FromDays(1)))
+                    !ProtectedSnapshot(now))
                     nextMaintenance = now.AddMinutes(5);
             }
             backup = null;
@@ -193,13 +193,16 @@ public sealed partial class Coordinator : IAsyncDisposable
         return unchanged ? "바뀌는 예약 없음" : null;
     }
 
-    // One recovery point for a multi-delete, including a second delete or service
-    // restart in the same protection window. The first snapshot stays authoritative.
-    bool BulkDelete(Request req)
+    bool ProtectedSnapshot(DateTimeOffset now) =>
+        store.ReplacedAt is { } at && at <= now && now - at < TimeSpan.FromDays(1);
+
+    // Count removed identities rather than the net change. A single edit may add
+    // rules while removing others. Reject malformed input in normal validation.
+    Schedule[] Removed(Request req)
     {
-        if (req.Op != Operation.Save || req.Rules is not { } kept ||
-            State.Rules.Length - kept.Length < 2) return false;
-        return store.ReplacedAt is not { } at || Now - at >= TimeSpan.FromDays(1) || store.Snapshots().Length == 0;
+        if (State.Rules.Length < 2 || req.Rules is not { } kept || kept.Any(r => r == null)) return [];
+        var ids = kept.Select(r => r.Id).ToHashSet();
+        return State.Rules.Where(r => !ids.Contains(r.Id)).ToArray();
     }
 
     public Response Handle(Request req, Peer peer)
@@ -208,10 +211,13 @@ public sealed partial class Coordinator : IAsyncDisposable
         Task task;
         lock (gate)
         {
+            Schedule[]? protectedRules = null;
             if (req.Op == Operation.Save)
             {
                 if (replies.TryGetValue(req.RequestId, out var saved)) return new(saved.Error);
-                if (!BulkDelete(req) || req.Version != State.Version) return HandleCore(req, peer);
+                var removed = Removed(req);
+                if (removed.Length < 2 || req.Version != State.Version) return HandleCore(req, peer);
+                if (ProtectedSnapshot(Now)) protectedRules = removed;
                 if (Validation.All(req.Rules!, req.Settings ?? State.Settings) is { } invalid) return new(invalid);
             }
             // A replacement or deletion refused below is still the operator's decision.
@@ -222,8 +228,9 @@ public sealed partial class Coordinator : IAsyncDisposable
                 if (replies.TryGetValue(req.RequestId, out var cached)) return new(cached.Error);
                 if (CheckReplacement(req) is { } error) return new(error);
             }
-            if (fault || transient || highWater != null || backupReserved || backup is { IsCompleted: false }) return new("저장소 확인 또는 백업 진행 중");
-            task = backup = store.BackupAsync(Now);
+            if (highWater != null) return new(ClockIssue);
+            if (fault || transient || backupReserved || backup is { IsCompleted: false }) return new("저장소 확인 또는 백업 진행 중");
+            task = backup = store.BackupAsync(Now, protectedRules: protectedRules);
             backupReserved = true;
         }
         // Reserve the single backup through the commit, even if a tick observes
@@ -302,7 +309,10 @@ public sealed partial class Coordinator : IAsyncDisposable
             }
             if (req.Op != Operation.Pause && req.Version != State.Version) return new("설정이 변경됐습니다. 새로 고친 뒤 다시 시도하세요.");
             changing = true;
-            string? error = Change(req, now, prepared);
+            string? error;
+            try { error = Change(req, now, prepared); }
+            catch (Microsoft.Data.Sqlite.SqliteException e) when (e.SqliteErrorCode == 5) { throw; }
+            catch { changing = false; throw; }
             changing = false;
             replies[req.RequestId] = (State.Version, error);
             replyOrder.Enqueue(req.RequestId);

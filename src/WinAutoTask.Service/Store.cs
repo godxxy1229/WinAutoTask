@@ -315,11 +315,22 @@ public sealed partial class Store : IDisposable
         return entries.ToArray();
     }
     // Independent connection: a backup never holds the scheduling lock.
-    public Task BackupAsync(DateTimeOffset now, bool maintenance = false)
+    public Task BackupAsync(DateTimeOffset now, bool maintenance = false, Schedule[]? protectedRules = null)
     {
         return Task.Run(() =>
         {
             if (Unavailable || ClockReview) throw new InvalidOperationException("Backup suspended");
+            // Keep the earlier snapshot only when it can recover every deleted
+            // rule unchanged. Read and validate off the coordinator lock. On a
+            // read failure refuse the delete without disturbing the only copy.
+            if (protectedRules != null && Snapshots().FirstOrDefault() is { } existing)
+            {
+                using var saved = Open(Path.Combine(root, existing), SqliteOpenMode.ReadOnly);
+                // Revision is a registration generation, not part of the operator's settings.
+                var rules = ValidateSnapshot(saved).Rules.ToDictionary(r => r.Id);
+                if (protectedRules.All(r => rules.TryGetValue(r.Id, out var prior) &&
+                    (r with { Revision = prior.Revision }) == prior)) return;
+            }
             using var source = Open(Path.Combine(root, "state.db"), SqliteOpenMode.ReadWrite);
             if (maintenance) Maintain(source, now);
             Backup(source, now, maintenance);

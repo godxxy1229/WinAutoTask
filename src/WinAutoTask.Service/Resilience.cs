@@ -68,10 +68,11 @@ public sealed partial class Coordinator
     int? backupRuleCount;
     long nextScan;
     bool Eligible(Schedule rule)=>!restricted || rule.Calendar && rule.Monitor;
-    string? ServiceAlert => spaceReadFailed ? SpaceIssue : restricted && historyReadFailed ? HistoryIssue : lowDisk ? "디스크 여유 공간 부족" :
+    string? ServiceAlert => spaceReadFailed ? SpaceIssue : lowDisk ? "디스크 여유 공간 부족" :
         transient ? "저장소 응답 대기" : fault ? "저장소 이상 · 전체 실행 차단" :
         highWater != null ? ClockIssue :
         store.Uncertain ? "중지 기록 불일치 · 운영자 확인 필요" :
+        restricted && historyReadFailed ? HistoryIssue :
         maintenanceFailed ? "백업 실패 · 저장소 확인" :
         State.Paused && ResumeHoldReason(Now) is { } hold ? hold switch
         {
@@ -268,12 +269,12 @@ public sealed partial class Coordinator
                 State.Rules.Any(r => r.Id == j.O.Rule.Id && DisplayDelay.SameWork(j.O.Rule, r))) continue;
             Complete(id,j.Sent||j.Work!=null?Result.Unknown("중단 후 결과 미확인"):Result.Skip(waited));
         }
+        if (highWater==null) store.RecordRecovery(time);
         StartHeld(ready);
         fault=transient=false;
         storeWait=null;
         attempts=0;
         reopenAttempts=0;
-        if (highWater==null) store.RecordRecovery(time);
         ContinueRecovery(time,up);
         Anchor(time);
         // Pair the clocks with that time. The writes above can wait for the store.

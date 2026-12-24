@@ -22,7 +22,7 @@ public partial class MainWindow
     /// Puts the recovery state above the connection message and keeps the full text on the diagnostics page.
     /// Without a finding the message is returned unchanged.
     /// </summary>
-    string WithHealth(string message)
+    internal string WithHealth(string message)
     {
         var (notice, running, session) = LastFinding();
         var now = DateTimeOffset.Now;
@@ -35,7 +35,7 @@ public partial class MainWindow
     /// Adds the reason for a missing tray to the diagnostics page. Call it after ShowDiagnostics, which resets the text.
     /// A connected tray adds nothing.
     /// </summary>
-    void ShowTrayHealth(Snapshot s)
+    internal void ShowTrayHealth(Snapshot s)
     {
         if (s.AgentOnline) return;
         var (notice, _, session) = LastFinding();
@@ -43,6 +43,15 @@ public partial class MainWindow
         if (lines.Count == 0) return;
         if (Readiness.Find(s, RunBlock.Tray, null, TimeZoneInfo.Local) is { } risk)
             lines.Add(T("켜진 예약 {0}건은 트레이가 있어야 실행됩니다.", risk.Count));
+        if (NextAction.Tag as string == "tray")
+        {
+            // Relaunching the tray under the same elevated token would fail again.
+            NextTitle.Text = lines[0];
+            NextDetail.Text = string.Join(" ", lines.Skip(1));
+            NextAction.Content = T("진단");
+            NextAction.Tag = "tray-rights";
+            System.Windows.Automation.AutomationProperties.SetHelpText(NextAction, NextDetail.Text);
+        }
         if (ModeDetail.Text.Length > 0) lines.Insert(0, ModeDetail.Text);
         ModeDetail.TextWrapping = TextWrapping.Wrap;
         ModeDetail.Text = string.Join("\n", lines);

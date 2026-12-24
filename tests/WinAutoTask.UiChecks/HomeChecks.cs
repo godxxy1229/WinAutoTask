@@ -11,6 +11,45 @@ namespace WinAutoTask.UiChecks;
 partial class Program
 {
     /// <summary>Next steps, overdue pauses, older dates and the count of further runs on synthetic snapshots.</summary>
+    static void CheckHealthNotice(MainWindow w)
+    {
+        var now = DateTimeOffset.Now;
+        var t = now.ToUnixTimeSeconds();
+        var notice = new HealthNotice(t, RecoveryState.Retrying, 5, t-60, t+3540, 3);
+        var info = w.ModeDetail.Text;
+        var title = w.NextTitle.Text;
+        var detail = w.NextDetail.Text;
+        var tag = w.NextAction.Tag;
+        var caption = w.NextAction.Content;
+        var help = System.Windows.Automation.AutomationProperties.GetHelpText(w.NextAction);
+        try
+        {
+            w.ReadHealth = () => (notice, false, 3);
+            string offline = w.WithHealth("offline");
+            if (!offline.Contains("5") || !offline.EndsWith("offline") || !w.ModeDetail.Text.Contains("13"))
+                throw new Exception("Missed the last recovery or elevated session");
+            w.ReadHealth = () => (notice, true, 4);
+            if (w.WithHealth("online") != "online" || w.ModeDetail.Text.Length > 0)
+                throw new Exception("Stale recovery or wrong session");
+            w.ReadHealth = () => (notice, true, 3);
+            w.NextAction.Tag = "tray";
+            w.ShowTrayHealth(new(new State(),now,now,false,true,false,[],[],"",0,null));
+            if (w.NextAction.Tag as string != "tray-rights" || !w.ModeDetail.Text.Contains("13") ||
+                !korean && Hangul(w.ModeDetail.Text + offline)) throw new Exception("Elevation advice missing");
+        }
+        finally
+        {
+            w.ReadHealth = null;
+            w.ModeDetail.Text = info;
+            w.NextTitle.Text = title;
+            w.NextDetail.Text = detail;
+            w.NextAction.Tag = tag;
+            w.NextAction.Content = caption;
+            System.Windows.Automation.AutomationProperties.SetHelpText(w.NextAction, help);
+        }
+        Console.WriteLine("PASS updated schedule summary, offline recovery and elevated tray guidance");
+    }
+
     static void CheckHomeText()
     {
         // A Monday morning.
@@ -29,6 +68,11 @@ partial class Program
             if (step != null && !korean && Hangul(step.Title + step.Detail + step.Action)) throw new Exception("Untranslated next step: " + step);
         }
         var notice = At(10, ActionKind.Notice);
+        var installed = Make([notice]);
+        installed = installed with { Data = installed.Data with { Paused = true } };
+        Expect(installed with { BeforeInstall = "running" }, "resume", T("설치 전 실행 중 → 현재 일시 중지"), "upgrade from running", "10:00");
+        Expect(installed with { BeforeInstall = "paused" }, "resume", T("설치 전과 같이 일시 중지"), "upgrade from paused", "10:00");
+        Expect(installed with { BeforeInstall = "timed" }, "resume", T("시간제 중지 → 직접 재개할 때까지 중지"), "upgrade from timed pause", "10:00");
         var sync = At(9, ActionKind.SyncTime, 30);
         var display = At(11, ActionKind.MonitorOff);
         Expect(Make([notice, display], agent: false), "tray", T("다음 알림을 표시할 수 없습니다"), "missing tray before a notice", "10:00 Lobby 10");

@@ -6,7 +6,7 @@
 
 - **Downgrades** · Setup refuses to overwrite a known newer version. Older installers may still allow this. Save current data separately and verify the old data copy on an isolated machine before rolling back.
 - **Mouse clicks** · The top left of the primary screen is `0.0`. When scaling could change the target, edit the schedule, verify the physical pixel location and save. JSON transfer clears this confirmation.
-- **Service recovery** · The health task retries a failed start up to five times after its own recovery stop. Check event 102 if the service stays offline. Intentional stops are preserved. To cancel pending recovery when the service is already stopped, disable its startup type.
+- **Service recovery** · The health task retries a failed start up to five times by default after its own recovery stop. Check event 102 if the service stays offline. Intentional stops are preserved. To cancel pending recovery when the service is already stopped, disable its startup type.
 
 Choose the x64 installer or the Windows 11 Arm64 preview (build 22000 or later). An x64 runtime cannot satisfy the Arm64 installer. Use a local interactive session. Interactive actions may be skipped while signed out, locked or using a remote desktop. The x64 installer requires Windows build 17763 or later. Runtime support also depends on the OS edition. See [Microsoft's support matrix](https://learn.microsoft.com/dotnet/core/install/windows).
 
@@ -14,9 +14,17 @@ Download the installer and `SHA256SUMS` from the same release. Compare the publi
 
 To explore safely, run `WinAutoTask.Desktop.exe --demo` from the installation folder. Keep the window open during simulation. The examples below use isolated schedules with simulated outcomes. Device, input and power commands are never sent in demo mode.
 
-## Using beta.17
+## Using beta.20
 
-- If you request a pause from the tray while editing, finish the edit, confirm the pause and check Home. Schedules may still run while confirmation is pending.
+- Try the [30-second practice](images/practice-en.png) from an empty Home page or **Settings → Help**. Toggle a schedule, pause all automation or lock the simulated PC. Nothing is saved or sent to your devices.
+- Setup leaves automation paused. Review the previous state and the enabled schedules on Home before resuming. A previously timed pause becomes indefinite.
+- If you requested a pause from the tray while editing, choose **Pause all now** in the waiting strip for an indefinite pause. Wait for confirmation. Work already dispatched might still finish. If settings changed, confirm a timed pause again and review any unsaved schedule draft.
+- Power actions with a warning skip the run if the PC is locked when the warning is due. Display-off schedules warn about missing display-on schedules. Check the actual panel separately.
+- Removing two or more schedules together protects one verified snapshot for 24 hours, even after a service restart. A second deletion renews the 24 hours and keeps the first protected snapshot if it includes the removed schedules unchanged. Otherwise it replaces that snapshot. A manual backup or a list replacement can replace it. Pause and use **Diagnostics → Restore backup** to recover the saved list.
+- After brief database contention, only an unclaimed display-on can run late, once and strictly within two seconds of its original time. Sleep or changed conditions prevent delivery. Power, program and input actions never catch up. Maintenance and the daily backup may wait up to an hour to avoid upcoming work.
+- **Additional recovery for unattended PCs** is off by default. An administrator can set the DWORD `HourlyRecovery` to 1 under `HKLM\SOFTWARE\Policies\WinAutoTask` before an incident. After five unsuccessful starts, the health task can retry once an hour for up to 24 attempts, starting an hour after the last attempt. This only applies to an automatic service the task stopped itself, with matching boot and service evidence. Delete the value or set it to 0 to withdraw the policy. This never resumes paused automation. Set the service startup type to **Disabled** if it must remain stopped.
+- When disconnected, check Home and Diagnostics for the last attempt and any scheduled retry. Tray exit code 13 indicates an elevated token. Start the tray in a regular user session.
+- Review [long-run measurements](measurement.md) for recent growth, CPU, restarts and the combined service and tray budget alongside the overall trend.
 - If WindowexeTaskOnOff is also running, check both sets of schedules for duplicate actions. The warning leaves the older app and its settings alone.
 - A monitor can accept a request without reporting its physical state. Home and History distinguish this from a timeout or failure. Check unattended control again after replacing a display. Closing the power countdown or pressing Esc cancels that occurrence.
 
@@ -210,10 +218,10 @@ $arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().
 ./scripts/Test-RuntimeCheck.ps1 -Arch $arch
 ./scripts/Build.ps1 -Arch $arch
 ./scripts/Test-Package.ps1 -Arch $arch
-./scripts/Test-Transport.ps1 -AppDirectory "artifacts/beta17/$arch/Offline/app" -Schedules 9 -Requests 100000 -TraceGc
+./scripts/Test-Transport.ps1 -AppDirectory "artifacts/beta20/$arch/Offline/app" -Schedules 9 -Requests 100000 -TraceGc
 ```
 
-The build uses locked NuGet dependencies, runs tests, and places both installers in `artifacts/beta17/<arch>/release`. For another run choose a new directory with `-Output artifacts/trial2` for build and package tests.
+The build uses locked NuGet dependencies, runs tests, and places both installers in `artifacts/beta20/<arch>/release`. For another run choose a new directory with `-Output artifacts/trial2` for build and package tests.
 
 - To check **data migration** with a previous service build, run `./scripts/Test-SandboxUpgrade.ps1 -PreviousApp artifacts/beta8/Offline/app`. Each version opens the same disposable database, isolated from your installation.
 - To measure **low load**, replace `-Requests 100000 -TraceGc` above with `-Requests 1 -ObserveSeconds 360`. The test reads the paused demo service every six seconds and checks for its first automatic backup.

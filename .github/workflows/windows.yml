@@ -126,10 +126,14 @@ jobs:
           - { first: Offline, source: clean, os: windows-2022, arch: x64 }
           - { first: Setup, source: clean, os: windows-11-arm, arch: arm64 }
           - { first: Offline, source: clean, os: windows-11-arm, arch: arm64 }
-          - { first: Setup, source: beta.17 }
-          - { first: Offline, source: beta.17, storage: preserve }
-          - { first: Setup, source: beta.17, os: windows-11-arm, arch: arm64 }
-          - { first: Offline, source: beta.17, os: windows-11-arm, arch: arm64, storage: preserve }
+          - { first: Setup, source: beta.17, prior: running }
+          - { first: Setup, source: beta.17, prior: paused }
+          - { first: Offline, source: beta.17, storage: preserve, prior: running }
+          - { first: Offline, source: beta.17, storage: preserve, prior: paused }
+          - { first: Setup, source: beta.17, os: windows-11-arm, arch: arm64, prior: running }
+          - { first: Setup, source: beta.17, os: windows-11-arm, arch: arm64, prior: paused }
+          - { first: Offline, source: beta.17, os: windows-11-arm, arch: arm64, storage: preserve, prior: running }
+          - { first: Offline, source: beta.17, os: windows-11-arm, arch: arm64, storage: preserve, prior: paused }
           - { first: Setup, source: beta.14 }
           - { first: Offline, source: beta.14, storage: preserve }
           - { first: Setup, source: beta.14, os: windows-11-arm, arch: arm64 }
@@ -282,9 +286,14 @@ jobs:
           SOURCE: ${{ matrix.source }}
           FIRST: ${{ matrix.first }}
           STORAGE: ${{ matrix.storage }}
+          PRIOR: ${{ matrix.prior }}
           BASELINE: ${{ steps.baseline.outputs.installer }}
         run: |
           $options = @{ Release = 'candidate'; First = $env:FIRST; Arch = $env:WAT_NATIVE_ARCH }
+          if ($env:SOURCE -eq 'beta.17') {
+              if ($env:PRIOR -notin 'running','paused') { throw 'Missing previous automation state' }
+              $options.PreviousRunning = $env:PRIOR -eq 'running'
+          }
           if ($env:STORAGE -eq 'auto') { $options.AutoUpgrade = $true }
           if ($env:STORAGE -eq 'preserve') {
               $options.PreviousStorage = 'lzx'

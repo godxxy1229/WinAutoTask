@@ -60,10 +60,22 @@ public partial class MainWindow
         if (TopDialog() is { } top) top.Activate();
         else Activate();
     }
+    static bool IsPractice(Window? window) => window is FluentDialog { Input: PracticeView };
+    /// <summary>
+    /// Closes the optional practice. It has made-up pause and resume buttons, so a real request never appears next to them.
+    /// Nothing in it is stored.
+    /// </summary>
+    bool DismissPractice()
+    {
+        if (TopDialog() is not { } top || !IsPractice(top)) return false;
+        top.Close();
+        return true;
+    }
 
     void Follow(TrayIntent wanted)
     {
         HideNote();
+        bool dismissed = DismissPractice();
         if (stopping && wanted == TrayIntent.Pause)
         {
             waiting = wanted;
@@ -82,7 +94,8 @@ public partial class MainWindow
         waiting = wanted;
         askedAt = reads;
         if (!ready) return; // LoadedUi continues with it.
-        if (!IntentBlocked) { ContinueIntent(); return; }
+        // The practice is still unwinding after its close, so the request continues from the timer.
+        if (!dismissed && !IntentBlocked) { ContinueIntent(); return; }
         deferred = true;
         freeTicks = 0;
         ShowWaiting();
@@ -93,6 +106,7 @@ public partial class MainWindow
     void IntentTick()
     {
         UpdateReport();
+        if (waiting != null) DismissPractice();
         if (!CanRefresh || waiting == null && pauseReport == null) { ShowWaiting(); intentTimer.Stop(); return; }
         if (stopping || waiting is not { } wanted) { ShowWaiting(); return; }
         if (connected && model != null && reads > askedAt && model.Data.Paused == (wanted == TrayIntent.Pause))
@@ -159,7 +173,7 @@ public partial class MainWindow
         var top = TopDialog();
         for (Window? at = this; at != null; at = at.OwnedWindows.OfType<Window>().LastOrDefault(w => w.IsVisible))
             if (at == this) continue;
-            else if (at != top) WaitingStrip.Set(at, null);
+            else if (at != top || IsPractice(at)) WaitingStrip.Set(at, null);
             else WaitingStrip.Set(at, text, offer ? T("지금 모두 중지") : null,
                 T("직접 재개할 때까지 모두 중지합니다. 열린 창의 입력은 그대로 둡니다."), PauseNow, pauseReport?.InPlace == true);
     }
@@ -252,11 +266,12 @@ public partial class MainWindow
     async Task ChoosePause(Snapshot view)
     {
         bool start = !view.Data.Paused;
+        bool shorten = false;
         string? choice = null, notice = null;
         for (int round = 0; round < 3; round++)
         {
             var picker = new PausePicker(view);
-            if (start) picker.Select(choice);
+            picker.Select(choice, shorten);
             string body = (notice == null ? "" : notice + "\n\n") + T("예약, 전원 작업, 단축키와 반복 입력을 중지합니다.\n이미 전달된 요청은 취소하지 못할 수 있습니다.");
             if (!(start ? Dialogs.Confirm(this, T("모두 일시 중지"), body, picker, T("중지"), tone: DialogTone.Question, cancel: T("돌아가기"))
                 : picker.CreateDialog(this, notice).Ask())) return;
@@ -274,6 +289,7 @@ public partial class MainWindow
                 Info(NotYet + T("확인하는 동안 자동화가 재개되어 중지 기간을 바꾸지 않았습니다."));
                 return;
             }
+            shorten = view.Data.Until is { } planned && until < planned;
             (view, choice) = (now, picker.SelectedLabel);
             notice = T("확인하는 동안 설정이나 상태가 바뀌었습니다. 새 종료 시각과 건너뛸 예약을 다시 확인하세요.");
         }

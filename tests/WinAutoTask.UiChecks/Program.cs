@@ -561,6 +561,7 @@ partial class Program
         Capture(w, "empty");
         CheckLanguage(w, "home (empty)");
         CheckFirstRun(w);
+        CheckHealthNotice(w);
         await CheckPractice(w);
         await CheckResume(w, true);
         await CheckEditor();

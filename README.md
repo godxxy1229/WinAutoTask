@@ -11,7 +11,7 @@ Schedule display power, programs and reminders on Windows. The service keeps tra
 
 ## Choose an installer
 
-This source tree targets **0.2.0-beta.17**. Check **Settings → System → About → System type** and choose one matching installer from the [published releases](https://github.com/godxxy1229/WinAutoTask/releases).
+This source tree targets **0.2.0-beta.20**. Check **Settings → System → About → System type** and choose one matching installer from the [published releases](https://github.com/godxxy1229/WinAutoTask/releases).
 
 | Installer | Windows x64 | Windows 11 Arm64 preview |
 | --- | --- | --- |
@@ -20,7 +20,7 @@ This source tree targets **0.2.0-beta.17**. Check **Settings → System → Abou
 
 Standard asks before adding the matching .NET 10 Desktop Runtime and keeps .NET 8. Offline reuses a compatible runtime or [compresses a private copy](docs/guide.md#installation-storage).
 
-**The beta.17 candidate** checks for locked files before replacement, retries result recording after temporary storage errors and shows a pending pause request while you edit a schedule. [Usage and recovery](docs/guide.md#using-beta17)
+**New in the beta.20 candidate** · [Practice your first schedule](docs/images/practice-en.png) without changing your PC. Pause immediately while editing, review warnings about locks and displays, and see what changed after setup. [Usage and recovery](docs/guide.md#using-beta20)
 
 ## Create your first schedule
 

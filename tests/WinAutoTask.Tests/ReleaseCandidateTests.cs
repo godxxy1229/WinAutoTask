@@ -91,6 +91,22 @@ public sealed partial class EngineTests
     }
 
     [Fact]
+    public void BulkDeleteAfterReplaceKeepsTheActualDeletedRules()
+    {
+        var rules=Enumerable.Range(1,5).Select(i=>r with { Id=Guid.NewGuid(),Name="New "+i,Enabled=false }).ToArray();
+        Assert.Null(Send(Operation.Replace,rules).Error);
+        clock.Now=clock.Now.AddMinutes(1);
+        Assert.Null(Send(Operation.Save,rules[..3]).Error);
+        var full=Assert.Single(db.Snapshots());
+        Assert.Equal(5,db.SnapshotRuleCount(full));
+        clock.Now=clock.Now.AddMinutes(1);
+        Assert.Null(Send(Operation.Save,rules[..1]).Error);
+        Assert.Equal(full,Assert.Single(db.Snapshots()));
+        Assert.Equal(clock.Now,db.ReplacedAt);
+        Assert.Equal(5,db.SnapshotRuleCount(full));
+    }
+
+    [Fact]
     public async Task ArchiveMaintenancePreservesRecentSlotsInLargeHistory()
     {
         var path=Path.Combine(folder,"state.db");

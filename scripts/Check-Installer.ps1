@@ -4,7 +4,7 @@
 param([Parameter(Mandatory)][string]$Release,[ValidateSet('Setup','Offline')][string]$First='Offline',
     [string]$Previous,[ValidateSet('0.2.0-beta.1','0.2.0-beta.2','0.2.0-beta.3','0.2.0-beta.4','0.2.0-beta.5','0.2.0-beta.8','0.2.0-beta.11','0.2.0-beta.14','0.2.0-beta.17')][string]$PreviousVersion,
     [ValidateSet('x64','arm64')][string]$Arch='x64',
-    [switch]$CompareStorage,[switch]$CheckRuntime,[switch]$AutoUpgrade,
+    [switch]$CompareStorage,[switch]$CheckRuntime,[switch]$AutoUpgrade,[switch]$PreviousRunning,
     # Passed to the previous Offline installer as /Storage, then confirmed on the installed files.
     [ValidateSet('lzx','xpress4k','none')][string]$PreviousStorage,
     # Upgrade without /Storage and expect the previous private runtime and mode to stay.
@@ -122,7 +122,7 @@ if ($Previous) {
     Invoke-InstallerCheck 'previous'
     New-Fixture
     $prior = 'paused'
-    if($PreviousVersion -eq '0.2.0-beta.17' -and $First -eq 'Setup'){
+    if($PreviousVersion -eq '0.2.0-beta.17' -and $PreviousRunning){
         # A real active profile with only the disabled synthetic notification.
         $state=(Invoke-ScheduleRequest @{Op='Read'}).View.Data
         $null=Invoke-ScheduleRequest @{Op='Resume'; Version=$state.Version}

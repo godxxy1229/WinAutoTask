@@ -186,6 +186,13 @@ public partial class MainWindow
         if (reopening || !ready || Dispatcher.HasShutdownStarted) return;
         // A pause the user asked for comes first, also after the draft question was already answered.
         if (HoldsPause()) { e.Cancel = true; closeChecked = false; return; }
+        // The editor has closed, but its input is not stored yet. Closing now would lose it when the save fails.
+        if (editing)
+        {
+            e.Cancel = true; closeChecked = false;
+            ShowNote(T("예약을 저장하고 있습니다. 끝난 뒤 창을 닫으세요."));
+            return;
+        }
         if (closeChecked || !SettingsDirty) return;
         e.Cancel = true;
         Dispatcher.InvokeAsync(async () =>

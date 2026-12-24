@@ -137,9 +137,9 @@ public partial class MainWindow
             return;
         }
         if (copy && rule != null) rule = rule with { Id = Guid.NewGuid(), Name = T("{0} 복사본", rule.Name[..Math.Min(58, rule.Name.Length)]), Enabled = false, Revision = 0, SkipUntil = null, Delay = null };
-        editing = true;
+        editing = true; Controls();
         try { await EditUntilSaved(rule, model, fresh, enabling); }
-        finally { editing = false; }
+        finally { editing = false; Controls(); }
     }
     /// <summary>
     /// The editor stays the owner of the input until the service has stored it. Before saving, the current state is read. A
@@ -152,8 +152,7 @@ public partial class MainWindow
         bool draft = false;
         while (true)
         {
-            var dialog = new Editor(rule, view.Data, demo, enabling, view.DisplayId) { Owner = this };
-            if (draft) ProtectDraft(dialog);
+            var dialog = new Editor(rule, view.Data, demo, enabling, view.DisplayId) { Owner = this, Unsaved = draft };
             bool? shown;
             try
             {
@@ -206,16 +205,6 @@ public partial class MainWindow
             else if (row != null) { List.SelectedItems.Clear(); List.SelectedItem = row; List.ScrollIntoView(row); }
             return;
         }
-    }
-    /// <summary>The editor compares with the values it opened with, so closing an untouched draft needs its own question.</summary>
-    static void ProtectDraft(Editor dialog)
-    {
-        var kept = dialog.Read();
-        dialog.Closing += (_, e) =>
-        {
-            if (!e.Cancel && dialog.Saved == null && dialog.Read() == kept &&
-                !Dialogs.Ask(dialog, T("편집 취소"), T("저장하지 않은 편집 내용을 버릴까요?"), T("버리기"), DialogTone.Warning, T("계속 편집"))) e.Cancel = true;
-        };
     }
     /// <summary>
     /// One row switch. Turning off always saves at once. Turning on asks Core: a quick-enable schedule saves at once,
@@ -395,7 +384,10 @@ public partial class MainWindow
         if (selected.Length == 0) { Info(T("목록에서 예약을 먼저 선택하세요.")); return; }
         var ids = selected.Select(r => r.Id).ToHashSet();
         int position = CardsActive ? schedules.ToList().FindIndex(r => ids.Contains(r.Rule.Id)) : -1;
-        if (!Confirm(T("예약 삭제"), T("선택한 예약 {0}건을 삭제합니다.\n\n{1}", ids.Count, Names(selected, 10)), T("삭제"), DialogTone.Danger)) return;
+        var question = T("선택한 예약 {0}건을 삭제합니다.\n\n{1}", ids.Count, Names(selected, 10));
+        if (ids.Count >= 2)
+            question += "\n\n" + T("삭제할 예약을 담은 백업 1개를 24시간 보호합니다. 필요한 경우 이전 백업을 교체합니다.");
+        if (!Confirm(T("예약 삭제"), question, T("삭제"), DialogTone.Danger)) return;
         if (await Change(new(Operation.Save) { Rules = s.Rules.Where(r => !ids.Contains(r.Id)).ToArray(), Version = s.Version }))
         {
             Note(T("예약 {0}건을 삭제했습니다.", ids.Count), s);
