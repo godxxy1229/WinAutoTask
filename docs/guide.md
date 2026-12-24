@@ -163,7 +163,7 @@ A manual backup in Diagnostics verifies a database copy before replacing the pre
 
 Export JSON from your previous version before upgrading. Older builds may be unable to open a database or file with new options or date exceptions. Review the local display recovery choice after restoring. SQLite reuses free space, so disk usage may not shrink immediately.
 
-Run setup again to upgrade. Use Windows **Installed apps** to uninstall. Data is preserved. Review group membership before reinstalling. For managed deployment, use `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART` with `/Operator="DOMAIN\account"` or `/Operator=none`. For unattended Lite setup with a missing runtime, explicitly add `/DownloadRuntime=yes`. No automatic restart is required by WinAutoTask itself.
+Run setup again to upgrade. Use Windows **Installed apps** to uninstall. Data is preserved. Review group membership before reinstalling. For managed deployment, use `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART` with `/Operator="DOMAIN\account"` or `/Operator=none`. For unattended Lite setup with a missing runtime, explicitly add `/DownloadRuntime=yes`. This permits one repair with the verified Microsoft installer only if installation returns 0 but required files are still missing. No automatic restart is required by WinAutoTask itself.
 
 ### First launch and connection problems
 

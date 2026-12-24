@@ -205,8 +205,8 @@ english.RtAddsDownload=.NET 10 Desktop Runtime %1 ({#TargetArch}) for all users.
 korean.RtAddsDownload=모든 사용자용 .NET 10 데스크톱 런타임 %1 ({#TargetArch}). WinAutoTask를 제거해도 남습니다.
 english.RtDownloadFrom=From %1 only after you allow it. Setup checks the SHA-256 hash and Microsoft signature.
 korean.RtDownloadFrom=허용한 경우에만 %1에서 내려받고 SHA-256 해시와 Microsoft 서명을 확인합니다.
-english.RtApprove=Download and install .NET %1 from Microsoft
-korean.RtApprove=Microsoft에서 .NET %1 버전을 내려받아 설치
+english.RtApprove=Download .NET %1 from Microsoft to install or repair it
+korean.RtApprove=Microsoft에서 .NET %1 버전을 내려받아 설치 또는 복구
 english.RtApproveHint=Allow the download to continue, or use WinAutoTask-Offline-{#TargetArch}.exe.
 korean.RtApproveHint=계속하려면 다운로드를 허용하거나 WinAutoTask-Offline-{#TargetArch}.exe를 사용하세요.
 english.RtNoteNewerPatch=Microsoft has released a newer patch, .NET %1.
@@ -283,8 +283,8 @@ korean.DowngradeBlocked=WinAutoTask %1 버전이 이미 설치되어 있습니�
 english.ExtractFailed=Setup could not unpack its own files, so WinAutoTask was not changed. Download the installer again and retry.%n%n%1
 korean.ExtractFailed=설치 파일의 내용을 풀지 못해 WinAutoTask를 변경하지 않았습니다. 설치 파일을 다시 받아 실행하세요.%n%n%1
 #if Variant == "Lite"
-english.RuntimeMissing=WinAutoTask needs the .NET 10 Desktop Runtime ({#TargetArch}), and it was not found.%n%nDownload it from Microsoft, verify it and install it for all users now? Installed .NET versions stay as they are.
-korean.RuntimeMissing=WinAutoTask 실행에 필요한 .NET 10 데스크톱 런타임({#TargetArch})을 찾지 못했습니다.%n%nMicrosoft에서 내려받아 확인한 뒤 모든 사용자용으로 설치할까요? 설치된 .NET 버전은 그대로 유지됩니다.
+english.RuntimeMissing=WinAutoTask needs the .NET 10 Desktop Runtime ({#TargetArch}), and it was not found.%n%nDownload it from Microsoft, verify it and install or repair it for all users now?
+korean.RuntimeMissing=WinAutoTask 실행에 필요한 .NET 10 데스크톱 런타임({#TargetArch})을 찾지 못했습니다.%n%nMicrosoft에서 내려받아 확인한 뒤 모든 사용자용으로 설치하거나 복구할까요?
 english.RuntimeTitle=Preparing .NET 10 Desktop Runtime ({#TargetArch})
 korean.RuntimeTitle=.NET 10 데스크톱 런타임({#TargetArch}) 준비
 english.RuntimeDownload=Downloading the runtime from Microsoft and checking the file.
@@ -299,6 +299,10 @@ english.RuntimeInstalling=Installing .NET 10 Desktop Runtime ({#TargetArch})…
 korean.RuntimeInstalling=.NET 10 데스크톱 런타임({#TargetArch})을 설치하는 중입니다…
 english.RuntimeWait=This may take a few minutes. Please keep this window open.
 korean.RuntimeWait=몇 분 정도 걸릴 수 있습니다. 이 창을 닫지 말고 기다려 주세요.
+english.RuntimeRepairing=Restoring missing .NET 10 Desktop Runtime files…
+korean.RuntimeRepairing=누락된 .NET 10 데스크톱 런타임 파일을 복구하는 중입니다…
+english.RuntimeNotReady=.NET 10 Desktop Runtime ({#TargetArch}) is still unavailable. Repair the runtime in Windows or use WinAutoTask-Offline-{#TargetArch}.exe.
+korean.RuntimeNotReady=.NET 10 데스크톱 런타임({#TargetArch})을 사용할 수 없습니다. Windows에서 런타임을 복구하거나 WinAutoTask-Offline-{#TargetArch}.exe를 사용하세요.
 english.RuntimeConfirming=Checking that the runtime is ready…
 korean.RuntimeConfirming=런타임 설치 결과를 확인하는 중입니다…
 english.RuntimeDeclined=The .NET 10 Desktop Runtime ({#TargetArch}) is required. Install it or use WinAutoTask-Offline-{#TargetArch}.exe, then run setup again. For an unattended download, add /DownloadRuntime=yes.
@@ -1583,8 +1587,31 @@ begin
       RuntimeProgress.SetText(CustomMessage('RuntimeConfirming'), '');
       RuntimeProgress.Animate;
     end;
-    if not DesktopRuntimePresent then
-      Result := FmtMessage(CustomMessage('RuntimeInstallFailed'), [IntToStr(Code)]);
+    if DesktopRuntimePresent then Exit;
+    { The bundle may already be registered with missing files. Never repair on
+      a restart request, an error, or without the original installation consent. }
+    if Code = 0 then
+    begin
+      Log('Runtime install returned 0 but detection failed. Attempting one repair.');
+      if not WizardSilent then
+      begin
+        RuntimeProgress.SetText(CustomMessage('RuntimeRepairing'), CustomMessage('RuntimeWait'));
+        RuntimeProgress.Animate;
+      end;
+      if (CompareText(GetSHA256OfFile(Installer), '{#RuntimeHash}') <> 0) or not HasMicrosoftSignature(Installer) then
+      begin
+        Result := CustomMessage('RuntimeUntrusted');
+        Exit;
+      end;
+      if not Exec(Installer, '/repair /quiet /norestart', '', SW_SHOW, ewWaitUntilTerminated, Code) or
+         ((Code <> 0) and (Code <> 3010) and (Code <> 1641)) then
+      begin
+        Result := FmtMessage(CustomMessage('RuntimeInstallFailed'), [IntToStr(Code)]);
+        Exit;
+      end;
+      Log(Format('Runtime repair returned %d', [Code]));
+    end;
+    if not DesktopRuntimePresent then Result := CustomMessage('RuntimeNotReady');
   finally
     if not WizardSilent then RuntimeProgress.Hide;
   end;

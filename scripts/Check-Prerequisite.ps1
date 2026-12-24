@@ -21,6 +21,13 @@ function Test-RuntimeInstallation {
            !(Get-ChildItem -LiteralPath $desktopRoot -Directory -Filter '10.0.*')){
             throw 'Missing approval, signature check, or installed .NET Desktop 10'
         }
+        if($trace -match 'Attempting one repair'){
+            if($trace -notmatch 'Runtime repair returned (0|1641|3010)\b' -or
+               [regex]::Matches($trace,'Runtime signature check result: 0').Count -lt 2){
+                throw 'Repair did not complete with a second verified signature'
+            }
+            Write-Host "PASS $Arch missing files restored by the verified runtime repair"
+        }
         New-Fixture
         Confirm-Fixture
         Write-Host "PASS $Arch approved runtime download, signature, installation, detection and launch"
