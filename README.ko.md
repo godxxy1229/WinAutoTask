@@ -40,6 +40,8 @@ Windows PC에서 모니터 전원, 프로그램 실행, 알림 등을 예약합�
 
 모의 예약으로 촬영한 화면입니다. 이미지를 누르면 크게 볼 수 있습니다.
 
+[편집 중 일시 중지 요청](docs/images/waiting-pause-ko.png) · [기존 프로그램 동시 실행 안내](docs/images/legacy-ko.png)
+
 | 홈 · 서비스 상태와 다음 예약 | 타임라인 · 앞으로 24시간 |
 | --- | --- |
 | [![홈 · 서비스 상태와 다음 예약](docs/images/home-ko.png)](docs/images/home-ko.png) | [![타임라인 · 앞으로 24시간](docs/images/timeline-ko.png)](docs/images/timeline-ko.png) |

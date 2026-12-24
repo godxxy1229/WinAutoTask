@@ -108,7 +108,7 @@ try {
         Copy-Item -LiteralPath 'docs\guide.md','docs\guide.ko.md','docs\compatibility.md','docs\measurement.md','docs\measurement.ko.md' -Destination $guides
         foreach($image in 'home','editor','start','schedules','import','selection','resume','history',
             'settings','diagnostics','timeline','cards-dark','cards-narrow','cards-contrast',
-            'timed-pause','skip','editor-dates','match','delay','day-off'){
+            'timed-pause','skip','editor-dates','match','delay','day-off','waiting-pause','legacy'){
             foreach($lang in 'en','ko'){
                 Copy-Item -LiteralPath "docs\images\$image-$lang.png" -Destination $images
             }

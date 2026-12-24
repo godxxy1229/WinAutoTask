@@ -40,6 +40,8 @@ Select a [schedule card](docs/images/schedules-en.png) to edit it. Use [list vie
 
 These screenshots use demo schedules. Select an image to view it at full size.
 
+[Pause requested during editing](docs/images/waiting-pause-en.png) · [Another automation app is running](docs/images/legacy-en.png)
+
 | Home · Service status and next run | Timeline · Next 24 hours |
 | --- | --- |
 | [![Home · Service status and next run](docs/images/home-en.png)](docs/images/home-en.png) | [![Timeline · Next 24 hours](docs/images/timeline-en.png)](docs/images/timeline-en.png) |
