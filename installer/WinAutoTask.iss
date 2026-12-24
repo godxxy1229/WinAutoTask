@@ -1497,7 +1497,10 @@ var
 begin
   Quoted := FileName;
   StringChangeEx(Quoted, '''', '''''', True);
-  Command := '$s = Get-AuthenticodeSignature -LiteralPath ''' + Quoted + '''; ' +
+  { A caller such as PowerShell 7 may pass module paths incompatible with Windows PowerShell. }
+  Command := '$ErrorActionPreference = ''Stop''; $env:PSModulePath = $PSHOME + ''\Modules''; ' +
+    'Import-Module ($PSHOME + ''\Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1''); ' +
+    '$s = Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath ''' + Quoted + '''; ' +
     'if ($s.Status -eq ''Valid'' -and $s.SignerCertificate.Subject -match ''(^|, )O=Microsoft Corporation(,|$)'') { exit 0 } else { exit 1 }';
   Result := ExecAndLogOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
     '-NoLogo -NoProfile -NonInteractive -Command "' + Command + '"', '', SW_HIDE, ewWaitUntilTerminated, Code, nil) and (Code = 0);

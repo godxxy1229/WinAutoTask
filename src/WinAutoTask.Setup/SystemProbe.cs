@@ -60,10 +60,14 @@ internal static class SystemProbe
         using var folder = Folder(service) ?? throw new InvalidOperationException("The WinAutoTask task folder is missing.");
         using var definition = Define(service, layout, id);
         // Create fails if the name exists, so another account's task is never reused.
-        using var task = folder.RegisterTaskDefinition(TaskPrefix + id, definition, TaskCreation.Create, "SYSTEM", null, TaskLogonType.ServiceAccount, Access);
+        var name = TaskPrefix + id;
+        var task = folder.RegisterTaskDefinition(name, definition, TaskCreation.Create, "SYSTEM", null, TaskLogonType.ServiceAccount, Access);
+        // TaskScheduler 2.12.2 gives RunningTask the same IRegisteredTask RCW.
+        // RunningTask.Dispose also releases that wrapper, so release exactly one owner.
+        var owner = task;
         try
         {
-            using var started = task.Run();
+            owner = task.Run();
             while (true)
             {
                 int result = task.LastTaskResult;
@@ -79,8 +83,9 @@ internal static class SystemProbe
         finally
         {
             // The answer above stays valid. The next setup or uninstall removes a check that could not be deleted.
-            try { folder.DeleteTask(task.Name, false); }
+            try { folder.DeleteTask(name, false); }
             catch (Exception e) when (IsCleanupFailure(e)) { }
+            finally { owner.Dispose(); }
             DeleteOutput(OutputFile(layout, id));
         }
     }
