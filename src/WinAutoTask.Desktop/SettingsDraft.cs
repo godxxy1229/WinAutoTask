@@ -172,7 +172,7 @@ public partial class MainWindow
     internal async Task<bool> LeaveSettings()
     {
         if (!SettingsDirty) return true;
-        if (OwnedWindows.Count > 0) { OwnedWindows[0]!.Activate(); return false; }
+        if (TopDialog() is { } visible) { visible.Activate(); return false; }
         switch (AskDraft())
         {
             case DraftChoice.Discard: DiscardSettings(this, new()); return true;

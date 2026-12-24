@@ -29,7 +29,9 @@ partial class Program
         await send(new(Operation.Save) { Rules = [first, later, on], Version = (await Read()).Data.Version });
         w.Width = 1100;
         ((RadioButton)w.NavBar.Children[0]).IsChecked = true;
-        await Until(() => w.NextHeading.Text == T("재개 후 첫 예약"), 7000, "Timed pause missing");
+        // A periodic refresh may see the pause before it sees the newly saved rules.
+        await Until(() => w.NextHeading.Text == T("재개 후 첫 예약") &&
+            w.NextTime.Text == on.Time.ToString("HH:mm", Ui.Culture), 9000, "Timed pause or first eligible run missing");
         if (w.NextTime.Text != on.Time.ToString("HH:mm", Ui.Culture) || Visible(w, "NextStepCard"))
             throw new Exception("Timed pause should show exactly one first eligible run, without a manual-resume prompt");
         var pauseView = await Read();

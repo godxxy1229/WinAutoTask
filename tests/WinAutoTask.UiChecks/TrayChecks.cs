@@ -257,6 +257,7 @@ partial class Program
                 return false;
             };
             w.Close();
+            await Until(() => drafted, 3000, "Did not show the settings draft question");
             await Asked("after Don't save");
             if (!drafted || w.SettingsDirty) throw new Exception("The settings draft was not discarded");
 
