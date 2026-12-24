@@ -110,6 +110,15 @@ public sealed class EngineProbeTests : IDisposable
     }
 
     [Fact]
+    public void A_full_output_pipe_does_not_block_exit_or_lose_the_last_line()
+    {
+        const string command = "/d /c (for /l %i in (1,1,1024) do @echo waiting-for-check-%i) & echo state=paused& exit 4";
+        var run = EngineProbe.RunProcess(new(Path.Combine(Environment.SystemDirectory, "cmd.exe"), command), TimeSpan.FromSeconds(10));
+        Assert.Equal(4, run.ExitCode);
+        Assert.EndsWith("state=paused", run.Output.TrimEnd(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void The_system_check_is_read_only_and_has_no_trigger()
     {
         var layout = SetupLayout.Machine();

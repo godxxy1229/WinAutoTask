@@ -100,9 +100,19 @@ internal static class EngineProbe
         start.UseShellExecute = false;
         start.CreateNoWindow = true;
         start.RedirectStandardOutput = true;
+        var elapsed = Stopwatch.StartNew();
         using var probe = Process.Start(start) ?? throw new InvalidOperationException("The service check did not start.");
-        var output = probe.StandardOutput.ReadToEndAsync();
-        if (probe.WaitForExit(limit)) return new(probe.ExitCode, output.Wait(TimeSpan.FromSeconds(1)) ? output.Result : "");
+        // A busy thread pool can delay a pipe continuation even after the process
+        // exits. Drain on a short-lived reader, within the same deadline as the check.
+        var reader = probe.StandardOutput;
+        var output = Task.Factory.StartNew(() =>
+        {
+            try { return reader.ReadToEnd(); }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException) { return ""; }
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        TimeSpan Remaining() => TimeSpan.FromTicks(Math.Max(0, limit.Ticks - elapsed.Elapsed.Ticks));
+        if (probe.WaitForExit(Remaining()))
+            return output.Wait(Remaining()) ? new(probe.ExitCode, output.Result) : new(null, "");
         try
         {
             probe.Kill(entireProcessTree: true);
