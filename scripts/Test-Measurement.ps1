@@ -16,7 +16,7 @@ foreach($name in 'Measure.ps1','Measure-Idle.ps1','Measure-Report.ps1'){
 }
 
 # Measure-Idle.ps1 needs elevation and an installed service. Load only its pure functions.
-$wanted='Get-WatPercentile','ConvertTo-WatUtc','Join-WatRuns','Get-WatMatchedStarts','Get-WatRunSummary','Get-WatResidentSummary'
+$wanted='Get-WatObservedCpu','Get-WatPercentile','ConvertTo-WatUtc','Join-WatRuns','Get-WatMatchedStarts','Get-WatRunSummary','Get-WatResidentSummary'
 $found=@($idle.FindAll({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $wanted -contains $node.Name},$true))
 Assert-WatEqual $wanted.Count $found.Count 'functions in Measure-Idle.ps1'
 foreach($function in $found){. ([scriptblock]::Create($function.Extent.Text))}
@@ -28,6 +28,10 @@ function New-WatReported([string]$role,[int]$id,[double]$startSecond,[int]$cpu,[
 function New-WatObserved([string]$role,[int]$id,[double]$startSecond,[int]$cpu,[int]$exit=0){
     [pscustomobject]@{Utc=$base.AddSeconds($startSecond).ToString('O');Role=$role;Name='WinAutoTask.Service.exe';ProcessId=$id;ParentId=1;Exit=$exit;WallMs=310;CpuMs=$cpu;UserMs=1;PeakWorkingSetMiB=42}
 }
+$probeOnly=@((New-WatObserved 'Probe' 10 1 42), (New-WatObserved 'Service' 11 2 12))
+Assert-WatEqual 0 (Get-WatObservedCpu @()) 'empty observation set'
+Assert-WatEqual 0 (Get-WatObservedCpu $probeOnly) 'only excluded processes observed'
+Assert-WatEqual 9 (Get-WatObservedCpu ($probeOnly + @((New-WatObserved 'Health' 12 3 9)))) 'observed worker CPU'
 $reported=@(
     (New-WatReported 'Health' 100 0 200), (New-WatReported 'Health' 101 60 240), (New-WatReported 'Health' 100 120 260),
     (New-WatReported 'Reconcile' 200 5 400), (New-WatReported 'Display' 300 10 50 4)

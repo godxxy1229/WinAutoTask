@@ -211,6 +211,15 @@ function Get-WatMatchedStarts([object[]]$Reported,[object[]]$Starts){
     })
     return @(Join-WatRuns $Reported $events | Where-Object {$_.Source -eq 'self-report' -and $_.AlsoObserved}).Count
 }
+# The watcher may see only the service or a readiness probe. In strict mode
+# Measure-Object -Property returns no object for an empty filtered sequence.
+function Get-WatObservedCpu([object[]]$Observations){
+    $total=0.0
+    foreach($item in $Observations){
+        if($item.Role -notin 'Probe','Service'){$total+=[double]$item.CpuMs}
+    }
+    return $total
+}
 function Get-WatRunSummary([object[]]$Runs,[string]$Role,[double]$ElapsedMinutes){
     $set=@($Runs | Where-Object {$_ -and $_.Role -eq $Role})
     $cpu=@($set | ForEach-Object {[double]$_.CpuMs})
@@ -425,7 +434,7 @@ $summary=[ordered]@{
     ObservedMinutes=[math]::Round($observedMinutes,2)
     # The agent and settings window are resident processes. ResidentByRole and samples.csv cover them.
     ShortLivedCpuMsTotal=($byRole | Where-Object {$_.Role -notin 'WinAutoTask.Agent.exe','WinAutoTask.Desktop.exe'} | Measure-Object CpuMsTotal -Sum).Sum
-    ShortLivedCpuMsObserved=$(if($short.Count){($short | Where-Object { $_.Role -notin 'Probe','Service' } | Measure-Object CpuMs -Sum).Sum}else{0})
+    ShortLivedCpuMsObserved=(Get-WatObservedCpu $short.ToArray())
     ShortLivedMissed=$watch.Missed
     ProcessStarts=$starts.Count
     MatchedHelperStarts=$matchedStarts
