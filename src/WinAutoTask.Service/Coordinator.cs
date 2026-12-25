@@ -198,8 +198,6 @@ public sealed partial class Coordinator : IAsyncDisposable
         if (!State.Paused || State.Until != null || highWater != null || store.Uncertain || fault || transient || pending.Count > 0)
             return "자동화를 기한 없이 중지하고 진행 중인 작업을 확인하세요.";
         if (request.Rules is not { Length: > 0 } rules) return "교체할 예약이 없습니다.";
-        if (Validation.All(rules, request.Settings ?? State.Settings) is { } error) return error;
-        if (!Validation.Fits(Validation.WithRevisions(State, rules), State.Rules)) return "설정 용량 초과";
         var local = State.Rules.ToDictionary(r => r.Id);
         bool unchanged = rules.Length == local.Count && (request.Settings ?? State.Settings) == State.Settings;
         foreach (var rule in rules)
@@ -225,28 +223,67 @@ public sealed partial class Coordinator : IAsyncDisposable
         return State.Rules.Where(r => !ids.Contains(r.Id)).ToArray();
     }
 
+    // Calendar comparisons and the final serialized size are pure work. Keep them
+    // off the scheduler lock, and bind the result to this exact state instance.
+    // Even a restore that reuses a version number invalidates the preparation.
+    sealed record CheckedEdit(State Before, Schedule[] Rules, string? Error);
+    internal Func<Schedule[], Preferences, string?> ValidateRules { get; set; } = Validation.All;
+    CheckedEdit CheckEdit(Request req, State before)
+    {
+        var rules = req.Rules ?? before.Rules;
+        string? error = ValidateRules(rules, req.Settings ?? before.Settings);
+        if (error == null && !ReferenceEquals(rules, before.Rules))
+        {
+            rules = Validation.WithRevisions(before, rules);
+            if (!Validation.Fits(rules, before.Rules)) error = "설정 용량 초과";
+        }
+        return new(before, rules, error);
+    }
+
     public Response Handle(Request req, Peer peer)
     {
-        if (req.Op is not (Operation.Backup or Operation.Replace or Operation.Save) || !peer.Operator) return HandleCore(req, peer);
+        if (!peer.Operator || req.Op is not (Operation.Backup or Operation.Replace or Operation.Save or Operation.Settings))
+            return HandleCore(req, peer);
+        CheckedEdit? edit = null;
+        if (req.Op != Operation.Backup)
+        {
+            State before;
+            lock (gate)
+            {
+                if (replies.TryGetValue(req.RequestId, out var cached)) return new(cached.Error);
+                // Decline and suppress held display work before a recovery tick
+                // can overtake this operator action, even for a stale request.
+                if (fault || transient) return HandleCore(req, peer);
+                before = State;
+                if (req.Version != before.Version) return new("설정이 변경됐습니다. 새로 고친 뒤 다시 시도하세요.");
+            }
+            if (req.Rules != null) req = req with { Rules = (Schedule[])req.Rules.Clone() };
+            edit = CheckEdit(req, before);
+        }
         Task task;
         lock (gate)
         {
+            if (edit != null)
+            {
+                if (replies.TryGetValue(req.RequestId, out var cached)) return new(cached.Error);
+                if (!ReferenceEquals(State, edit.Before)) return new("설정이 변경됐습니다. 새로 고친 뒤 다시 시도하세요.");
+                if (req.Op == Operation.Settings) return HandleCore(req, peer, edit);
+            }
             Schedule[]? protectedRules = null;
             if (req.Op == Operation.Save)
             {
-                if (replies.TryGetValue(req.RequestId, out var saved)) return new(saved.Error);
                 var removed = Removed(req);
-                if (removed.Length < 2 || req.Version != State.Version) return HandleCore(req, peer);
+                if (removed.Length < 2) return HandleCore(req, peer, edit);
+                if (req.Until <= Now) return new("예정 시각이 지났습니다. 일정을 다시 확인하세요.");
                 if (ProtectedSnapshot(Now)) protectedRules = removed;
-                if (Validation.All(req.Rules!, req.Settings ?? State.Settings) is { } invalid) return new(invalid);
-                if (!Validation.Fits(Validation.WithRevisions(State, req.Rules!), State.Rules)) return new("설정 용량 초과");
+                if (edit!.Error != null) return new(edit.Error);
             }
             // A replacement or deletion refused below is still the operator's decision.
             if ((fault || transient) && req.Op != Operation.Backup) { DropRecovery(); DropHeldSlots(); }
             if (!fault && !transient) ObserveRollback(Now);
             if (req.Op == Operation.Replace)
             {
-                if (replies.TryGetValue(req.RequestId, out var cached)) return new(cached.Error);
+                if (edit!.Error != null) return new(edit.Error);
                 if (CheckReplacement(req) is { } error) return new(error);
             }
             if (highWater != null) return new(ClockIssue);
@@ -260,7 +297,7 @@ public sealed partial class Coordinator : IAsyncDisposable
         {
             try { if (!task.Wait(TimeSpan.FromSeconds(8))) return new("백업 진행 중 · 나중에 확인하세요."); }
             catch { return new("백업 실패 · 저장소 확인"); }
-            return req.Op == Operation.Backup ? new() : HandleCore(req, peer, prepared: true);
+            return req.Op == Operation.Backup ? new() : HandleCore(req, peer, edit, prepared: true);
         }
         finally
         {
@@ -272,7 +309,7 @@ public sealed partial class Coordinator : IAsyncDisposable
         }
     }
 
-    Response HandleCore(Request req, Peer peer, bool prepared = false)
+    Response HandleCore(Request req, Peer peer, CheckedEdit? edit = null, bool prepared = false)
     {
         long arrived = awake();
         lock (gate)
@@ -333,10 +370,11 @@ public sealed partial class Coordinator : IAsyncDisposable
                 if (req.Op is Operation.Pause or Operation.Reconcile) { Reconcile(); return new("실행 차단 중 · Windows 예약 확인 중"); }
                 return new("저장소 오류 · 복구 후 다시 시작하세요.");
             }
-            if (req.Op != Operation.Pause && req.Version != State.Version) return new("설정이 변경됐습니다. 새로 고친 뒤 다시 시도하세요.");
+            if (req.Op != Operation.Pause && req.Version != State.Version || edit != null && !ReferenceEquals(edit.Before, State))
+                return new("설정이 변경됐습니다. 새로 고친 뒤 다시 시도하세요.");
             changing = true;
             string? error;
-            try { error = Change(req, now, prepared); }
+            try { error = Change(req, now, prepared, edit); }
             catch (Microsoft.Data.Sqlite.SqliteException e) when (e.SqliteErrorCode == 5) { throw; }
             catch { changing = false; throw; }
             changing = false;
@@ -373,7 +411,7 @@ public sealed partial class Coordinator : IAsyncDisposable
         notices.Clear();
         Reconcile();
     }
-    string? Change(Request req, DateTimeOffset now, bool protectedChange = false)
+    string? Change(Request req, DateTimeOffset now, bool protectedChange = false, CheckedEdit? edit = null)
     {
         // Keep both clocks paired with the change's start, even if saving or canceling work blocks.
         // The next tick must still see any sleep or wall-clock jump during the change.
@@ -410,17 +448,13 @@ public sealed partial class Coordinator : IAsyncDisposable
             case Operation.Replace:
                 if (req.Op == Operation.Replace && CheckReplacement(req) is { } problem) return problem;
                 if (req.Op is Operation.Save or Operation.Replace && req.Until <= now) return "예정 시각이 지났습니다. 일정을 다시 확인하세요.";
-                var rules = req.Rules ?? State.Rules;
+                if (edit == null) return "설정이 변경됐습니다. 새로 고친 뒤 다시 시도하세요.";
+                if (edit.Error != null) return edit.Error;
+                var rules = edit.Rules;
                 var prefs = req.Settings ?? State.Settings;
-                if (Validation.All(rules, prefs) is { } error) return error;
                 if (restricted && (!State.Paused || State.Until != null) &&
                     rules.Any(r => r.Enabled && r.Calendar && r.Monitor && !State.Rules.Contains(r)))
                     return "복구 후 모니터 예약만 실행";
-                if (!ReferenceEquals(rules, State.Rules))
-                {
-                    rules = Validation.WithRevisions(State, rules);
-                    if (!Validation.Fits(rules, State.Rules)) return "설정 용량 초과";
-                }
                 if (req.Op is Operation.Save or Operation.Replace && req.Until <= Now) return "예정 시각이 지났습니다. 일정을 다시 확인하세요.";
                 next = State with { Rules = rules, Settings = prefs,
                     RecoverMonitor = req.Op == Operation.Settings ? req.RecoverMonitor ?? State.RecoverMonitor : State.RecoverMonitor };

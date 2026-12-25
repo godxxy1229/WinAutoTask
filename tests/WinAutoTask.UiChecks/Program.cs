@@ -574,7 +574,15 @@ partial class Program
         await CheckClickConfirmation();
         async Task<Response> Send(Request req)
         {
-            var res = (await Transport.Call(req, true)).Localized();
+            // Match Desktop's read and mutation deadlines. A protected save
+            // may wait for up to eight seconds for its pre-change backup.
+            int timeout = req.Op is Operation.Read or Operation.Health ? 3500 : 12000;
+            Response res;
+            try { res = (await Transport.Call(req, true, timeout)).Localized(); }
+            catch (Exception e) when (CallFault.TimedOut(e))
+            {
+                throw new TimeoutException($"Demo {req.Op} timed out at {CallFault.Stage(e)} ({timeout} ms)", e);
+            }
             if (res.Error != null) throw new InvalidOperationException(res.Error);
             return res;
         }
