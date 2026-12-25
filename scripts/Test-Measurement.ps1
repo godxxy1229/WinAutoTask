@@ -309,6 +309,28 @@ try{
         return $item
     }
     $pairs=New-WatPairs 'pairs'
+    if ($PSVersionTable.PSVersion -ge [version]'7.4') {
+        # Virtual samples check both decision paths. This is not elapsed-time evidence.
+        $soak=Join-Path $PSScriptRoot 'Test-Soak.ps1'
+        $sample=Join-Path $folder 'synthetic-long.csv'
+        $series=[Collections.Generic.List[string]]::new()
+        $series.Add('Utc,ServiceState,Role,ProcessId,PrivateWorkingSetMiB,PrivateMiB,Handles,Threads,GDIObjects,UserObjects,CpuMs,LogicalProcessors,StartedUtc')
+        $start=$base.ToString('O')
+        for($minute=0;$minute -le 720*60;$minute+=10){
+            $at=$base.AddMinutes($minute).ToString('O')
+            $series.Add("$at,Running,Service,120,20,30,250,15,,,$($minute*50),4,$start")
+            $series.Add("$at,Running,Agent,234,18,24,201,16,20,22,$($minute*25),4,$start")
+            if($minute -eq 72*60 -or $minute -eq 720*60){
+                [IO.File]::WriteAllLines($sample,$series)
+                $hours=[int]($minute/60)
+                $long=& $soak -Path $sample -Hours $hours -RequirePass -Json (Join-Path $folder "synthetic-$hours.json")
+                Assert-WatEqual 'Pass' $long.ResourceContinuity "synthetic $hours hours"
+                if($hours -eq 72){
+                    Assert-WatEqual 'Incomplete' (& $soak -Path $sample -Hours 720).ResourceContinuity 'early month checkpoint'
+                }
+            }
+        }
+    }
     $item=Test-WatBudget 'Pass' $pairs
     Assert-WatEqual '0.1667/4/70/70/12/100/NotProvided' (@($item.CpuPercent,$item.LogicalProcessors,$item.HighestHourMiB,$item.PeakMiB,$item.Hours,$item.PairedPercent,$item.Health) -join '/') 'budget details'
     [void](Test-WatBudget 'Incomplete' $pairs @{MinimumHours=72})

@@ -104,7 +104,8 @@ public sealed record ImportView(int Line, ImportDisposition Status, string Statu
     {
         var rule = entry.After ?? entry.Before!;
         string status = entry.Change == ImportChange.Remove ? Label(entry.Change) : Label(entry.Change) + " · " + (rule.Enabled ? T("켜짐") : T("꺼짐"));
-        string tone = entry.Change == ImportChange.Remove || entry.Held ? "Alert" : entry.Change == ImportChange.Unchanged ? "Muted" : rule.Enabled ? "Good" : "Blue";
+        if (row?.Source.RequiresReview == true) status += " · " + T("확인 필요");
+        string tone = entry.Change == ImportChange.Remove || entry.Held || row?.Source.RequiresReview == true ? "Alert" : entry.Change == ImportChange.Unchanged ? "Muted" : rule.Enabled ? "Good" : "Blue";
         return new(entry.Line, row?.Status ?? ImportDisposition.Excluded, status, tone, rule.Name.Length > 0 ? rule.Name : rule.Label,
             ScheduleText(rule), Describe(rule), Explain(entry), entry.Change)
             { Details = entry.Change == ImportChange.Update && entry.Before!.Dates.Length > 0 &&
@@ -198,8 +199,12 @@ public partial class ImportReview : Window
     readonly PreferenceChange[] changes;
     readonly List<(string? Key, string Label, RadioButton Chip)> chips = [];
     string? filter;
-    // The options and changes the confirmation box was shown for. Any difference clears the tick.
-    string confirmedFor = "";
+    sealed record ReviewData(ImportPreview Preview, ImportView[] Rows, int Held, string LockNotes, DateTimeOffset? Deadline);
+    internal DateTimeOffset? Deadline { get; private set; }
+    readonly bool background;
+    CancellationTokenSource? running;
+    ImportPreview? queuedApply;
+    bool queued;
     ImportView[] rows = [];
     bool ready;
     public ImportPreview? Result { get; private set; }
@@ -209,7 +214,7 @@ public partial class ImportReview : Window
     public bool MatchFile { get; private set; }
     public bool ApplySettings => changes.Length > 0 && UseSettings.IsChecked == true;
     public IReadOnlyList<PreferenceChange> SettingDifferences => changes;
-    public ImportView[] Rows => rows;
+    public ImportView[] Rows => Current == null ? [] : rows;
     internal IReadOnlyList<ComboBox> ScreenBoxes => screenBoxes;
 
     /// <param name="displayId">Snapshot.DisplayId, used only to say whether unattended use is approved. Null when unknown.</param>
@@ -218,6 +223,9 @@ public partial class ImportReview : Window
         string? displayId = null, Screens.ScreenChoice[]? screens = null)
     {
         this.state = state; this.plan = plan; this.isJson = isJson; this.demo = demo; this.displayId = displayId;
+        // Small reviews can update within a frame. Bound both the existing list and the file,
+        // since display-on advice also searches schedules already on this PC.
+        background = state.Rules.Length + plan.Lines.Length > 32;
         this.screens = screens ?? (plan.Rules.Any(r => r.Display != null) ? Screens.Choices() : []);
         Language = Ui.Xml;
         InitializeComponent();
@@ -236,6 +244,7 @@ public partial class ImportReview : Window
         BuildScreenMap();
         SizeChanged += (_, _) => Fit();
         Loaded += (_, _) => { Fit(); (isJson ? MethodAppend : ModeKeep).Focus(); Motion.Dialog(this); };
+        Closed += (_, _) => { ready = false; running?.Cancel(); };
         ready = true;
         Recalculate(this, new RoutedEventArgs());
     }
@@ -265,29 +274,122 @@ public partial class ImportReview : Window
             DescribeModes();
             BuildChips();
         }
-        ImportPreview preview;
+        RefreshPreview(null);
+    }
+
+    void RefreshPreview(ImportPreview? applying)
+    {
+        Current = null;
+        Apply.IsEnabled = false;
+        if (applying == null) ConfirmReplace.IsChecked = false;
+        if (!background) { Calculate(applying); return; }
+
+        // Keep the options and Cancel usable. Hide stale counts and rows without moving the controls.
+        Apply.Content = Outcome.Text = T("확인 중");
+        AutomationProperties.SetHelpText(Apply, Outcome.Text);
+        Outcome.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
+        RunNote.Text = "";
+        ConfirmReplace.IsEnabled = false;
+        if (ConfirmReplace.Visibility == Visibility.Visible) ConfirmReplace.Visibility = Visibility.Hidden;
+        ErrorBar.Visibility = UnattendedNote.Visibility = Empty.Visibility = Visibility.Collapsed;
+        Chips.Visibility = Table.Visibility = Visibility.Hidden;
+        Table.SelectedItem = null;
+        // At most one worker and one pending request. Input queued before the next dispatcher
+        // turn is folded into that request, including changes during an Apply recheck.
+        if (running != null) { running.Cancel(); return; }
+        queuedApply = applying;
+        if (queued) return;
+        queued = true;
+        Dispatcher.InvokeAsync(() =>
+        {
+            queued = false;
+            var reviewed = queuedApply;
+            queuedApply = null;
+            if (ready) Calculate(reviewed);
+        }, System.Windows.Threading.DispatcherPriority.Background);
+    }
+
+    async void Calculate(ImportPreview? applying)
+    {
+        using var work = new CancellationTokenSource();
+        running = work;
+        var mapping = new Dictionary<string, string>(screenMap, StringComparer.Ordinal);
+        var mode = Mode;
+        bool settings = ApplySettings, replace = MatchFile;
+        ReviewData? data = null;
+        try
+        {
+            ReviewData Read() => Compute(mapping, mode, settings, replace, work.Token);
+            data = background ? await Task.Run(Read, work.Token) : Read();
+        }
+        catch (OperationCanceledException) when (work.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is InvalidDataException or ArgumentException or InvalidOperationException or FormatException or OverflowException)
+        { data = new(new([], [], T("가져올 내용을 확인할 수 없습니다. 파일 형식을 확인하세요.")), [], 0, "", null); }
+        finally { running = null; }
+        if (!ready) return;
+        if (work.IsCancellationRequested || data == null) { RefreshPreview(null); return; }
+
+        // Recheck time-dependent results on Apply. Keep the exact IDs the operator reviewed.
+        if (applying != null && data.Preview.Error == null && rows.SequenceEqual(data.Rows) &&
+            Deadline == data.Deadline && !(Deadline <= DateTimeOffset.UtcNow))
+        {
+            Current = Result = applying;
+            DialogResult = true;
+            return;
+        }
+        ConfirmReplace.IsChecked = false;
+        ConfirmReplace.IsEnabled = true;
+        Chips.Visibility = Table.Visibility = Visibility.Visible;
+        Current = data.Preview;
+        Deadline = data.Deadline;
+        rows = data.Rows;
+        held = data.Held;
+        UnattendedNote.Text = data.LockNotes;
+        UnattendedNote.Visibility = data.LockNotes.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ShowPreview();
+        if (applying != null && Current.Error == null)
+        {
+            ErrorText.Text = T("미리 보기 결과가 바뀌었습니다. 내용을 다시 확인하세요.");
+            ErrorBar.Visibility = Visibility.Visible;
+        }
+    }
+
+    // Only immutable inputs and the captured options are read here. No dispatcher objects.
+    ReviewData Compute(Dictionary<string, string> mapping, ImportMode mode, bool settings, bool replace, CancellationToken token)
+    {
         var now = DateTimeOffset.Now;
-        try { preview = ScheduleChanges.Preview(state, ScheduleChanges.MapScreens(plan, screenMap), isJson, Mode, ApplySettings, now, TimeZoneInfo.Local, MatchFile); }
-        catch (Exception ex) when (ex is InvalidDataException or ArgumentException or InvalidOperationException or FormatException)
-        { preview = new([], [], T("가져올 내용을 확인할 수 없습니다. 파일 형식을 확인하세요.")); }
-        Current = preview;
-        Schedule[] imported = MatchFile && preview.Diff is { } planned
+        var zone = TimeZoneInfo.Local;
+        var preview = ScheduleChanges.Preview(state, ScheduleChanges.MapScreens(plan, mapping), isJson, mode, settings, now, zone, replace);
+        token.ThrowIfCancellationRequested();
+        Schedule[] imported = replace && preview.Diff is { } planned
             ? [.. planned.Entries.Where(x => x.After != null).Select(x => x.After!)] : preview.Added;
-        Schedule[] all = MatchFile ? imported : [.. state.Rules, .. imported];
+        Schedule[] all = replace ? imported : [.. state.Rules, .. imported];
         string[] connected = [.. screens.Select(s => s.Id)];
-        var checks = imported.ToDictionary(r => r.Id, r => DisplayReadiness.Check(r, all, state.VerifiedDisplays, connected, displayId, now, TimeZoneInfo.Local));
-        held = checks.Values.Count(c => c.Held);
+        var checks = imported.ToDictionary(r => r.Id, r =>
+        {
+            token.ThrowIfCancellationRequested();
+            return DisplayReadiness.Check(r, all, state.VerifiedDisplays, connected, displayId, now, zone);
+        });
         int unattended = demo ? 0 : checks.Values.Count(c => c.Unattended);
         int locked = checks.Values.Count(c => c.SkippedWhileLocked && !c.Unattended);
         List<string> lockNotes = [];
         if (unattended > 0) lockNotes.Add(T("모니터 예약 {0}건은 PC가 잠겨 있거나 로그인 전이면 건너뜁니다. 잠금 중 제어를 아직 승인하지 않았습니다.", unattended));
         if (locked > 0) lockNotes.Add(T("PC가 잠겨 있으면 건너뛸 예약 {0}건", locked));
-        UnattendedNote.Text = string.Join("\n", lockNotes);
-        UnattendedNote.Visibility = lockNotes.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         ImportView Marked(ImportView view, Schedule? rule) =>
             rule != null && checks.TryGetValue(rule.Id, out var check) ? view.With(check, now) : view;
-        rows = MatchFile && preview.Diff != null ? ReplacementRows(preview, Marked) : preview.Rows.Select(row => Marked(ImportView.From(
+        var views = replace && preview.Diff != null ? ReplacementRows(preview, Marked) : preview.Rows.Select(row => Marked(ImportView.From(
             !isJson && row.Added != null && row.Reason == null ? row with { Reason = row.Source.Category } : row), row.Added)).ToArray();
+        // A stable row label can hide an occurrence expiring during computation
+        // or the final file reread. Only newly scheduled work sets a deadline.
+        var affected = replace && preview.Diff is { } diff
+            ? diff.Entries.Where(e => e.Change != ImportChange.Unchanged).Select(e => e.After).OfType<Schedule>()
+            : preview.Added.AsEnumerable();
+        var deadline = affected.Select(r => EditPreview.Next(r, now)).Min();
+        return new(preview, views, checks.Values.Count(c => c.Held), string.Join("\n", lockNotes), deadline);
+    }
+
+    void ShowPreview()
+    {
         foreach (var (key, label, chip) in chips)
         {
             int count = key == null ? rows.Length : rows.Count(r => r.Group == key);
@@ -297,11 +399,6 @@ public partial class ImportReview : Window
             chip.Visibility = key == null || count > 0 || chip.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         }
         ShowRows();
-        // A tick confirms only the changes it was given for. Apply recalculates first, so a changed result is never applied.
-        string signature = MatchFile && preview.Diff is { } diff
-            ? string.Join(";", diff.Entries.Select(x => $"{x.Change}/{x.Line}/{x.Before?.Id}/{x.After?.Enabled}/{x.After?.Display}")) + "|" + Mode + "|" + ApplySettings
-            : "";
-        if (signature != confirmedFor) { confirmedFor = signature; ConfirmReplace.IsChecked = false; }
         ShowOutcome();
     }
     /// <summary>One choice for each screen of the file that is missing here. All its schedules follow that choice.</summary>
@@ -437,9 +534,7 @@ public partial class ImportReview : Window
     }
     void ApplyClick(object sender, RoutedEventArgs e)
     {
-        Recalculate(sender, e);
         if (Current is not { Error: null } preview || !Apply.IsEnabled || MatchFile && preview.Replacement == null) return;
-        Result = preview;
-        DialogResult = true;
+        RefreshPreview(preview);
     }
 }

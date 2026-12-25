@@ -151,7 +151,7 @@ internal sealed class EditReview : StackPanel
         if (Result is { } r)
         {
             Preview = EditPreview.Create(current, r, Timing);
-            var error = WinAutoTask.Core.Validation.PreviewError(EditMerge.Replace(current.Data, r), current.Data.Settings);
+            var error = WinAutoTask.Core.Validation.PreviewError(EditMerge.Replace(current.Data, r), current.Data.Settings, current.Data);
             Reopen = error != null || Preview.Expired || !merge.Deleted &&
                 (r.Enabled && !ScheduleChanges.CanQuickEnable(r) || r.Display != null && !DisplayTargets.Approved(current.Data.VerifiedDisplays, r.Display));
             action = r == merge.Current ? T("현재 예약 유지") : Reopen ? T("편집 열기") :

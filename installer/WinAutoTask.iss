@@ -1,7 +1,7 @@
 ﻿; WinAutoTask machine-wide installer (Inno Setup 6.4 or later).
 ; Compile with:
 ;   ISCC /DAppSource=<absolute app folder> /DOutputRoot=<absolute output folder> /DVariant=Lite|Offline
-;        /DRuntimeUrl=<official .NET 10 Desktop Runtime URL> /DTargetArch=<x64|arm64> /DRuntimeHash=<sha256> /DAppVersion=0.2.0-beta.23 WinAutoTask.iss
+;        /DRuntimeUrl=<official .NET 10 Desktop Runtime URL> /DTargetArch=<x64|arm64> /DRuntimeHash=<sha256> /DAppVersion=0.2.0-beta.26 WinAutoTask.iss
 ; RuntimeUrl and RuntimeHash are required only for the Lite variant.
 ; Offline also requires /DSharedSource=<Lite app folder> /DMinSharedPatch=<bundled patch>.
 ; The interactive runtime check reads only local folders and the registry. Setup downloads nothing
@@ -30,7 +30,7 @@
   #define Variant "Lite"
 #endif
 #ifndef AppVersion
-  #define AppVersion "0.2.0-beta.23"
+  #define AppVersion "0.2.0-beta.26"
 #endif
 #if Variant == "Lite"
   #ifndef RuntimeUrl
@@ -1844,6 +1844,12 @@ function CloseServiceHandle(Handle: UINT_PTR): BOOL;
   external 'CloseServiceHandle@advapi32.dll stdcall uninstallonly';
 function OpenProcess(Access: DWORD; Inherit: BOOL; Id: DWORD): UINT_PTR;
   external 'OpenProcess@kernel32.dll stdcall uninstallonly';
+function EnumProcessIds(Buffer: String; Size: DWORD; var Written: DWORD): BOOL;
+  external 'K32EnumProcesses@kernel32.dll stdcall uninstallonly';
+function RemovalProcessId: DWORD;
+  external 'GetCurrentProcessId@kernel32.dll stdcall uninstallonly';
+function StopTicks: Int64;
+  external 'GetTickCount64@kernel32.dll stdcall uninstallonly';
 function WaitForSingleObject(Handle: UINT_PTR; Milliseconds: DWORD): DWORD;
   external 'WaitForSingleObject@kernel32.dll stdcall uninstallonly';
 function CloseHandle(Handle: UINT_PTR): BOOL;
@@ -2061,30 +2067,104 @@ begin
     RaiseException('Service state: ' + SysErrorMessage(DLLGetLastError));
 end;
 
-{ Stops the service and waits until its process has ended, so its files can be removed. }
+{ A batch administrator may lack SYNCHRONIZE on a SYSTEM process. Check IDs only.
+  A reused ID delays removal. Never open it with more rights or terminate it. }
+function ServiceProcessPresent(Id: DWORD): Boolean;
+var
+  Buffer: String;
+  Size, Written, OwnId: DWORD;
+  I: Integer;
+  SeenSelf: Boolean;
+begin
+  Size := 4096;
+  repeat
+    if Size >= 1048576 then RaiseException('Cannot verify service process exit.');
+    Size := Size * 2;
+    { Native DWORDs in a writable buffer of UTF-16 code units. }
+    SetLength(Buffer, Size div 2);
+    if not EnumProcessIds(Buffer, Size, Written) then
+      RaiseException('Process list: ' + SysErrorMessage(DLLGetLastError));
+  until Written < Size;
+  if (Written mod 4) <> 0 then RaiseException('Incomplete process list.');
+  OwnId := RemovalProcessId;
+  SeenSelf := False;
+  Result := False;
+  I := 1;
+  while I < Written div 2 do
+  begin
+    if (Ord(Buffer[I]) = (OwnId and $FFFF)) and (Ord(Buffer[I+1]) = (OwnId shr 16)) then SeenSelf := True;
+    if (Ord(Buffer[I]) = (Id and $FFFF)) and (Ord(Buffer[I+1]) = (Id shr 16)) then Result := True;
+    I := I + 2;
+  end;
+  if not SeenSelf then RaiseException('Cannot verify service process exit.');
+end;
+
+function StopRemaining(Deadline: Int64; Limit: Integer): Integer;
+var
+  Left: Int64;
+begin
+  Left := Deadline - StopTicks;
+  if Left <= 0 then Result := 0
+  else if Left > Limit then Result := Limit
+  else Result := Left;
+end;
+
+{ Match the helper's single 90-second budget for SCM stop and actual process exit. }
 procedure StopRunningService(Service: UINT_PTR);
 var
   State, Ignored: TServiceState;
   Process: UINT_PTR;
-  Waited: Integer;
+  WaitForPid: DWORD;
+  Deadline: Int64;
+  Delay, Error: Integer;
+  Requested: Boolean;
 begin
+  Deadline := StopTicks + 90000;
   State := ServiceState(Service);
   if State.CurrentState = 1 then Exit;
   Process := 0;
-  if State.ProcessId <> 0 then Process := OpenProcess($100000, False, State.ProcessId);
+  WaitForPid := 0;
+  Requested := False;
   try
-    Waited := 0;
     while State.CurrentState <> 1 do
     begin
-      if Waited >= 90000 then RaiseException('The service did not stop in time.');
-      { A service that is still starting refuses the first request. }
-      if State.CurrentState <> 3 then ControlService(Service, 1, Ignored);
-      Sleep(500);
-      Waited := Waited + 500;
+      if StopTicks >= Deadline then RaiseException('The service did not stop in time.');
+      if (Process = 0) and (WaitForPid = 0) and (State.ProcessId <> 0) then
+      begin
+        Process := OpenProcess($100000, False, State.ProcessId);
+        if Process = 0 then
+        begin
+          Error := DLLGetLastError;
+          if Error = 5 then WaitForPid := State.ProcessId
+          else if Error <> 87 then RaiseException('Open service process: ' + SysErrorMessage(Error));
+        end;
+      end;
+      if not Requested and (State.CurrentState <> 2) and (State.CurrentState <> 3) then
+      begin
+        if ControlService(Service, 1, Ignored) then Requested := True
+        else
+        begin
+          Error := DLLGetLastError;
+          if (Error <> 1061) and (Error <> 1062) then RaiseException('Stop service: ' + SysErrorMessage(Error));
+        end;
+        State := ServiceState(Service);
+        if State.CurrentState = 1 then Break;
+      end;
+      Delay := StopRemaining(Deadline, 500);
+      if Delay = 0 then RaiseException('The service did not stop in time.');
+      Sleep(Delay);
       State := ServiceState(Service);
     end;
     if Process <> 0 then
-      if WaitForSingleObject(Process, 30000) <> 0 then RaiseException('The service process did not end in time.');
+      if WaitForSingleObject(Process, StopRemaining(Deadline, 90000)) <> 0 then
+        RaiseException('The service process did not end in time.');
+    if WaitForPid <> 0 then
+      while ServiceProcessPresent(WaitForPid) do
+      begin
+        Delay := StopRemaining(Deadline, 250);
+        if Delay = 0 then RaiseException('The service process did not end in time.');
+        Sleep(Delay);
+      end;
   finally
     if Process <> 0 then CloseHandle(Process);
   end;

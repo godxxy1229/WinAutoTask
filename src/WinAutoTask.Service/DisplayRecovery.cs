@@ -23,9 +23,10 @@ public sealed partial class Coordinator
     }
 
     // Runs on every tick, including those that cannot write. The scheduling cursor stays behind during a storage wait.
-    void ObserveWake(DateTimeOffset now)
+    void ObserveWake(DateTimeOffset now) => ObserveWake(now, awake(), uptime());
+    void ObserveWake(DateTimeOffset now, long run, long up)
     {
-        long run = awake(), up = uptime(), ran = run - seenAwake;
+        long ran = run - seenAwake;
         // Include the input that woke the machine, even if it preceded the first tick or a blocked write delayed that tick.
         if (up - seenUptime - ran > 1200) origin = new(now, up, Math.Max(0, up - Math.Max(2000, ran)), true);
         (seenAwake, seenUptime) = (run, up);
@@ -89,10 +90,18 @@ public sealed partial class Coordinator
         if (rest.Length != recovery.Length) recovery = rest.Length == 0 ? null : rest;
     }
 
-    // The due list is processed before ProcessJobs expires old deliveries. Only a live
-    // handoff can still occupy a screen on behalf of a superseded recovery.
-    static bool BlocksSlot(Job j, DateTimeOffset now) => !j.DisplayCatchUp ||
-        (j.Sent || j.Work != null) && j.Expires >= now && j.Work?.IsCompleted != true;
+    // Retire both ordinary and recovery commands before admitting another slot. A timeout
+    // after handoff says nothing about the actual state of the screen. Never retry that job.
+    static Result? FinishedDisplay(Job job, DateTimeOffset now)
+    {
+        if (job.Work is { } worker)
+        {
+            if (worker.IsCompleted) return worker.IsCompletedSuccessfully ? worker.Result : Result.Unknown("실행기 오류");
+            return now >= job.Expires ? Result.Unknown("장치 응답 제한 시간 초과") : null;
+        }
+        if (job.Sent) return now >= job.Expires ? Result.Unknown("트레이 응답 없음") : null;
+        return Planner.TooLate(job.Delivery, now) ? Result.Skip("실행 시각 경과") : null;
+    }
 
     int DisplayReplySeconds => Online && !active!.Locked ? TrayReplySeconds : WorkerReplySeconds;
 

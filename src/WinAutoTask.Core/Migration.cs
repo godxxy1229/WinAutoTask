@@ -3,7 +3,11 @@ using System.Text;
 
 namespace WinAutoTask.Core;
 
-public sealed record ImportLine(int Line, string Item, string Category, string Message, Schedule? Rule = null, bool IsPreference = false);
+public sealed record ImportLine(int Line, string Item, string Category, string Message, Schedule? Rule = null, bool IsPreference = false)
+{
+    // A valid draft can still have values supplied by the editor defaults instead of the file.
+    public bool RequiresReview { get; init; }
+}
 public sealed record ImportPlan(ImportLine[] Lines, Preferences Settings)
 {
     public Schedule[] Rules => Lines.Where(l => l.Rule != null).Select(l => l.Rule!).ToArray();

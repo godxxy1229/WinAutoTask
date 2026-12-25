@@ -133,7 +133,7 @@ internal sealed class StatusEvents(Action<EventLogEntryType, int, string> write,
 
 public sealed partial class Coordinator
 {
-    bool AwaitingAgent => agentGeneration >= 0 && agentGeneration != State.Generation;
+    bool AwaitingAgent => store.PendingTrayAck || active != null && agentGeneration != State.Generation;
     // The requested end of a timed pause that has passed while the tray has not yet confirmed
     // the paused generation. Only that confirmation or an operator action releases it.
     DateTimeOffset? ResumeWaiting(DateTimeOffset now) =>

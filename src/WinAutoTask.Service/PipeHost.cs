@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using Microsoft.Data.Sqlite;
+using Microsoft.Win32.SafeHandles;
 using WinAutoTask.Core;
 using WinAutoTask.Windows;
 
@@ -67,6 +68,24 @@ internal sealed class PipeHost(Coordinator coordinator, bool demo)
         catch { client?.Dispose(); throw; }
     }
     internal static bool IsOperator(WindowsIdentity client) => OperatorAccess.Check(client);
+    // TOKEN_STATISTICS.AuthenticationId identifies the logon, unlike the account SID
+    // or the short-lived impersonation token. Never accept it from the request.
+    [StructLayout(LayoutKind.Explicit, Size = 56)]
+    struct TokenStatistics
+    {
+        [FieldOffset(8)] public long AuthenticationId;
+    }
+    [DllImport("advapi32.dll")]
+    static extern bool GetTokenInformation(SafeAccessTokenHandle token, int kind, out TokenStatistics data, int length, out int returned);
+
+    static long LogonId(WindowsIdentity client)
+    {
+        const int statistics = 10;
+        int size = Marshal.SizeOf<TokenStatistics>();
+        return GetTokenInformation(client.AccessToken, statistics, out var data, size, out int bytes) && bytes >= size
+            ? data.AuthenticationId : 0;
+    }
+
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool ProcessIdToSessionId(int processId, out int sessionId);
 
@@ -94,7 +113,9 @@ internal sealed class PipeHost(Coordinator coordinator, bool demo)
             if (!TrySession(id, out int session)) return new(edit);
             bool agent = session == Transport.WTSGetActiveConsoleSessionId() &&
                 string.Equals(p.MainModule?.FileName, Transport.Sibling("Agent"), StringComparison.OrdinalIgnoreCase);
-            return new(edit, agent, session);
+            // TrySession requires a positive PID. A missing logon ID blocks warned
+            // power actions only, leaving unrelated tray operations available.
+            return new(edit, agent, session, id, agent && req.Op != Operation.Watch ? LogonId(client) : 0);
         }
         // The client exited or its image cannot be read. It is not trusted as the agent.
         catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { return new(edit); }

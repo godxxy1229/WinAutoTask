@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using WinAutoTask.Service;
 using WinAutoTask.Setup;
 using Xunit;
 
@@ -187,8 +188,10 @@ public sealed class SetupServiceTests : IDisposable
         Assert.Equal("later edit", File.ReadAllText(layout.ServiceExe));
     }
 
-    [Fact]
-    public void StartFailureLeavesOnlyRegistrationPendingAndRetriesWithoutReplayingData()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StartFailureLeavesOnlyRegistrationPendingAndRetriesWithoutReplayingData(bool prepare)
     {
         Step().Prepare();
         machine.FailStart = true;
@@ -198,10 +201,52 @@ public sealed class SetupServiceTests : IDisposable
         File.WriteAllText(layout.ServiceExe, "later edit");
         machine.FailStart = false;
         machine.Calls.Clear();
+        if (prepare) Step().Prepare();
         Step().Rollback();
         Restored(true);
-        Assert.DoesNotContain("policy", machine.Calls);
+        if (!prepare) Assert.DoesNotContain("policy", machine.Calls);
+        Assert.Equal(2, machine.Starts);
         Assert.Equal("later edit", File.ReadAllText(layout.ServiceExe));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void SuccessfulStartThenManualStopCancelsRetryWithoutChangingStartType(bool prepare, bool historyUnavailable)
+    {
+        Directory.CreateDirectory(layout.DataDirectory);
+        Step().Prepare();
+        machine.FailStart = true;
+        Assert.Throws<Win32Exception>(Step().Rollback);
+        Assert.NotNull(ServicePolicy.Read(layout.DataRoot)!.BeforeStart);
+        machine.FailStart = false;
+        Assert.True(machine.StartService());
+        if (historyUnavailable)
+            File.AppendAllText(Path.Combine(layout.DataDirectory, "service.log"), "2026-01-01T00:00:00Z start\n");
+        else
+        {
+            var history = new RestartHistory(layout.DataDirectory);
+            history.Begin(DateTimeOffset.UtcNow, 500_000);
+            history.CleanStop();
+        }
+        machine.Running = false;
+        machine.Calls.Clear();
+        if (prepare) Step().Prepare();
+        Step().Rollback();
+        Restored(false);
+        Assert.DoesNotContain("start", machine.Calls);
+    }
+
+    [Fact]
+    public void LegacyStartOnlyRecordCannotOverrideAnUnverifiableStop()
+    {
+        machine.Running = false;
+        (machine.Policy with { Step = RegistrationStep.Start }).Save(layout.DataRoot);
+        Step().Rollback();
+        Restored(false);
+        Assert.Equal(0, machine.Starts);
     }
 
     [Theory]

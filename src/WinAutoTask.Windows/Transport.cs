@@ -218,20 +218,29 @@ public sealed class LinkMonitor(string name)
 }
 
 // Runs one request at a time. Requests with follow set that arrive meanwhile share exactly one more run right after it.
-// send returns false on failure, which leaves the next attempt to the caller's timer. Use it from one UI thread.
-public sealed class SerialRequests(Func<Task<bool>> send)
+// Only a new service signal can warrant an immediate read after a timeout.
+// The caller builds a new pulse. Never hold or replay a failed request here.
+public sealed class SerialRequests(Func<Task<bool>> send, Func<bool>? retryWatch = null)
 {
-    bool busy, again;
-    public async Task Request(bool follow)
+    bool busy, again, changed;
+    public async Task Request(bool follow, bool watchSignal = false)
     {
-        if (busy) { again |= follow; return; }
+        if (busy) { again |= follow; changed |= watchSignal; return; }
         busy = true;
         try
         {
-            do again = false;
-            while (await send() && again);
+            bool retried = false;
+            do
+            {
+                again = changed = false;
+                if (!await send())
+                {
+                    if (!changed || retried || retryWatch?.Invoke() != true) return;
+                    retried = true;
+                }
+            } while (again || changed);
         }
-        finally { busy = again = false; }
+        finally { busy = again = changed = false; }
     }
 }
 

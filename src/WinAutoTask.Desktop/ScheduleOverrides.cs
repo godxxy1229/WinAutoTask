@@ -32,7 +32,7 @@ public partial class MainWindow
     }
     void UpdateUndo()
     {
-        if (undo is { } step && (!connected || model?.CanEdit != true ||
+        if (undo is { } step && (!HasData || model?.CanEdit != true ||
             step.Version != model.Data.Version || step.Expires <= Environment.TickCount64))
         {
             // The message goes with its button. Note() replaces the undo first, so a newer message is never closed here.

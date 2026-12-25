@@ -15,39 +15,108 @@ internal static class HealthBackoff
 
 public enum RestartStep { Start, Wait, Exhausted, Invalid, StartedSince, StartModeChanged, Disabled, Rebooted }
 
+// Uptime can exceed the previous boot's uptime by the time the task first runs.
+// Query only when recovering. A clock correction or sleep does not change this ID.
+internal static class HealthBoot
+{
+    [StructLayout(LayoutKind.Sequential, Size = 32)]
+    struct BootEnvironment { public Guid Identifier; }
+
+    [DllImport("ntdll.dll")]
+    static extern int NtQuerySystemInformation(int kind, out BootEnvironment info, int size, out int returned);
+
+    internal static Guid Current()
+    {
+        const int systemBootEnvironmentInformation = 90;
+        return NtQuerySystemInformation(systemBootEnvironmentInformation, out var info, Marshal.SizeOf<BootEnvironment>(), out int bytes) == 0
+            && bytes >= 16 ? info.Identifier : Guid.Empty;
+    }
+}
+
 // A stop requested by the health check whose restart has not been confirmed. A stopped service without this record
 // was stopped by someone else and stays stopped.
-public sealed record PendingRestart(long Requested, int StartMode, int Attempts, long LastUptime)
+public sealed record PendingRestart(long Requested, int StartMode, int Attempts, long LastUptime, Guid BootId)
 {
     public const int MaxStarts = 5;
     const int DisabledMode = 4;
     static readonly CultureInfo C = CultureInfo.InvariantCulture;
 
-    public override string ToString() => string.Create(C, $"{Requested}|{StartMode}|{Attempts}|{LastUptime}");
+    public override string ToString() => string.Create(C, $"{Requested}|{StartMode}|{Attempts}|{LastUptime}|{BootId:N}");
     public static PendingRestart? Parse(string? text)
     {
         var f = (text ?? "").Trim().Split('|');
-        return f.Length == 4 && HealthPolicy.TryParseSeconds(f[0], out long requested) &&
-            int.TryParse(f[1], NumberStyles.None, C, out int mode) && int.TryParse(f[2], NumberStyles.None, C, out int attempts) &&
-            attempts <= MaxStarts + 1 && long.TryParse(f[3], NumberStyles.None, C, out long uptime)
-            ? new(requested, mode, attempts, uptime) : null;
+        // A four-field record from an older task proves neither boot identity nor stop acceptance.
+        return f.Length == 5 && HealthPolicy.TryParseSeconds(f[0], out long requested) &&
+            int.TryParse(f[1], NumberStyles.None, C, out int mode) && mode is 2 or 3 &&
+            int.TryParse(f[2], NumberStyles.None, C, out int attempts) && attempts <= MaxStarts + 1 &&
+            long.TryParse(f[3], NumberStyles.None, C, out long uptime) && Guid.TryParseExact(f[4], "N", out var boot) && boot != Guid.Empty
+            ? new(requested, mode, attempts, uptime, boot) : null;
     }
-    // marker is the watchdog-restart file. The service deletes it on every start, so a missing or different marker
-    // means the service ran again and a later stop was not requested here.
-    public static RestartStep Next(PendingRestart? pending, string? marker, int startMode, long uptime)
+    // Only a confirmed stop publishes watchdog-restart. The service consumes it on startup.
+    internal bool Matches(string? marker) => HealthPolicy.TryParseSeconds(marker, out long token) && token == Requested;
+
+    public static RestartStep Next(PendingRestart? pending, string? marker, int startMode, long uptime, Guid bootId)
     {
         if (pending == null) return RestartStep.Invalid;
-        if (!HealthPolicy.TryParseSeconds(marker, out long token) || token != pending.Requested) return RestartStep.StartedSince;
+        if (!pending.Matches(marker)) return RestartStep.StartedSince;
         if (startMode == DisabledMode) return RestartStep.Disabled;
         if (startMode != pending.StartMode) return RestartStep.StartModeChanged;
-        if (uptime < pending.LastUptime) return RestartStep.Rebooted;
+        if (pending.BootId == Guid.Empty || bootId == Guid.Empty) return RestartStep.Invalid;
+        if (bootId != pending.BootId || uptime < pending.LastUptime) return RestartStep.Rebooted;
         if (pending.Attempts >= MaxStarts) return RestartStep.Exhausted;
         return pending.Attempts == 0 || uptime - pending.LastUptime >= HealthBackoff.Seconds(pending.Attempts)
             ? RestartStep.Start : RestartStep.Wait;
     }
-    // The stop request was refused because the service was already stopping (1061), stopped (1062) or Windows is shutting
-    // down (1115). That stop belongs to someone else. A service that still runs merely refused the request.
-    public static bool StoppedElsewhere(int error, bool running) => error == 1115 || !running && error is 1061 or 1062;
+    // A timeout or unknown failure is not proof of acceptance either. Only a still-running
+    // instance may be considered for a separate, verified forced end.
+    public static bool StoppedElsewhere(int error, bool running) => error == 1115 || error != 0 && !running;
+}
+
+// A crash during preparation leaves no authority to restart. Publish by rename only
+// after SCM accepted STOP or we successfully terminated the verified, hung process.
+internal sealed class HealthRestartFiles(string root)
+{
+    internal string Pending { get; } = Path.Combine(root, "health-restart");
+    internal string Marker { get; } = Path.Combine(root, "watchdog-restart");
+    internal string Retry { get; } = Path.Combine(root, "health-retry");
+    string Prepared => Pending + ".tmp";
+    string PreparedMarker => Marker + ".tmp";
+
+    internal void Prepare(PendingRestart request)
+    {
+        File.Delete(Pending);
+        File.Delete(Marker);
+        TryDelete(Retry);
+        // Reserve both small files before touching a running service, even on a full disk.
+        File.WriteAllText(PreparedMarker, HealthPolicy.Seconds(request.Requested));
+        File.WriteAllText(Pending, request.ToString());
+    }
+
+    // The only publication point. Until then even a complete pending record is inert.
+    internal void Accept() => File.Move(PreparedMarker, Marker);
+
+    // Replace requires the original record. Never recreate one consumed by a
+    // concurrent service start. A crash before the replacement keeps the old count.
+    internal void Update(PendingRestart request)
+    {
+        File.WriteAllText(Prepared, request.ToString());
+        File.Replace(Prepared, Pending, null);
+    }
+
+    // A service starting via SCM or by hand cancels even an in-flight handoff.
+    // Leave watchdog-restart for RestartHistory to count and consume.
+    internal void Started()
+    {
+        TryDelete(Prepared);
+        TryDelete(PreparedMarker);
+        TryDelete(Pending);
+        TryDelete(Retry);
+    }
+
+    static void TryDelete(string file)
+    {
+        try { File.Delete(file); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
 }
 
 public enum RetryStep { Unavailable, Wait, Start, Ended }

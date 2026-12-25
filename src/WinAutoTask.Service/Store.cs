@@ -51,6 +51,7 @@ public sealed partial class Store : IDisposable
             Load(now, ticks, allowCreate);
             Unavailable=RetryOpen=DiskFull=false;
             unavailableOpens=0;
+            PruneRestoreCopies();
             return null;
         }
         catch (Exception e) when (diagnostic && e is SqliteException or IOException or UnauthorizedAccessException or InvalidDataException or System.Text.Json.JsonException or ArgumentException or OverflowException or NullReferenceException)
@@ -71,11 +72,25 @@ public sealed partial class Store : IDisposable
     // can leave only the intent in the live directory until the next probe.
     bool HasRecoverySource() => File.Exists(Path.Combine(root, "state.db")) || File.Exists(RestorePending);
 
+    const string ProfileSchema = """
+        CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS runs(id TEXT NOT NULL, slot TEXT NOT NULL, due INTEGER NOT NULL,
+            at INTEGER NOT NULL, kind INTEGER NOT NULL, status INTEGER NOT NULL, reason TEXT NOT NULL,
+            sent INTEGER NOT NULL, PRIMARY KEY(id,slot));
+        CREATE INDEX IF NOT EXISTS run_time ON runs(at);
+        CREATE INDEX IF NOT EXISTS run_status ON runs(status,at);
+        CREATE TABLE IF NOT EXISTS archive(id TEXT,slot TEXT,at INTEGER,PRIMARY KEY(id,slot));
+        CREATE TABLE IF NOT EXISTS edits(id TEXT PRIMARY KEY,at INTEGER NOT NULL,kind INTEGER NOT NULL);
+        PRAGMA user_version=1;
+        """;
+    const string InterruptRuns = "UPDATE runs SET status=3, reason='interrupted',sent=0 WHERE status=-1";
+
     void Load(DateTimeOffset now, long ticks, bool allowCreate = false)
     {
         editCache = null;
         var path = Path.Combine(root, "state.db");
-        bool PriorData() => RestorePause || Directory.EnumerateFiles(root, "snapshot-*.bak").Any(IsSnapshot) ||
+        bool legacyRestore = HasFile(RestoreReview);
+        bool PriorData() => legacyRestore || RestorePause || Directory.EnumerateFiles(root, "snapshot-*.bak").Any(IsSnapshot) ||
             File.Exists(path + "-wal") || File.Exists(path + "-journal") || File.Exists(path + "-shm");
         bool exists = File.Exists(path);
         bool fresh = !exists || new FileInfo(path).Length == 0;
@@ -96,24 +111,16 @@ public sealed partial class Store : IDisposable
         var profile = raw == null ? new State() : Json.Read<State>(raw);
         if (profile.Settings == null || profile.Rules == null || profile.VerifiedDisplays == null ||
             Validation.All(profile.Rules, profile.Settings) != null) throw new InvalidDataException("Invalid state");
-        Sql("""
-            PRAGMA journal_mode=WAL;
-            PRAGMA synchronous=FULL;
-            CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS runs(id TEXT NOT NULL, slot TEXT NOT NULL, due INTEGER NOT NULL,
-                at INTEGER NOT NULL, kind INTEGER NOT NULL, status INTEGER NOT NULL, reason TEXT NOT NULL,
-                sent INTEGER NOT NULL, PRIMARY KEY(id,slot));
-            CREATE INDEX IF NOT EXISTS run_time ON runs(at);
-            CREATE INDEX IF NOT EXISTS run_status ON runs(status,at);
-            CREATE TABLE IF NOT EXISTS archive(id TEXT,slot TEXT,at INTEGER,PRIMARY KEY(id,slot));
-            CREATE TABLE IF NOT EXISTS edits(id TEXT PRIMARY KEY,at INTEGER NOT NULL,kind INTEGER NOT NULL);
-            PRAGMA user_version=1;
-            """);
+        Sql("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;" + ProfileSchema);
+        if (legacyRestore) profile = ProtectLegacyRestore(profile, now);
         ClockReview = Get("clock-review") == "1";
         LastRecovery = long.TryParse(Get("recovery"), out var last) ? DateTimeOffset.FromUnixTimeMilliseconds(last) : null;
         LastDisplayRecovery = long.TryParse(Get("display-recovery"), out var display) ? DateTimeOffset.FromUnixTimeMilliseconds(display) : null;
         ReplacedAt = long.TryParse(Get("replaced-at"), out var replaced) ? DateTimeOffset.FromUnixTimeMilliseconds(replaced) : null;
         Current = profile;
+        // The requirement survives a process restart. A missing tray on a PC that
+        // never had one must not prevent an unattended timed resume.
+        PendingTrayAck = profile is { Paused: true, Until: not null } && Get("tray-ack") != null;
         Checkpoint = long.TryParse(Get("cursor"), out var ts) ? DateTimeOffset.FromUnixTimeMilliseconds(ts) : null;
         var estimate = (now - TimeSpan.FromMilliseconds(ticks)).ToUnixTimeSeconds();
         bool knownBoot = long.TryParse(Get("boot"), out long prev);
@@ -156,7 +163,9 @@ public sealed partial class Store : IDisposable
         if (raw == null || Uncertain || installation || restoring && (!Current.Paused || Current.Until != null))
             SaveState(Current with { Paused = true, Until = null }, null, false, beforeInstall);
         if (Current.Paused) WritePause([1]);
-        Sql("UPDATE runs SET status=3, reason='interrupted',sent=0 WHERE status=-1");
+        Sql(InterruptRuns);
+        restoreCopy = Guid.TryParseExact(Get("restore-copy"), "N", out var saved) &&
+            Get("restore-unverified") == null ? saved : null;
     }
     static SqliteConnection Open(string path, SqliteOpenMode mode = SqliteOpenMode.ReadWriteCreate)
     {
@@ -190,12 +199,24 @@ public sealed partial class Store : IDisposable
         file.Write(reason);
         file.Flush(true);
     }
-    public bool Save(State data, DateTimeOffset? editedAt = null, bool replacement = false)
-        => !Unavailable && SaveState(data, editedAt, replacement, null);
-    bool SaveState(State data, DateTimeOffset? editedAt, bool replacement, string? beforeInstall)
+    internal bool PendingTrayAck { get; private set; }
+    // A first connection during an existing pause also establishes a hold.
+    // Only transitions write to disk. A failed write must never authorize a resume.
+    internal void ObserveTray(long generation)
+    {
+        bool waiting = generation < 0 || generation != Current.Generation;
+        if (Unavailable || waiting == PendingTrayAck) return;
+        if (waiting) Put("tray-ack", "1");
+        else Sql("DELETE FROM meta WHERE k='tray-ack'");
+        PendingTrayAck = waiting;
+    }
+    public bool Save(State data, DateTimeOffset? editedAt = null, bool replacement = false, bool waitForTray = false)
+        => !Unavailable && SaveState(data, editedAt, replacement, null, waitForTray);
+    bool SaveState(State data, DateTimeOffset? editedAt, bool replacement, string? beforeInstall, bool waitForTray = false)
     {
         if (data.Paused && !File.Exists(marker)) MarkPaused();
         var updated = data with { Version = checked(Current.Version + 1) };
+        bool waiting = updated is { Paused: true, Until: not null } && (waitForTray || PendingTrayAck);
         // Remove the marker while the persisted row is still paused. A crash between
         // the two writes is a mismatch and will require explicit operator approval.
         bool releasing = !updated.Paused && File.Exists(marker);
@@ -214,9 +235,17 @@ public sealed partial class Store : IDisposable
         try
         {
             bool track = editedAt.HasValue && (replacement || !Current.Rules.SequenceEqual(updated.Rules));
-            if (track || beforeInstall != BeforeInstall)
+            if (track || beforeInstall != BeforeInstall || waiting != PendingTrayAck)
             {
                 using var tx = db.BeginTransaction();
+                if (waiting != PendingTrayAck)
+                {
+                    using var ack = Command(waiting
+                        ? "INSERT OR REPLACE INTO meta VALUES('tray-ack','1')"
+                        : "DELETE FROM meta WHERE k='tray-ack'", []);
+                    ack.Transaction = tx;
+                    ack.ExecuteNonQuery();
+                }
                 if (track) TrackEdits(tx, updated.Rules, editedAt!.Value);
                 if (replacement && editedAt is { } at)
                 {
@@ -246,6 +275,7 @@ public sealed partial class Store : IDisposable
             throw;
         }
         Current = updated;
+        PendingTrayAck = waiting;
         BeforeInstall = beforeInstall;
         if (Uncertain && !updated.Paused) { Put("uncertain", "0"); Uncertain = false; }
         return true;
@@ -345,7 +375,7 @@ public sealed partial class Store : IDisposable
             LastDisplayRecovery = now;
         }
     }
-    internal const int HistoryLimit = 500, HistoryDays = 7;
+    internal const int HistoryLimit = 500, HistoryDays = 7, ArchiveDays = 400;
     public Entry[] History(int page, Outcome? filter, DateTimeOffset now, bool attentionOnly = false)
     {
         // Bound the global window first, including when filtering on an uncommon result.
@@ -374,7 +404,7 @@ public sealed partial class Store : IDisposable
             // Keep the earlier snapshot only when it can recover every deleted
             // rule unchanged. Read and validate off the coordinator lock. On a
             // read failure refuse the delete without disturbing the only copy.
-            if (protectedRules != null && Snapshots().FirstOrDefault() is { } existing)
+            if (protectedRules != null && LatestSnapshot(listing: false) is { } existing)
             {
                 using var saved = Open(Path.Combine(root, existing), SqliteOpenMode.ReadOnly);
                 // Revision is a registration generation, not part of the operator's settings.
@@ -425,7 +455,7 @@ public sealed partial class Store : IDisposable
             if (count < 512) break;
         }
         cmd.Parameters.Clear();
-        cmd.Parameters.AddWithValue("$archive", now.AddDays(-400).ToUnixTimeMilliseconds());
+        cmd.Parameters.AddWithValue("$archive", now.AddDays(-ArchiveDays).ToUnixTimeMilliseconds());
         cmd.CommandText = "DELETE FROM archive WHERE rowid IN (SELECT rowid FROM archive WHERE at<$archive LIMIT 1024)";
         while (cmd.ExecuteNonQuery() == 1024) { }
         cmd.CommandText = "PRAGMA wal_checkpoint(PASSIVE)";
@@ -435,6 +465,9 @@ public sealed partial class Store : IDisposable
     {
         string file = Path.Combine(root, "snapshot-" + now.ToString("yyyyMMdd-HHmmss-fff",
             System.Globalization.CultureInfo.InvariantCulture) + ".bak");
+        // The coordinator serializes publishers. Stamp the copy itself so the
+        // rename commits both data and order, even on clock rollback or crash.
+        long order = checked(Math.Max(0, SnapshotFiles().Select(p => SnapshotOrder(p)).DefaultIfEmpty().Max()) + 1);
         string stage = file + ".tmp";
         try
         {
@@ -445,6 +478,13 @@ public sealed partial class Store : IDisposable
                 if (!maintenance) Maintain(copy, now);
                 using var checkpoint = copy.CreateCommand();
                 checkpoint.CommandText = "PRAGMA journal_mode=DELETE";
+                if ((string?)checkpoint.ExecuteScalar() != "delete") throw new InvalidDataException("Backup requires a WAL");
+                checkpoint.CommandText = """
+                    PRAGMA synchronous=FULL;
+                    DELETE FROM meta WHERE k IN ('restore-copy','restore-retry');
+                    INSERT OR REPLACE INTO meta VALUES('snapshot-order',$order);
+                    """;
+                checkpoint.Parameters.AddWithValue("$order", order);
                 checkpoint.ExecuteNonQuery();
                 ValidateSnapshot(copy);
             }
@@ -452,9 +492,19 @@ public sealed partial class Store : IDisposable
         }
         finally { DeleteTemporary(stage); }
 
-        // Keep the verified replacement even when the system clock moved backwards.
-        foreach (var old in Directory.EnumerateFiles(root, "snapshot-*.bak").Where(IsSnapshot))
-            if (!string.Equals(old, file, StringComparison.OrdinalIgnoreCase)) File.Delete(old);
+        // The new snapshot is committed. A sharing violation here must not turn
+        // that success into a backup failure or postpone a protected edit.
+        try
+        {
+            foreach (var old in SnapshotFiles())
+            {
+                if (string.Equals(old, file, StringComparison.OrdinalIgnoreCase)) continue;
+                try { File.Delete(old); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                { Audit.Log("Previous backup cleanup deferred"); }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Audit.Log("Backup cleanup deferred"); }
         PruneRestoreCopies();
     }
     public void Dispose() => db?.Dispose();

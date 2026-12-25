@@ -26,7 +26,7 @@ public partial class MainWindow
         if (Timeline.IsChecked != true) preferTable = TableMode.IsChecked == true;
         MoreActions.IsChecked = false;
         Note("");
-        ShowList();
+        if (index == 1) ShowList();
         Scroll.ScrollToTop();
     }
 
@@ -35,9 +35,12 @@ public partial class MainWindow
         bool cards = CardsActive, table = TableMode.IsChecked == true;
         MoreActions.Visibility = VisibleIf(cards);
         Actions.Visibility = VisibleIf(table || cards && MoreActions.IsChecked == true);
-        CardEmpty.Visibility = VisibleIf(cards && count == 0 && connected);
-        CardEmpty.Text = Filtered ? T("검색 결과가 없습니다.") : T("등록된 예약이 없습니다.");
-        TablePanel.Visibility = VisibleIf(!cards);
+        bool empty = HasData && count == 0;
+        bool none = vm?.Rules.Length == 0;
+        CardEmpty.Visibility = VisibleIf(empty);
+        ClearFilters.Visibility = VisibleIf(empty && !none && Filtered);
+        CardEmpty.Text = !empty ? "" : none ? T("등록된 예약이 없습니다.") : Filtered ? T("검색 결과가 없습니다.") : T("실행 예정 없음");
+        TablePanel.Visibility = VisibleIf(!cards && count > 0);
         RuleCards.Visibility = VisibleIf(cards && count > 0);
         if (cards && index == 1)
             RuleCards.ItemsSource ??= cardView ??= new ListCollectionView(schedules);
@@ -51,6 +54,26 @@ public partial class MainWindow
         Search.Clear();
         RuleFilter.SelectedIndex = 0;
         MoreActions.IsChecked = false;
+    }
+
+    void ClearFiltersClick(object sender, RoutedEventArgs e)
+    {
+        Search.Clear();
+        RuleFilter.SelectedIndex = 0;
+        Search.Focus();
+    }
+
+    void OpenApproval(object sender, RoutedEventArgs e)
+    {
+        if (!CanEdit || model == null || sender is not Button button) return;
+        var id = button.DataContext switch
+        {
+            ShortRow today => today.ApprovalRule,
+            RuleRow row => row.ApprovalRule,
+            _ => null
+        };
+        if (model.Data.Rules.FirstOrDefault(r => r.Id == id) is { Enabled: true } rule &&
+            Readiness.Of(rule, model) == RunBlock.Screen) Edit(rule, false);
     }
 
     void ShowTools(object sender, RoutedEventArgs e)

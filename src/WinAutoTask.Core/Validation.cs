@@ -73,15 +73,18 @@ public static class Validation
         && path[1] == ':' && path[2] == '\\' && !path[2..].Contains(':') && path.IndexOfAny(['*', '?', '"', '<', '>', '|', '/']) < 0
         && path.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) && !path.Split('\\').Any(x => x is "." or "..");
 
-    public static string? Rule(Schedule r)
+    public static string? Rule(Schedule r) => Rule(r, out _);
+
+    static string? Rule(Schedule r, out DateOnly[] dates)
     {
+        dates = [];
+        if (r.Enabled && r.RequiresReview) return I18n.T("개별 편집에서 동작을 확인한 후 켜세요.");
         if (r.Id == Guid.Empty || string.IsNullOrWhiteSpace(r.Name) || r.Name.Length > 64 || r.Name.Any(char.IsControl))
             return I18n.T("이름을 1~64자로 입력하세요.");
         if (!Enum.IsDefined(r.Action) || !Enum.IsDefined(r.Trigger) || r.Value == null || r.Hotkey == null ||
             r.Value.Length > 512 || r.Hotkey.Length > 120 || r.Value.Any(char.IsControl) || r.Hotkey.Any(char.IsControl)) return I18n.T("동작 또는 값이 올바르지 않습니다.");
         if (r.Start.Year is < 2000 or > 2099 || r.Time.Ticks % TimeSpan.TicksPerSecond != 0) return I18n.T("2000~2099년의 날짜와 초 단위 시각을 선택하세요.");
-        if (r.Dates == null || r.Dates.Length > DateRules.Limit * 11 - 1 ||
-            !DateRules.TryParse(r.Dates, out var canonical) || canonical != r.Dates ||
+        if (!DateRules.TryReadCanonical(r.Dates, out dates) ||
             r.OnlyDates && r.Dates.Length == 0 || !r.Calendar && (r.Dates.Length != 0 || r.SkipUntil != null) ||
             r.SkipUntil is { Year: < 2000 or > 2100 })
             return I18n.T("예외 날짜와 건너뛰기 기간을 확인하세요.");
@@ -117,46 +120,90 @@ public static class Validation
         }
     }
 
-    internal static string? ActivationError(Schedule rule, Preferences settings, IEnumerable<Schedule> enabled)
+    // Scoped to one check. Calendar triggers can intersect across trigger types, while
+    // idle and boot conditions cannot. All-screen rules must see every named screen.
+    internal sealed class Activations(Preferences settings)
     {
-        if (settings.IgnoreKana && rule.Trigger == Trigger.Hotkey && InputKeys.Chord(rule.Hotkey).Contains(21))
-            return I18n.T("한영 키 제외 설정을 확인하세요.");
-        var group = Group(rule);
-        // A key combination is registered once, so hotkeys collide even when they control different screens.
-        if (group != null && enabled.Any(r => Group(r) == group &&
-            (group != Planner.DisplayGroup || DisplayTargets.Overlap(r.Display, rule.Display)) && Planner.Overlap(r, rule)))
-            return I18n.T("‘{0}’ 예약이 같은 대상의 다른 예약과 겹칩니다.", rule.Name);
-        return null;
-    }
+        readonly Dictionary<(string Group, Trigger Kind, long At), List<(Schedule Rule, DateOnly[] Dates)>> groups = [];
+        readonly HashSet<string> hotkeys = [];
 
-    static string? Group(Schedule rule) => rule.Trigger == Trigger.Hotkey ? "hotkey" : Planner.ConflictGroup(rule);
+        // Callers supply validated schedules. Only successful candidates take precedence over later ones.
+        public string? TryAdd(Schedule rule, DateOnly[]? dates = null, (DateTimeOffset Now, TimeZoneInfo Zone)? future = null)
+        {
+            string Conflict() => I18n.T("‘{0}’ 예약이 같은 대상의 다른 예약과 겹칩니다.", rule.Name);
+            if (rule.Trigger == Trigger.Hotkey)
+            {
+                // A key combination is registered once, even for different screens.
+                var keys = InputKeys.Chord(rule.Hotkey);
+                if (settings.IgnoreKana && keys.Contains(21)) return I18n.T("한영 키 제외 설정을 확인하세요.");
+                return hotkeys.Add(string.Join(",", keys)) ? null : Conflict();
+            }
+            List<(Schedule Rule, DateOnly[] Dates)>? candidates = null;
+            if (Planner.ConflictGroup(rule) is { } group)
+            {
+                var key = (group, rule.Calendar ? Trigger.Weekly : rule.Trigger, rule.Calendar ? rule.Time.Ticks : rule.Minutes);
+                if (!groups.TryGetValue(key, out candidates)) groups[key] = candidates = [];
+                dates ??= rule.Dates.Length == 0 ? [] : DateRules.Listed(rule.Dates).ToArray();
+                foreach (var prior in candidates)
+                {
+                    if (group == Planner.DisplayGroup && !DisplayTargets.Overlap(prior.Rule.Display, rule.Display)) continue;
+                    if (Planner.Overlap(prior.Rule, rule, prior.Dates, dates)) return Conflict();
+                }
+            }
+            if (future is { } at && rule.Calendar && !Planner.Next(rule, at.Now, at.Zone).Any())
+                return I18n.T("미래의 시각을 선택하세요.");
+            candidates?.Add((rule, dates!));
+            return null;
+        }
+    }
 
     // Both import modes must agree with the service before presenting the final
     // confirmation. Keep the existing wire JSON limit separate from the 1 MiB file cap.
     public const int RuleJsonLimit = 400_000;
-    public static bool Fits(Schedule[] rules) => Json.Write(rules).Length <= RuleJsonLimit;
-    public static string? PreviewError(Schedule[] rules, Preferences settings)
+
+    // Mirror the stored revisions before measuring. The submitted records still carry
+    // their original revisions for identity and unchanged-record checks.
+    public static Schedule[] WithRevisions(State before, Schedule[] rules)
+    {
+        var local = before.Rules.ToDictionary(r => r.Id);
+        return rules.Select(r =>
+        {
+            if (local.TryGetValue(r.Id, out var old))
+                return old == r ? old : r with { Revision = checked(old.Revision + 1) };
+            // A recreated hotkey must not match a registration from before a deletion.
+            return r with { Revision = r.Trigger == Trigger.Hotkey ? checked((int)before.Version + 1) : 1 };
+        }).ToArray();
+    }
+
+    static int Excess(Schedule[] rules, Schedule[]? previous)
+    {
+        int length = Json.Write(rules).Length;
+        if (length <= RuleJsonLimit) return 0;
+        // A legacy oversized list can be kept for a settings change or reduced in steps.
+        if (previous != null && (rules.SequenceEqual(previous) || length < Json.Write(previous).Length)) return 0;
+        return length - RuleJsonLimit;
+    }
+
+    public static bool Fits(Schedule[] rules) => Excess(rules, null) == 0;
+    public static bool Fits(Schedule[] rules, Schedule[] previous) => Excess(rules, previous) == 0;
+    public static string? PreviewError(Schedule[] rules, Preferences settings, State? before = null)
     {
         if (All(rules, settings) is { } error) return error;
-        int excess = Json.Write(rules).Length - RuleJsonLimit;
+        int excess = before == null ? Excess(rules, null) : Excess(WithRevisions(before, rules), before.Rules);
         return excess <= 0 ? null : I18n.T("적용 후 예약 용량이 한도를 {0}자 초과합니다. 예약 수나 예외 날짜를 줄이세요.", excess);
     }
 
-    public static string? All(Schedule[] rules, Preferences settings)
+    public static string? All(Schedule[] rules, Preferences settings) => All(rules, settings, new(settings));
+
+    internal static string? All(Schedule[] rules, Preferences settings, Activations enabled)
     {
         if (rules.Length > 256 || settings.StartWait is < 0 or > 86400) return I18n.T("예약은 256개, 시작 지연은 86,400초까지 가능합니다.");
         var ids = new HashSet<Guid>();
-        var groups = new Dictionary<string, List<Schedule>>();
         foreach (var r in rules)
         {
             if (r == null || !ids.Add(r.Id)) return I18n.T("예약 ID가 중복되거나 비어 있습니다.");
-            if (Rule(r) is { } error) return error;
-            if (!r.Enabled) continue;
-            var group = Group(r);
-            if (group == null) continue;
-            if (!groups.TryGetValue(group, out var prev)) groups[group] = prev = [];
-            if (ActivationError(r, settings, prev) is { } problem) return problem;
-            prev.Add(r);
+            if (Rule(r, out var dates) is { } error) return error;
+            if (r.Enabled && enabled.TryAdd(r, dates) is { } problem) return problem;
         }
         return null;
     }

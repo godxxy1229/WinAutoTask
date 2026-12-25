@@ -40,7 +40,7 @@ public partial class MainWindow
     {
         if (wanted == TrayIntent.Resume) return T("아직 재개하지 않았습니다. 열린 창을 닫거나 저장이 끝나면 재개 확인을 표시합니다.");
         if (pauseReport != null) return pauseReport.Text;
-        if (!connected) return T("중지 여부를 확인할 수 없습니다. 열린 창을 닫거나 저장이 끝나면 중지 확인을 표시합니다.");
+        if (!HasData) return T("중지 여부를 확인할 수 없습니다. 열린 창을 닫거나 저장이 끝나면 중지 확인을 표시합니다.");
         if (vm?.TimedPauseNotice is { Length: > 0 } notice) return notice + " · " + T("자동 재개 취소 대기 중");
         return T("아직 중지되지 않았습니다. 열린 창을 닫거나 저장이 끝나면 중지 확인을 표시합니다.");
     }
@@ -48,7 +48,7 @@ public partial class MainWindow
     static bool Settled(TrayIntent wanted, State data) => wanted == TrayIntent.Pause
         ? data is { Paused: true, Until: null } : !data.Paused;
     /// <summary>First line of a message about a pause that was not sent. Without a connection the state is unknown.</summary>
-    string NotYet => !connected || model == null ? T("중지 여부를 확인할 수 없습니다.") + "\n" :
+    string NotYet => !HasData || model == null ? T("중지 여부를 확인할 수 없습니다.") + "\n" :
         model.Data.Paused ? "" : T("아직 중지되지 않았습니다.") + "\n";
     // IsThreadModal also covers the Windows file pickers, which are not in OwnedWindows.
     bool DialogOpen => !IsEnabled || ComponentDispatcher.IsThreadModal || TopDialog() != null;
@@ -116,7 +116,7 @@ public partial class MainWindow
         if (waiting != null) DismissPractice();
         if (!CanRefresh || waiting == null && pauseReport == null) { ShowWaiting(); intentTimer.Stop(); return; }
         if (stopping || waiting is not { } wanted) { ShowWaiting(); return; }
-        if (connected && model != null && reads > askedAt && Settled(wanted, model.Data))
+        if (HasData && model != null && reads > askedAt && Settled(wanted, model.Data))
         {
             // Another operator, a schedule or this window already did it.
             waiting = null;
@@ -162,8 +162,9 @@ public partial class MainWindow
         bool pause = wanted == TrayIntent.Pause;
         string notYet = pause ? NotYet : "";
         if (!connected || model is not { } view) Info(notYet + T("서비스에 연결된 후 다시 시도하세요."));
+        else if (!HasData) Info(notYet + T("현재 설정을 읽지 못했습니다. 다시 시도하세요."));
         else if (Settled(wanted, view.Data)) ShowAlready(wanted);
-        else if (!CanEdit) Info((pause && view.Data.Paused ? vm!.TimedPauseNotice + "\n" : notYet) + T("현재 작업 상태와 운영자 권한을 확인하세요."));
+        else if (pause ? !CanPause : !CanEdit) Info((pause && view.Data.Paused ? vm!.TimedPauseNotice + "\n" : notYet) + T("현재 작업 상태와 운영자 권한을 확인하세요."));
         else if (pause && view.Data.Paused) await ConfirmStayPaused(vm!.TimedPauseNotice);
         else if (pause) await PauseWithPicker();
         else await ResumeWithPreview();
@@ -177,8 +178,8 @@ public partial class MainWindow
         UpdateStateLine();
         string? text = pauseReport?.Text ?? (waiting is { } wanted ? WaitingText(wanted) : null);
         // The service checks the permission again. A user known to be read-only gets no action that can only fail.
-        bool offer = !stopping && (pauseReport?.CanRetry ?? waiting == TrayIntent.Pause) && model?.CanEdit != false;
-        string action = connected && model?.Data is { Paused: true, Until: not null } ? T("자동 재개 취소") : T("지금 모두 중지");
+        bool offer = !stopping && (pauseReport?.CanRetry ?? waiting == TrayIntent.Pause) && model?.CanEdit != false && vm?.Unavailable != true;
+        string action = HasData && model?.Data is { Paused: true, Until: not null } ? T("자동 재개 취소") : T("지금 모두 중지");
         var top = TopDialog();
         for (Window? at = this; at != null; at = at.OwnedWindows.OfType<Window>().LastOrDefault(w => w.IsVisible))
             if (at == this) continue;
@@ -208,8 +209,8 @@ public partial class MainWindow
         intentTimer.Start();
         try
         {
-            if (!connected || model?.CanEdit != true) await Refresh(true);
-            pauseReply = !connected || model == null ? new(PauseDelivery.NotSent) :
+            if (!HasData || model?.CanEdit != true) await Refresh(true);
+            pauseReply = !HasData || model == null ? new(PauseDelivery.NotSent) :
                 !model.CanEdit ? new(PauseDelivery.Refused, T("현재 작업 상태와 운영자 권한을 확인하세요.")) :
                 await Deliver(model.Data.Version, null);
         }
@@ -244,7 +245,7 @@ public partial class MainWindow
         }
         catch (Exception e) { reply = new(CallFault.Undelivered(e) ? PauseDelivery.NotSent : PauseDelivery.Unknown); }
         await Refresh(true);
-        if (before != null && connected && model is { } after && before.Version != after.Data.Version && EditDrafts.SameBasis(before, after.Data))
+        if (before != null && HasData && model is { } after && before.Version != after.Data.Version && EditDrafts.SameBasis(before, after.Data))
             pauseStep = (pauseStep is { } step && step.To == before.Version ? step.From : before.Version, after.Data.Version);
         return reply;
     }
@@ -261,7 +262,7 @@ public partial class MainWindow
 
     async Task PauseWithPicker()
     {
-        if (pausing || !CanEdit || model is not { Data.Paused: false } view) return;
+        if (pausing || !CanPause || model is not { Data.Paused: false } view) return;
         pausing = true;
         try { await ChoosePause(view); }
         finally { pausing = false; }
@@ -324,23 +325,12 @@ public partial class MainWindow
         finally { pausing = false; }
     }
 
-    /// <summary>Removes the end of a timed pause after its own confirmation.</summary>
-    async Task KeepPausing()
-    {
-        if (pausing) return;
-        pausing = true;
-        try
-        {
-            if (await ReadyToPause()) await FinishPause(null);
-        }
-        finally { pausing = false; }
-    }
     /// <summary>A read can fail while the dialog is open, so the state is read again first. A request that cannot be sent always says so.</summary>
     async Task<bool> ReadyToPause()
     {
         await Refresh(true);
-        if (CanRefresh && !CanEdit) Info(NotYet + T("중지 요청을 보내지 않았습니다. 서비스 연결과 운영자 권한을 확인한 뒤 다시 시도하세요."));
-        return CanRefresh && CanEdit;
+        if (CanRefresh && !CanPause) Info(NotYet + T("중지 요청을 보내지 않았습니다. 서비스 연결과 운영자 권한을 확인한 뒤 다시 시도하세요."));
+        return CanRefresh && CanPause;
     }
     /// <summary>Sends a confirmed pause. Success is visible in the state line, which also shows checks that are still open.</summary>
     async Task FinishPause(DateTimeOffset? until)

@@ -11,20 +11,21 @@ public class SlowRetryTests
     const long Now = 1_800_000_000, Up = 5000, Boot = Now - Up, Image = 1_790_000_000;
     const int Automatic = 2, Manual = 3, Disabled = 4;
     static readonly string Marker = HealthPolicy.Seconds(Now);
-    static PendingRestart Exhausted(long uptime = Up) => new(Now, Automatic, PendingRestart.MaxStarts + 1, uptime);
+    static readonly Guid BootId = Guid.NewGuid();
+    static PendingRestart Exhausted(long uptime = Up) => new(Now, Automatic, PendingRestart.MaxStarts + 1, uptime, BootId);
     static SlowRetry Evidence(int attempts = 0) => new(Now, Boot, Image, attempts);
 
     // Follows the health task once per minute. Returns the minutes with a start.
     static List<long> Simulate(int minutes, SlowRetry? retry, Func<long, (string? Marker, int Mode, long Boot, long Image)>? world = null)
     {
-        var pending = new PendingRestart(Now, Automatic, 0, Up);
+        var pending = new PendingRestart(Now, Automatic, 0, Up, BootId);
         var started = new List<long>();
         for (long minute = 0; minute < minutes; minute++)
         {
             // Every other run is two seconds early.
             long uptime = Up + minute * 60 - minute % 2 * 2;
             var (marker, mode, boot, image) = world?.Invoke(minute) ?? (Marker, Automatic, Boot, Image);
-            var step = PendingRestart.Next(pending, marker, mode, uptime);
+            var step = PendingRestart.Next(pending, marker, mode, uptime, BootId);
             if (step == RestartStep.Wait) continue;
             if (step == RestartStep.Start) pending = pending with { Attempts = pending.Attempts + 1, LastUptime = uptime };
             else if (step != RestartStep.Exhausted) break; // The record is dropped.
@@ -95,7 +96,7 @@ public class SlowRetryTests
 public class HealthNoticeFileTests
 {
     const long Now = 1_800_000_000, Up = 50_000;
-    static PendingRestart Pending(int attempts) => new(Now - 9000, 2, attempts, Up - 600);
+    static PendingRestart Pending(int attempts) => new(Now - 9000, 2, attempts, Up - 600, Guid.NewGuid());
     static HealthNotice Describe(int code, PendingRestart? pending = null, SlowRetry? retry = null, RetryStep slow = RetryStep.Unavailable, long[]? recent = null, int session = 0) =>
         HealthNoticeFile.Describe(code, pending, retry, slow, recent ?? [], session, Now, Up);
 

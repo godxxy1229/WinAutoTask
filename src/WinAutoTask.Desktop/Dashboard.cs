@@ -4,7 +4,11 @@ using static WinAutoTask.Core.I18n;
 namespace WinAutoTask.Desktop;
 
 /// <summary>Day is empty for today, so an older result never looks like one from today. Fault marks a failed run.</summary>
-public sealed record ShortRow(string Clock, string Name, string Detail, string Status, string Day = "", bool Fault = false);
+public sealed record ShortRow(string Clock, string Name, string Detail, string Status, string Day = "", bool Fault = false)
+{
+    public Guid? ApprovalRule { get; init; }
+    public string AccessibleName => string.Join(", ", new[] { Day, Clock, Name, Detail, Status }.Where(x => x.Length > 0));
+}
 /// <summary>Result column of the history. A delivered display request is not listed as an unknown result of the same kind as an error.</summary>
 public sealed class ResultText : System.Windows.Data.IValueConverter
 {
@@ -13,7 +17,7 @@ public sealed class ResultText : System.Windows.Data.IValueConverter
         value is Entry entry ? Dashboard.ResultOf(entry) : "";
     public object ConvertBack(object value, Type type, object parameter, System.Globalization.CultureInfo culture) => throw new NotSupportedException();
 }
-/// <summary>The single most useful action for the Home page. Key selects the handler: tray, access, enable, resume, screen or locked.</summary>
+/// <summary>The next action for Home. Key selects the handler, and Rule identifies a screen schedule to review.</summary>
 public sealed record NextStep(string Key, string Title, string Detail, string Action, Guid? Rule = null);
 // Keep one binding source per visible schedule. A three-second refresh must not
 // recreate switches, cancel animations, or change the grid's current selection.
@@ -26,33 +30,43 @@ public sealed partial class RuleRow(Schedule rule, DateTimeOffset? date, string 
     public string Status { get; private set; } = status;
     public string Detail { get; private set; } = detail;
     public string LastChange { get; private set; } = lastEdit;
+    public Guid? ApprovalRule { get; internal set; }
     public event PropertyChangedEventHandler? PropertyChanged;
 
     internal void Update(RuleRow row)
     {
         if (Rule == row.Rule && Date == row.Date && Status == row.Status && Detail == row.Detail && LastChange == row.LastChange &&
-            thisYear == row.thisYear) return;
+            thisYear == row.thisYear && ApprovalRule == row.ApprovalRule) return;
+        ApprovalRule = row.ApprovalRule;
         (Rule, Date, Status) = (row.Rule, row.Date, row.Status);
         (Detail, LastChange, thisYear) = (row.Detail, row.LastChange, row.thisYear);
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
     }
 
-    public string Next => Date is { } d ? DateText.Local(d, thisYear, "MM.dd (ddd) HH:mm:ss", compact: true) : Rule.Calendar ? "—" : T("조건 충족 시");
+    public string Next => ApprovalRule != null ? T("화면 승인 필요") : SlotText;
+    internal string SlotText => Date is { } d ? DateText.Local(d, thisYear, "MM.dd (ddd) HH:mm:ss", compact: true) : Rule.Calendar ? "—" : T("조건 충족 시");
     public string OccurrenceDay => Date is { } due ? DateText.Local(due, thisYear, "MM.dd (ddd)") : "";
     public string OccurrenceDetail => Rule.Name.Trim() == Rule.Label ? Frequency : Rule.Label + "  ·  " + Frequency;
     /// <summary>Accessible name of the row switch.</summary>
-    public string Toggle => T("‘{0}’ 사용", Rule.Name);
+    public string Toggle => T("‘{0}’ 사용", Rule.Name) + (ApprovalRule != null ? ", " + T("화면 승인 필요") : "");
     public string SwitchTip => Rule.Enabled ? T("끄려면 누르세요.") :
         ScheduleChanges.CanQuickEnable(Rule) ? T("켜려면 누르세요.") : T("켜기 전에 편집 화면에서 동작을 확인합니다.");
 }
 public sealed class Dashboard(Snapshot s)
 {
-    public Schedule[] Rules => s.Data.Rules;
+    // Older services can hand an operator an uninitialized state after a failed open. Guard writes to that
+    // placeholder. A redacted read-only snapshot needs the explicit flag, not a guess from its warning.
+    internal static bool MissingData(Snapshot view) => view.DataUnavailable ||
+        view.CanEdit && view.Data is { Version: 0, Rules.Length: 0 } && !view.ClockHold &&
+        view.Diagnostics?.Mode is "Recovering" or "NeedsOperator";
+    internal bool Unavailable => MissingData(s);
+    internal bool Writable => s.CanEdit && !Unavailable && s.Diagnostics?.Mode is not ("Protected" or "Recovering");
+    public Schedule[] Rules => Unavailable ? [] : s.Data.Rules;
     public int Enabled => Rules.Count(r => r.Enabled);
     public DateTimeOffset Now => s.Now.ToLocalTime();
     public IEnumerable<Occurrence> Upcoming => Planner.Range(Rules, Now, Now.AddHours(24), TimeZoneInfo.Local, includeSkips: true);
     bool Eligible(Schedule rule) => Readiness.Eligible(rule, s);
-    internal bool Held => s.ClockHold || s.Diagnostics?.Mode is "Recovering" or "Protected" or "NeedsOperator";
+    internal bool Held => Unavailable || s.ClockHold || s.Diagnostics?.Mode is "Recovering" or "Protected" or "NeedsOperator";
     internal bool InstallReview => s.BeforeInstall != null && s.CanEdit && s.Data is { Paused: true, Until: null } && !Held;
     // A successful read proves connectivity, not that the service can execute schedules.
     internal string ConnectionWarning(NextStep? step, bool hasWarnings) =>
@@ -75,7 +89,7 @@ public sealed class Dashboard(Snapshot s)
         }
     }
     Occurrence? FirstAfter(DateTimeOffset after) =>
-        Rules.Where(r => r.Enabled && Eligible(r)).SelectMany(r => Planner.Next(r, after, TimeZoneInfo.Local))
+        Rules.Where(r => r.Enabled && Eligible(r) && Readiness.Of(r, s) != RunBlock.Screen).SelectMany(r => Planner.Next(r, after, TimeZoneInfo.Local))
             .OrderBy(o => o.Due).ThenBy(o => o.Rule.Id).Cast<Occurrence?>().FirstOrDefault();
     public Occurrence? First => From is { } after ? FirstAfter(after) : null;
     internal string DisplayOnNote(Occurrence first)
@@ -88,11 +102,11 @@ public sealed class Dashboard(Snapshot s)
     public string ResumeLabel => Timed ? T("{0} 재개 예정 · {1}분 남음", DateText.Local(s.Data.Until!.Value, Now.Year,
         s.Data.Until.Value.LocalDateTime.Date == Now.Date ? "HH:mm" : "MM.dd HH:mm"),
         Math.Ceiling((s.Data.Until.Value - Now).TotalMinutes)) : "";
-    internal string TimedPauseNotice => s.Data is not { Paused: true, Until: { } end } ? "" :
+    internal string TimedPauseNotice => Unavailable || s.Data is not { Paused: true, Until: { } end } ? "" :
         end <= Now ? HoldLabel : Timed ? T("{0} 자동 재개 예정", DateText.Upcoming(end, Now)) :
         T("자동 재개 설정 · {0}", DateText.Upcoming(end, Now));
     /// <summary>Reason token of a timed pause that is past its end. Null when no pause is overdue.</summary>
-    public string? Hold => Readiness.ResumeHold(s);
+    public string? Hold => Unavailable ? null : Readiness.ResumeHold(s);
     /// <summary>State and cause of an overdue pause. It never names the end time that has already passed.</summary>
     public string HoldLabel => Hold switch
     {
@@ -133,12 +147,13 @@ public sealed class Dashboard(Snapshot s)
             return T("연속 실행 {0}일 {1}시간 {2}분", elapsed.Days, elapsed.Hours, elapsed.Minutes);
         }
     }
-    string Waiting(Occurrence o)
+    (string Status, Guid? ApprovalRule) Waiting(Occurrence o)
     {
-        if (DateRules.Exclusion(o.Rule, o.Due, TimeZoneInfo.Local) != null || o.Due < ReadyAt) return T("건너뜀 예정");
-        if (Held || !Eligible(o.Rule)) return T("중지");
-        if (Timed) return o.Due <= s.Data.Until ? T("건너뜀 예정") : T("재개 후 예정");
-        return s.Data.Paused ? T("중지") : T("대기");
+        if (DateRules.Exclusion(o.Rule, o.Due, TimeZoneInfo.Local) != null || o.Due < ReadyAt || Timed && o.Due <= s.Data.Until)
+            return (T("건너뜀 예정"), null);
+        if (Held || !Eligible(o.Rule)) return (T("일시 중지"), null);
+        if (Readiness.Of(o.Rule, s) == RunBlock.Screen) return (T("화면 승인 필요"), o.Rule.Id);
+        return (Timed ? T("재개 후 예정") : s.Data.Paused ? T("일시 중지") : T("대기"), null);
     }
     ShortRow Row(Entry e) => new(Ui.Local(e.Due, "HH:mm:ss"),
         Rules.FirstOrDefault(r => r.Id == e.Id)?.Name ?? e.Label, (e.Demo && !e.Reason.StartsWith(T("모의 실행"), StringComparison.CurrentCultureIgnoreCase) ? T("모의 실행") + " · " : "") + e.Label + "  ·  " + e.Reason, ResultOf(e), Day(e.Due),
@@ -168,9 +183,12 @@ public sealed class Dashboard(Snapshot s)
     Occurrence[] Remaining => remaining ??= Upcoming.Where(o => o.Due.LocalDateTime.Date == Now.Date).ToArray();
     /// <summary>Runs left today beyond the listed ones.</summary>
     public int MoreToday => Math.Max(0, Remaining.Length - Shown);
-    public ShortRow[] Today => Remaining.Take(Shown)
-        .Select(o => new ShortRow(Ui.Local(o.Due, o.Due.Second == 0 ? "HH:mm" : "HH:mm:ss"),
-            o.Rule.Name, o.Rule.Label == o.Rule.Name ? "" : o.Rule.Label, Waiting(o))).ToArray();
+    public ShortRow[] Today => Remaining.Take(Shown).Select(o =>
+    {
+        var (status, approval) = Waiting(o);
+        return new ShortRow(Ui.Local(o.Due, o.Due.Second == 0 ? "HH:mm" : "HH:mm:ss"),
+            o.Rule.Name, o.Rule.Label == o.Rule.Name ? "" : o.Rule.Label, status) { ApprovalRule = approval };
+    }).ToArray();
     /// <summary>
     /// One next step for Home, or null when nothing needs the user. A clean install (paused, no schedules, editor
     /// rights) returns null so the first-schedule card is the only call to action. A missing tray is a step only when
@@ -181,6 +199,8 @@ public sealed class Dashboard(Snapshot s)
     {
         get
         {
+            if (Unavailable) return new("diagnostics", T("예약을 불러올 수 없습니다"),
+                T("저장소에 다시 연결되면 예약과 설정을 표시합니다."), T("진단 보기"));
             var step = Suggested;
             if (!InstallReview) return step;
             step ??= new("resume", "", "", T("자동화 재개"));
@@ -207,13 +227,14 @@ public sealed class Dashboard(Snapshot s)
     {
         get
         {
-            if (TrayStep is { } tray) return tray;
+            if (!Held && TrayStep is { } tray) return tray;
             if (!s.CanEdit)
                 return new("access", T("읽기 전용으로 열려 있습니다"),
                     T("관리자에게 현재 계정을 WinAutoTask Operators 그룹에 직접 추가해 달라고 요청한 뒤 다시 확인을 누르세요."), T("다시 확인"));
+            if (Held) return null;
             if (Rules.Length > 0 && Enabled == 0)
                 return new("enable", T("켜진 예약이 없습니다"), T("예약 {0}건이 모두 꺼져 있습니다. 내용을 검토한 뒤 사용할 예약을 켜세요.", Rules.Length), T("꺼진 예약 검토"));
-            if (s.Data.Paused && s.Data.Until == null && Enabled > 0 && !Held)
+            if (s.Data.Paused && s.Data.Until == null && Enabled > 0)
                 return new("resume", T("자동화가 일시 중지되어 있습니다"), T("켜진 예약 {0}건이 실행되지 않습니다. 예약을 검토한 뒤 재개하세요.", Enabled), T("자동화 재개"));
             if (From is { } ready && Readiness.Find(s, RunBlock.Screen, ready, TimeZoneInfo.Local) is { } held)
                 return new("screen", T("지정 화면 승인이 필요합니다"), Planned(held) + " · " + T("이 PC에서 화면을 확인할 때까지 실행하지 않습니다.") + Others(held),
@@ -263,6 +284,7 @@ public sealed class Dashboard(Snapshot s)
             var all = s.Issues.Where(i => i != T("Windows 예약 대조 중")).Cast<string?>().Append(s.AgentError).Append(d is { Mode: not "Normal" } ? d.Detail : null)
                 .Where(w => !string.IsNullOrWhiteSpace(w)).Select(w => w!.Trim()).Distinct(StringComparer.CurrentCultureIgnoreCase).ToList();
             string generic = T("운영자 확인 필요");
+            if (Unavailable && all.Count == 0) return [T("현재 설정을 읽지 못했습니다. 다시 시도하세요.")];
             if (all.Count > 1) all.RemoveAll(w => w.Equals(generic, StringComparison.CurrentCultureIgnoreCase));
             return all.Where(w => !all.Any(o => o.Length > w.Length && o.Contains(w, StringComparison.CurrentCultureIgnoreCase))).ToArray();
         }
@@ -271,9 +293,19 @@ public sealed class Dashboard(Snapshot s)
     {
         var edits = s.Edits?.ToDictionary(e => e.Id);
         int year = Now.Year;
-        var rows = timeline ? Upcoming.Select(o => new RuleRow(o.Rule, o.Due, Waiting(o), year: year)) :
-            Rules.Select(r => new RuleRow(r, r.Enabled ? Planner.Next(r, Now, TimeZoneInfo.Local).Select(o => (DateTimeOffset?)o.Due).FirstOrDefault() : null,
-                Ui.OnOff(r.Enabled), Detail(r), ChangeLabel(edits?.GetValueOrDefault(r.Id)), year));
+        var rows = timeline ? Upcoming.Select(o =>
+        {
+            var (status, approval) = Waiting(o);
+            return new RuleRow(o.Rule, o.Due, status, year: year) { ApprovalRule = approval };
+        }) : Rules.Select(r =>
+        {
+            var date = r.Enabled ? Planner.Next(r, Now, TimeZoneInfo.Local).Select(o => (DateTimeOffset?)o.Due).FirstOrDefault() : null;
+            bool approval = r.Enabled && (!r.Calendar || date != null) && Readiness.Of(r, s) == RunBlock.Screen;
+            string detail = Detail(r);
+            if (approval) detail = T("화면 승인 필요") + (detail.Length == 0 ? "" : " · " + detail);
+            return new RuleRow(r, date, Ui.OnOff(r.Enabled), detail, ChangeLabel(edits?.GetValueOrDefault(r.Id)), year)
+                { ApprovalRule = approval ? r.Id : null };
+        });
         var matches = rows.Where(o => (filter == 0 || o.Rule.Enabled == (filter == 1)) &&
             (o.Rule.Name + " " + o.Rule.Label).Contains(text.Trim(), StringComparison.CurrentCultureIgnoreCase));
         // Stable OrderBy preserves stored order for ties. Only the timeline sorts by occurrence.

@@ -14,7 +14,13 @@ Download the installer and `SHA256SUMS` from the same release. Compare the publi
 
 To explore safely, run `WinAutoTask.Desktop.exe --demo` from the installation folder. Keep the window open during simulation. The examples below use isolated schedules with simulated outcomes. Device, input and power commands are never sent in demo mode.
 
-## Using beta.23
+## Using beta.26
+
+- If [storage is unavailable](images/storage-unavailable-en.png), retry or open Diagnostics. Schedule creation and JSON export are blocked until the configuration can be read. A valid empty database still shows onboarding.
+- The schedule review buttons on Home clear filters. Check display approvals before resuming. [Practice](images/practice-result-en.png) only simulates the outcome.
+- If a timed pause needs confirmation from the tray, restarting the service keeps that hold until acknowledgment or manual resume. A change of session or lock state can cancel a pending power warning.
+- When a JSON item lacks required time or recurrence fields, review it in the editor before enabling it. Repeat the review if the file changes or a previewed run expires.
+- Restore preserves verifiable recent execution keys for duplicate prevention. When prior runs cannot be verified, **all restored schedules are switched off and automation stays paused**. Check the system clock and prior runs before enabling the required schedules and resuming. Recovery copies are retained until a successful restore is verified.
 
 - [Compare concurrent edits](images/conflict-en.png) against the original and current schedule. If you only renamed a schedule, you can keep a colleague’s new time and off switch. Pick a value when you changed the same field differently. A deleted schedule can only be added as a new, disabled schedule after confirmation.
 - The [pause after setup](images/upgrade-paused-en.png) stays visible across service restarts and repair installs. Check the enabled count and first run before resuming. Select **Pause until I resume** in the tray flow to cancel timed resumption.
@@ -224,10 +230,10 @@ $arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().
 ./scripts/Test-RuntimeCheck.ps1 -Arch $arch
 ./scripts/Build.ps1 -Arch $arch
 ./scripts/Test-Package.ps1 -Arch $arch
-./scripts/Test-Transport.ps1 -AppDirectory "artifacts/beta23/$arch/Offline/app" -Schedules 9 -Requests 100000 -TraceGc
+./scripts/Test-Transport.ps1 -AppDirectory "artifacts/beta26/$arch/Offline/app" -Schedules 9 -Requests 100000 -TraceGc
 ```
 
-The build uses locked NuGet dependencies, runs tests, and places both installers in `artifacts/beta23/<arch>/release`. For another run choose a new directory with `-Output artifacts/trial2` for build and package tests.
+The build uses locked NuGet dependencies, runs tests, and places both installers in `artifacts/beta26/<arch>/release`. For another run choose a new directory with `-Output artifacts/trial2` for build and package tests.
 
 - To check **data migration** with a previous service build, run `./scripts/Test-SandboxUpgrade.ps1 -PreviousApp artifacts/beta8/Offline/app`. Each version opens the same disposable database, isolated from your installation.
 - To measure **low load**, replace `-Requests 100000 -TraceGc` above with `-Requests 1 -ObserveSeconds 360`. The test reads the paused demo service every six seconds and checks for its first automatic backup.

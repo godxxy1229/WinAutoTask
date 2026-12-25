@@ -177,9 +177,10 @@ partial class Program
                 throw new Exception("Missing consent or scroll area on a long warning");
             for (int i = 0; i < 100; i++) Press(consent);
             Press(consent);
-            await Task.Delay(300);
-            if (consent.Template.FindName("ActiveFill", consent) is not UIElement { Opacity: 1 })
-                throw new Exception("Check animation left the final state hidden");
+            // Check the settled frame, not a particular dispatcher timeslice on a busy VM.
+            await Until(() => consent.IsChecked == true &&
+                consent.Template.FindName("ActiveFill", consent) is UIElement { Opacity: 1 },
+                2000, "Check animation left the final state hidden");
             if (!danger.PrimaryButton.IsEnabled || danger.Confirmed) throw new Exception("Consent bypassed explicit confirmation");
             Press(consent);
             if (danger.PrimaryButton.IsEnabled) throw new Exception("Consent could not be withdrawn");

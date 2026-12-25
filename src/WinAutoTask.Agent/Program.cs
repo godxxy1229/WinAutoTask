@@ -125,7 +125,7 @@ sealed class Tray : ApplicationContext
     readonly SemaphoreSlim noticeTurn = new(1, 1);
     public Tray()
     {
-        pulses = new(Pulse);
+        pulses = new(Pulse, () => retryWatch && !stopWatching.IsCancellationRequested);
         hotkeys = new(() => RequestPulse(true));
         launcher = new Launcher(() => Notify(T("설정 화면을 열지 못했습니다."), ToolTipIcon.Error));
         var menu = new ContextMenuStrip();
@@ -274,7 +274,7 @@ sealed class Tray : ApplicationContext
                 if(stopWatching.IsCancellationRequested)return;
                 if(reply.Error!=null){Write(watchLink.Fail("reply-error",Awake()));return;}
                 Write(watchLink.Recover(Awake(),out _));
-                if(reply.Signal!=observed)await pulses.Request(true);
+                if(reply.Signal!=observed)await pulses.Request(true, watchSignal: true);
                 observed=reply.Signal;
             }
         }
@@ -287,8 +287,10 @@ sealed class Tray : ApplicationContext
     // follow asks for one more pulse right after a request that is already running.
     async void RequestPulse(bool follow) => await pulses.Request(follow);
     // Runs through pulses only, never twice at the same time. Returns false when the service did not give a usable reply.
+    bool retryWatch;
     async Task<bool> Pulse()
     {
+        retryWatch = false;
         HotkeyPress[] pressed = [];
         try
         {
@@ -352,6 +354,7 @@ sealed class Tray : ApplicationContext
             // A missed pause must not leave input automation running. Keep only the
             // registrations until the fast retry so a transient timeout avoids hotkey churn.
             bool tolerate = connected && link.Failures == 0 && CallFault.TimedOut(ex);
+            retryWatch = tolerate;
             Lost(CallFault.Describe(ex), tolerate);
             if (tolerate && pressed.Length > 0)
             {

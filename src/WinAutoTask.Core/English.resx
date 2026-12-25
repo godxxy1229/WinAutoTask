@@ -609,7 +609,7 @@
   <data name="예약 {0}건이 모두 꺼져 있습니다. 내용을 검토한 뒤 사용할 예약을 켜세요." xml:space="preserve"><value>All {0} schedules are off. Review them and turn on the ones you want to use.</value></data>
   <data name="꺼진 예약 검토" xml:space="preserve"><value>Review schedules</value></data>
   <data name="자동화가 일시 중지되어 있습니다" xml:space="preserve"><value>Automation is paused</value></data>
-  <data name="켜진 예약 {0}건이 실행되지 않습니다. 예약을 검토한 뒤 재개하세요." xml:space="preserve"><value>{0} schedules are on but will not run while paused. Review them, then resume.</value></data>
+  <data name="켜진 예약 {0}건이 실행되지 않습니다. 예약을 검토한 뒤 재개하세요." xml:space="preserve"><value>Enabled schedules ({0}) will stay paused. Review them before resuming.</value></data>
   <data name="다음 단계" xml:space="preserve"><value>Next step</value></data>
   <data name="예약 보기" xml:space="preserve"><value>View schedules</value></data>
   <data name="모니터 켜기와 끄기, 알림, 프로그램 실행 같은 작업을 정한 시각에 자동으로 실행합니다." xml:space="preserve"><value>Turn monitors on or off, show reminders or launch programs automatically at the times you choose.</value></data>
@@ -1203,8 +1203,20 @@
   <data name="자동 재개 취소 대기 중" xml:space="preserve"><value>Waiting to cancel auto-resume</value></data>
   <data name="직접 재개할 때까지 모든 예약을 중지합니다." xml:space="preserve"><value>All schedules will stay paused until you resume them.</value></data>
   <data name="직접 재개할 때까지 중지" xml:space="preserve"><value>Pause until I resume</value></data>
-  <data name="요청을 보냈습니다." xml:space="preserve"><value>Request sent.</value></data>
-  <data name="실제 화면이 켜졌는지 확인하세요." xml:space="preserve"><value>Check that the display actually turned on.</value></data>
+  <data name="연습 완료" xml:space="preserve"><value>Practice complete</value></data>
+  <data name="실제 모니터에는 명령을 보내지 않았습니다." xml:space="preserve"><value>No command was sent to your display.</value></data>
+  <data name="화면 켜기 모의 실행" xml:space="preserve"><value>Simulate turning on the display</value></data>
+  <data name="기록 예시" xml:space="preserve"><value>Sample history entry</value></data>
+  <data name="화면 승인 필요" xml:space="preserve"><value>Screen needs approval</value></data>
+  <data name="예약을 불러올 수 없습니다" xml:space="preserve"><value>Schedules unavailable</value></data>
+  <data name="저장소에 다시 연결되면 예약과 설정을 표시합니다." xml:space="preserve"><value>Your schedules and settings will appear when storage is available again.</value></data>
+  <data name="예약과 설정을 읽을 수 없음" xml:space="preserve"><value>Schedules and settings unavailable</value></data>
+  <data name="진단 보기" xml:space="preserve"><value>View diagnostics</value></data>
+  <data name="필터 지우기" xml:space="preserve"><value>Clear filters</value></data>
   <data name="복원 결과를 확인할 수 없습니다. 저장소와 백업을 확인하세요." xml:space="preserve"><value>Could not verify the restore. Check storage and the backup.</value></data>
   <data name="끄는 시각에 따라 이후 자동 켜기가 없을 수 있습니다." xml:space="preserve"><value>The display may turn off after the last scheduled turn-on.</value></data>
+  <data name="파일에 {0} 항목이 없습니다. 기본값을 사용했으니 편집에서 확인한 뒤 켜세요." xml:space="preserve"><value>Missing fields in the file: {0}. Review the defaults in the editor before turning this schedule on.</value></data>
+  <data name="미리 보기 결과가 바뀌었습니다. 내용을 다시 확인하세요." xml:space="preserve"><value>The preview has changed. Review it again before applying.</value></data>
+  <data name="{0}&#xA;&#xA;예약, 설정, 기록이 교체되고 장비 승인이 초기화됩니다. 자동화는 중지됩니다. 이전 실행 여부를 확인할 수 없으면 모든 예약을 끕니다." xml:space="preserve"><value>{0}&#xA;&#xA;This replaces schedules, settings and history, clears device approvals and pauses automation. If past runs cannot be verified, all schedules will be switched off.</value></data>
+  <data name="백업 이후 복원 전까지의 실행 기록을 확인할 수 없어 예약을 모두 껐습니다. 중복 실행 위험이 있는 시각을 확인한 뒤 필요한 예약만 켜세요." xml:space="preserve"><value>All schedules were switched off because runs since this backup could not be verified. Check which actions may already have run before enabling schedules.</value></data>
 </root>

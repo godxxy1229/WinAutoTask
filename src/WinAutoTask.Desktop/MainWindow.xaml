@@ -89,6 +89,19 @@
     </Setter.Value>
    </Setter>
   </Style>
+  <!-- Only an operator with a held screen gets a link. It opens the existing editor. -->
+  <Style x:Key="ApprovalLink" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+   <Setter Property="Content" Value="{Binding Status}"/>
+   <Setter Property="ToolTip" Value="{l:T '예약 편집'}"/>
+   <Setter Property="AutomationProperties.HelpText" Value="{l:T '예약 편집'}"/>
+   <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardRing}"/>
+   <Setter Property="VerticalAlignment" Value="Center"/>
+   <Setter Property="Foreground" Value="{DynamicResource Blue}"/>
+   <Setter Property="Padding" Value="8,4"/>
+   <Setter Property="MinHeight" Value="32"/>
+   <Setter Property="FontSize" Value="12"/>
+   <EventSetter Event="Click" Handler="OpenApproval"/>
+  </Style>
   <DataTemplate x:Key="TimelineRow" DataType="{x:Type l:RuleRow}">
    <Grid Margin="10,0" Background="Transparent" ToolTip="{Binding CardName}" AutomationProperties.Name="{Binding CardName}">
     <Grid.ColumnDefinitions><ColumnDefinition Width="112"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -100,13 +113,21 @@
      <TextBlock Text="{Binding Rule.Name}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
      <TextBlock Text="{Binding OccurrenceDetail}" Margin="0,3,0,0" TextTrimming="CharacterEllipsis" FontSize="13" Opacity=".8"/>
     </StackPanel>
-    <Border Grid.Column="2" VerticalAlignment="Center" Padding="10,4" CornerRadius="12" Background="{DynamicResource Rail}">
+    <Border x:Name="Badge" Grid.Column="2" Visibility="Collapsed" VerticalAlignment="Center" Padding="10,4" CornerRadius="12" Background="{DynamicResource Rail}">
      <TextBlock Text="{Binding Status}" Foreground="{DynamicResource Ink}" FontSize="12"/>
     </Border>
+    <Button x:Name="Approval" Grid.Column="2" Style="{StaticResource ApprovalLink}" AutomationProperties.Name="{Binding CardName}"
+            IsEnabled="{Binding Tag, RelativeSource={RelativeSource AncestorType=DataGrid}, FallbackValue=False}"/>
    </Grid>
+   <DataTemplate.Triggers>
+    <DataTrigger Binding="{Binding ApprovalRule}" Value="{x:Null}">
+     <Setter TargetName="Badge" Property="Visibility" Value="Visible"/>
+     <Setter TargetName="Approval" Property="Visibility" Value="Collapsed"/>
+    </DataTrigger>
+   </DataTemplate.Triggers>
   </DataTemplate>
   <DataTemplate x:Key="EventRow">
-   <Grid Margin="0,10">
+   <Grid Margin="0,10" AutomationProperties.Name="{Binding AccessibleName}">
     <Grid.ColumnDefinitions><ColumnDefinition Width="80"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
     <StackPanel VerticalAlignment="Center">
      <TextBlock Text="{Binding Clock}" FontSize="15" FontWeight="SemiBold"/>
@@ -129,7 +150,7 @@
       </TextBlock.Style>
      </TextBlock>
     </StackPanel>
-    <Border Grid.Column="2" CornerRadius="5" Background="{DynamicResource Canvas}" VerticalAlignment="Center" Padding="10,5" Margin="8,0,0,0">
+    <Border x:Name="Badge" Grid.Column="2" Visibility="Collapsed" CornerRadius="5" Background="{DynamicResource Canvas}" VerticalAlignment="Center" Padding="10,5" Margin="8,0,0,0">
      <TextBlock Text="{Binding Status}" FontSize="12">
       <TextBlock.Style>
        <Style TargetType="TextBlock">
@@ -139,7 +160,15 @@
       </TextBlock.Style>
      </TextBlock>
     </Border>
+    <Button x:Name="Approval" Grid.Column="2" Style="{StaticResource ApprovalLink}" AutomationProperties.Name="{Binding AccessibleName}"
+            IsEnabled="{Binding Tag, RelativeSource={RelativeSource AncestorType=ItemsControl}, FallbackValue=False}"/>
    </Grid>
+   <DataTemplate.Triggers>
+    <DataTrigger Binding="{Binding ApprovalRule}" Value="{x:Null}">
+     <Setter TargetName="Badge" Property="Visibility" Value="Visible"/>
+     <Setter TargetName="Approval" Property="Visibility" Value="Collapsed"/>
+    </DataTrigger>
+   </DataTemplate.Triggers>
   </DataTemplate>
   <Style x:Key="Tool" TargetType="ToggleButton">
    <Setter Property="Width" Value="36"/><Setter Property="Height" Value="34"/>
@@ -413,7 +442,7 @@
      </UniformGrid>
      <Border x:Name="TodayCard" Style="{StaticResource Panel}" Margin="0,16,0,0">
       <StackPanel>
-       <DockPanel><Button DockPanel.Dock="Right" Content="{l:T '예약 전체 보기  ›'}" Click="GoRules"/><TextBlock Text="{l:T '오늘의 일정'}" Style="{StaticResource H2}"/></DockPanel>
+       <DockPanel><Button x:Name="AllRules" DockPanel.Dock="Right" Content="{l:T '예약 전체 보기  ›'}" Click="GoRules"/><TextBlock Text="{l:T '오늘의 일정'}" Style="{StaticResource H2}"/></DockPanel>
        <StackPanel x:Name="HomeEmpty" Margin="0,18,0,6">
         <TextBlock x:Name="EmptyTitle" FontWeight="SemiBold" TextAlignment="Center" FontSize="16" TextWrapping="Wrap" Text="{l:T '오늘 남은 일정이 없습니다'}"/>
         <TextBlock x:Name="EmptySub" Style="{StaticResource Sub}" TextAlignment="Center" TextWrapping="Wrap" Margin="0,4,0,0" Text="{l:T '예약에서 다음 시각을 확인하세요.'}"/>
@@ -447,7 +476,7 @@
      </WrapPanel>
      <Border x:Name="TimeCard" Style="{StaticResource Panel}" Visibility="Collapsed" Margin="0,0,0,12">
       <StackPanel>
-       <TextBlock x:Name="TrackTitle" Style="{StaticResource H2}"/>
+       <TextBlock x:Name="TrackTitle" Style="{StaticResource H2}" AutomationProperties.LiveSetting="Polite"/>
        <Canvas x:Name="Track" Height="74" ClipToBounds="True" SizeChanged="TrackSizeChanged" AutomationProperties.Name="{l:T '24시간 예약 분포'}"/>
        <TextBlock x:Name="TrackHint" Style="{StaticResource Sub}" Visibility="Collapsed" Text="{l:T '숫자를 눌러 묶인 예약을 확인하세요.'}"/>
       </StackPanel>
@@ -482,12 +511,14 @@
        <TextBlock x:Name="ChangeNote" TextWrapping="Wrap" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
       </DockPanel>
      </Border>
+     <TextBlock x:Name="ListHelp" Style="{StaticResource Sub}" Margin="2,0,0,10" AutomationProperties.LiveSetting="Polite"/>
      <ItemsControl x:Name="RuleCards" Margin="-6,-6,-6,0" ItemTemplate="{StaticResource ScheduleCard}" AutomationProperties.Name="{l:T '예약 목록'}">
       <ItemsControl.ItemsPanel>
        <ItemsPanelTemplate><l:CardPanel/></ItemsPanelTemplate>
       </ItemsControl.ItemsPanel>
      </ItemsControl>
-     <TextBlock x:Name="CardEmpty" Style="{StaticResource Sub}" Margin="0,36" HorizontalAlignment="Center" Visibility="Collapsed"/>
+     <TextBlock x:Name="CardEmpty" Style="{StaticResource Sub}" Margin="0,36,0,12" HorizontalAlignment="Center" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+     <Button x:Name="ClearFilters" Content="{l:T '필터 지우기'}" Click="ClearFiltersClick" HorizontalAlignment="Center" Visibility="Collapsed"/>
      <Border x:Name="TablePanel" Style="{StaticResource Panel}" Padding="12" Visibility="Collapsed">
       <StackPanel>
        <DataGrid x:Name="List" CellStyle="{StaticResource ScheduleCell}" CanUserReorderColumns="False" MaxHeight="480" MinHeight="100" MouseDoubleClick="ListDoubleClick" SelectionChanged="ListSelectionChanged" SelectionMode="Extended" AutomationProperties.Name="{l:T '예약 목록'}">
@@ -506,7 +537,6 @@
         </DataGrid.Columns>
        </DataGrid>
        <TextBlock x:Name="LastChangeLabel" Style="{StaticResource Sub}" Margin="8,8,0,0" Visibility="Collapsed"/>
-       <TextBlock x:Name="ListHelp" Style="{StaticResource Sub}" Margin="8,12,0,4"/>
       </StackPanel>
      </Border>
     </StackPanel>

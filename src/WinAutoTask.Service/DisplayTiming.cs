@@ -21,13 +21,30 @@ public sealed partial class Coordinator
     Response TimedSession(Request req, Peer peer, long arrived)
     {
         long entered = awake();
-        try { return SessionRequest(req, peer); }
+        try
+        {
+            if (req.Op == Operation.Pulse && pending.Count != 0) GuardPowerDispatch(Now, entered);
+            bool powerReport = req.Op != Operation.Pulse && req.Result != null && req.Token is { } token &&
+                pending.TryGetValue(token, out var job) && job.Sent && !job.Prompt && job.O.Rule.Power;
+            var response = SessionRequest(req, peer);
+            if (powerReport && response.Error == null) reportedPowerThrough = Now;
+            return response;
+        }
         finally { TimeDisplays(arrived, entered); }
     }
     void TimedJobs(DateTimeOffset now)
     {
         long entered = awake();
-        try { ProcessJobs(now); }
+        try
+        {
+            // Claims and result writes can take most of a delivery window.
+            if (pending.Count != 0)
+            {
+                now = Now;
+                GuardPowerDispatch(now, entered);
+            }
+            ProcessJobs(now);
+        }
         finally { TimeDisplays(entered, entered); }
     }
     // Uses the clock that stops while the PC is suspended.

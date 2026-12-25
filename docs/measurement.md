@@ -147,3 +147,22 @@ Use `-MinimumHours 720` for a 30 day run. The growth limits are starting points 
 ## Idle behavior
 
 Once a boot-only rule has fired, it no longer forces a 250 ms polling interval. The service returns to the normal 1 s idle limit unless another condition or deadline needs a faster check. Changing the boot delay re-arms it. Health and recovery thresholds stay unchanged. Unavailable memory samples are blank.
+
+## beta.26 continuity checks
+
+Use PowerShell 7.4+ on an isolated Windows test installation with the service and tray running. Keep the PC awake and signed in. Record the installed version separately. Each output must be a new file.
+
+```powershell
+./scripts/Test-Soak.ps1 -Capture -Path ./resident.csv -Hours 720 -Json ./month.json -RequirePass
+```
+
+After 72 hours, a second shell can assess a copy of the ongoing recording.
+
+```powershell
+Copy-Item -LiteralPath ./resident.csv -Destination ./day3.csv
+./scripts/Test-Soak.ps1 -Path ./day3.csv -Hours 72 -Json ./day3.json -RequirePass
+```
+
+The script samples once a minute without changing service, session, schedule or power state. It checks combined CPU and private working set plus per-process memory, handles and tray GDI/USER trends. It excludes the first hour from resource comparisons and checks continuity from the beginning. Supply a matching health CSV via `-HealthPath` when available.
+
+`-RequirePass` fails on both `Incomplete` and `Attention`. Resource continuity does not establish physical display state, correct dispatch or successful recovery. Run those checks separately. Synthetic 72-hour and 720-hour CI inputs exercise reporting logic only.

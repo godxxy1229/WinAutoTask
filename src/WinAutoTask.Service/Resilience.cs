@@ -290,7 +290,7 @@ public sealed partial class Coordinator
         if (pauseRequested)
         {
             store.Save(State with { Paused=true, Until=requestedUntil > Now ? requestedUntil : null,
-                RecoveryFrom=State.RecoverMonitor ? Now : null, Generation=State.Generation+1 });
+                RecoveryFrom=State.RecoverMonitor ? Now : null, Generation=State.Generation+1 }, waitForTray: active != null);
             pauseRequested=false;
             requestedUntil=null;
         }
@@ -452,7 +452,7 @@ public sealed partial class Coordinator
             var now = Now;
             long run = awake(), up = uptime();
             ObserveRollback(now);
-            store.Restore(request.BackupName, now, up, highWater != null || fault);
+            bool unverified = store.Restore(request.BackupName, now, up, highWater != null, storageFault: fault);
             restricted=fault=transient=maintenanceFailed=pauseRequested=false;
             requestedUntil=null;
             nextMaintenance=Now.AddMinutes(5);
@@ -462,6 +462,11 @@ public sealed partial class Coordinator
             reopen=false;reopenAttempts=0;
             replies.Clear();replyOrder.Clear();afterBoot.Clear();idleEpoch.Clear();notices.Clear();announced.Clear();
             Rebuild();Reconcile();
+            if (unverified)
+            {
+                Audit.Log("Backup restored paused with schedules disabled. Prior claims could not be verified.");
+                return new(Alert: "백업 이후 복원 전까지의 실행 기록을 확인할 수 없어 예약을 모두 껐습니다. 중복 실행 위험이 있는 시각을 확인한 뒤 필요한 예약만 켜세요.");
+            }
             Audit.Log("Backup restored paused");
             return new();
         }

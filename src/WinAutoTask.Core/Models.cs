@@ -19,6 +19,9 @@ public sealed record Schedule
     public Guid Id { get; init; } = Guid.NewGuid();
     public string Name { get; init; } = "";
     public bool Enabled { get; init; }
+    // An incomplete import used editor defaults. Export those values with their review requirement.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool RequiresReview { get; init; }
     public Trigger Trigger { get; init; }
     public DateOnly Start { get; init; } = DateOnly.FromDateTime(DateTime.Today);
     public TimeOnly Time { get; init; } = new(9, 0);
@@ -161,7 +164,9 @@ public sealed record Snapshot(State Data, DateTimeOffset Started, DateTimeOffset
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ResumeHoldReason = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool AgentLocked = false,
     // Service-local, only until the first edit or resume after an installation.
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? BeforeInstall = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? BeforeInstall = null,
+    // A diagnostic connection can succeed without a readable configuration.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool DataUnavailable = false);
 // A key press tied to the schedule revision that was registered when the key was pressed.
 // A message without a revision reads as 0, which never matches a saved schedule.
 public sealed record HotkeyPress(Guid Id, int Revision);

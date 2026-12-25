@@ -45,6 +45,9 @@ public partial class Editor : Window
         this.state = state; this.demo = demo; this.displayId = displayId; old = r?.Revision > 0; this.enabling = enabling && r != null;
         // A copy is a new schedule. The mark of a running Home delay and a confirmed click position belong to the original.
         if (r?.Revision == 0) r = r with { Delay = null, PhysicalClick = false };
+        // Reopening after a cancelled confirmation or failed save needs fresh consent for the stored draft.
+        if (r is { RequiresReview: false } && state.Rules.Any(saved => saved.Id == r.Id && saved.RequiresReview))
+            r = r with { RequiresReview = true };
         Language = Ui.Xml;
         InitializeComponent();
         // Date pickers format and parse with their own Language. Set it before any date is assigned.
@@ -279,6 +282,9 @@ public partial class Editor : Window
     }
     /// <summary>Schedules that need explicit confirmation before they run. Includes everything Core will not quick-enable.</summary>
     static bool Risk(Schedule r) => !ScheduleChanges.CanQuickEnable(r);
+
+    // Preview the result of consent. Read() must retain the flag until Commit finishes confirmation.
+    static Schedule AfterReview(Schedule r) => r.Enabled && r.RequiresReview ? r with { RequiresReview = false } : r;
     /// <summary>What a click coordinate means, and what stands in its way on the screens connected now.</summary>
     string ClickNotes(Schedule r)
     {
@@ -342,7 +348,7 @@ public partial class Editor : Window
             if (check.SkippedWhileLocked && !r.Monitor && r.Action is not (ActionKind.Click or ActionKind.Keys))
                 Help.Text = (Help.Text + "\n" + T("PC가 잠겨 있거나 로그아웃되어 있으면 건너뜁니다.")).TrimStart();
             Help.Visibility = V(Help.Text.Length > 0);
-            var error = Validation.All([.. state.Rules.Where(x => x.Id != r.Id), r], state.Settings);
+            var error = Validation.All([.. state.Rules.Where(x => x.Id != r.Id), AfterReview(r)], state.Settings);
             if (CheckDates(r) is { } dateError) error = dateError;
             if (r.Trigger == Trigger.Weekly && r.Days == 0) error = T("요일을 하나 이상 선택하세요.");
             if (r.Calendar && DraftDate == null) error = T("시작 날짜를 입력하세요.");
@@ -439,6 +445,7 @@ public partial class Editor : Window
             Update(true);
             if (!Save.IsEnabled || Read() != r) return;
         }
+        r = AfterReview(r);
         // An unchanged record keeps its revision and with it a running Home delay. Any edit makes the skip a separate one.
         Saved = state.Rules.Contains(r) ? r : r with { Delay = null };
         DialogResult = true;

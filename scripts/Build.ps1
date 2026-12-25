@@ -10,7 +10,7 @@ Set-StrictMode -Version Latest
 $root=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Push-Location $root
 try {
-    if(!$Output){$Output="artifacts\beta23\$Arch"}
+    if(!$Output){$Output="artifacts\beta26\$Arch"}
     $target=[IO.Path]::GetFullPath((Join-Path $root $Output))
     if(!$target.StartsWith(($root+'\artifacts\'),[StringComparison]::OrdinalIgnoreCase) -or (Test-Path -LiteralPath $target)){throw 'Choose a new directory under artifacts.'}
     if(!(Test-Path -LiteralPath $Compiler)){throw 'Install Inno Setup 6 and pass -Compiler or run scripts\Get-Compiler.ps1.'}

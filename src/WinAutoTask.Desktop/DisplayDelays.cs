@@ -26,7 +26,7 @@ public partial class MainWindow
                 var end = active.Max(r => r.SkipUntil!.Value);
                 text = T("모니터 끄기 {0}까지 미룸 · 변경", Ui.Local(end, end.ToLocalTime().Date == s.Now.ToLocalTime().Date ? "HH:mm" : "MM.dd HH:mm"));
             }
-            else if (DisplayDelay.Today(s.Data, s.Now, TimeZoneInfo.Local) is [var first, ..])
+            else if (DelayPicker.FirstReady(s) is { } first)
                 text = T("모니터 끄기 {0} · 오늘만 미루기", Ui.Local(first.Due, "HH:mm"));
             else if (DisplayDelay.Unknown(s.Data, s.Now) is { Length: > 0 } held)
                 text = T("건너뛴 모니터 끄기 {0}건 · 변경", held.Length);
@@ -81,15 +81,21 @@ internal sealed class DelayPicker : StackPanel
     /// <summary>What the primary button does with the current choice.</summary>
     internal string ActionLabel => !Cancelling ? T("모니터 끄기 미루기") : active.Length > 0 ? T("미루기 취소") : T("건너뛰기 취소");
 
+    internal static Occurrence? FirstReady(Snapshot snapshot)
+    {
+        foreach (var run in DisplayDelay.Today(snapshot.Data, snapshot.Now, TimeZoneInfo.Local))
+            if (Readiness.Of(run.Rule, snapshot) != RunBlock.Screen) return run;
+        return null;
+    }
+
     internal DelayPicker(Snapshot snapshot)
     {
         this.snapshot = snapshot;
         Language = Ui.Xml;
-        var zone = TimeZoneInfo.Local;
         active = DisplayDelay.Active(snapshot.Data, snapshot.Now);
         others = DisplayDelay.Others(snapshot.Data, snapshot.Now);
         // Default to the next full hour after the running delay or after the first display-off run left today. 21:00 and 21:25 give 22:00.
-        var first = DisplayDelay.Today(snapshot.Data, snapshot.Now, zone).Select(o => o.Due).FirstOrDefault();
+        var first = FirstReady(snapshot)?.Due ?? default;
         var local = (active.Length > 0 ? active.Max(r => r.SkipUntil!.Value) : first == default ? snapshot.Now : first).ToLocalTime().DateTime;
         var start = local.Date.AddHours(local.Hour + 1);
         minutes.Configure(T("분"), 60, start.Minute, null);

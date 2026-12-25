@@ -30,37 +30,50 @@ public partial class MainWindow
     async Task<Response> Send(Request request) =>
         (await (Testing && SendService is { } hook ? hook(request) : Transport.Call(request, demo, 12000))).Localized();
     /// <summary>
-    /// Sends one change. Recovery requests skip the editor permission check because the service decides.
+    /// Recovery has its own service permissions, even if there are no readable schedules.
     /// A pause sent from an open dialog raises the version of the settings. When it was the only change, an edit confirmed
     /// in that dialog moves along with it. The service still refuses the edit after any other change. A resume never moves along.
     /// </summary>
-    async Task<bool> Change(Request request, bool edit = true, bool exactVersion = false)
+    async Task<bool> Change(Request request, bool exactVersion = false)
     {
-        if (edit ? !CanEdit : !CanAct) return false;
+        bool Allowed() => connected && model?.CanEdit == true && (request.Op switch
+        {
+            Operation.Reconcile => true,
+            Operation.Restore => model.Diagnostics?.CanRestore == true && BackupList.SelectedItem as string == request.BackupName,
+            Operation.AcceptClock => vm is { Writable: true } && model.ClockHold,
+            _ => vm is { Writable: true } && !model.ClockHold
+        });
+        if (working || !Allowed()) return false;
         working = true; Controls();
         bool ok = false;
+        string? restored = null;
         try
         {
             await stopTask;
+            if (!CanRefresh || !Allowed()) return false;
             long version = request.Version < 0 ? viewVersion : request.Version;
             if (!exactVersion && pauseStep is { } step && step.From == version &&
                 request.Op is Operation.Save or Operation.Settings or Operation.Replace or Operation.VerifyDisplay or Operation.RevokeDisplay) version = step.To;
             var reply = await Send(request with { Version = version });
             if (reply.Error != null) Info(reply.Error);
-            else ok = true;
+            else
+            {
+                ok = true;
+                if (request.Op == Operation.Restore)
+                    restored = reply.Alert ?? T("백업을 복원했습니다. 예약을 검토한 뒤 필요한 예약을 켜세요.");
+            }
         }
         catch (Exception) { Info(T("처리 결과를 확인하지 못했습니다. 현재 상태를 다시 확인하세요.")); }
         finally { working = false; await Refresh(true); Controls(); }
+        if (restored != null && CanRefresh) Info(restored);
         return ok;
     }
     void InstallHelp(object sender, RoutedEventArgs e) => Info(
         T("모의 예약과 실제 서비스는 분리됩니다.\n\n실제 사용은 이 PC의 아키텍처(x64 또는 Arm64)에 맞는 WinAutoTask 설치 파일이나 오프라인 설치 파일을 실행하세요. 설치가 끝나면 시작 메뉴에서 WinAutoTask를 여세요.\n\n모의 설정을 옮기려면 설정에서 JSON으로 내보낸 뒤 실제 모드에서 가져오세요."), T("설치 안내"));
     async void KeepPausedClick(object sender, RoutedEventArgs e)
     {
-        if (!CanEdit || model?.Data is not { Paused: true, Until: { } whenDue } current) return;
-        if (Confirm(T("자동 재개 취소"), T("{0} 자동 재개를 취소하고 직접 재개할 때까지 중지합니다.", Ui.Local(whenDue, "MM.dd HH:mm")),
-            T("자동 재개 취소"), DialogTone.Question, T("돌아가기")))
-            await KeepPausing();
+        if (CanPause && model?.Data is { Paused: true, Until: not null })
+            await ConfirmStayPaused(vm!.TimedPauseNotice);
     }
     /// <summary>
     /// Replaces the end of a timed pause with one request, so automation never resumes in between. A new end is sent only for
@@ -68,18 +81,18 @@ public partial class MainWindow
     /// </summary>
     async void ChangePauseClick(object sender, RoutedEventArgs e)
     {
-        if (pausing || !CanEdit || model is not { Data: { Paused: true, Until: not null } } s) return;
+        if (pausing || !CanPause || model is not { Data: { Paused: true, Until: not null } } s) return;
         pausing = true;
         try { await ChoosePause(s); }
         finally { pausing = false; }
     }
     async void PauseClick(object sender, RoutedEventArgs e)
     {
-        if (!CanEdit || model == null) return;
+        if (!CanPause || model == null) return;
         // The button does what its label says. The tray never comes here because it names pause or resume itself.
         // Resuming with no schedule turned on is allowed. The preview says exactly what will happen next.
-        if (model.Data.Paused) await ResumeWithPreview();
-        else await PauseWithPicker();
+        if (!model.Data.Paused) await PauseWithPicker();
+        else if (CanEdit) await ResumeWithPreview();
     }
     async void LeaveMonitorClick(object sender, RoutedEventArgs e)
     {
@@ -88,7 +101,7 @@ public partial class MainWindow
     }
     async void AcceptClockClick(object sender, RoutedEventArgs e)
     {
-        if (!CanEdit || model is not { ClockHold: true } s) return;
+        if (!CanAct || vm is not { Writable: true } || model is not { ClockHold: true } s) return;
         var ok = new CheckBox { Content = new TextBlock { Text = T("Windows 시각과 시간대가 올바른지 확인했습니다."), TextWrapping = TextWrapping.Wrap } };
         if (!Dialogs.Confirm(this, T("현재 시각 수락"),
             T("현재 시스템 시각 {0}을 기준으로 예약을 다시 계산합니다.\n시각이 잘못된 상태에서 수락하면 예약이 의도하지 않은 시각에 실행될 수 있습니다.", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", Ui.Culture)),
@@ -97,12 +110,11 @@ public partial class MainWindow
     }
     async void RestoreClick(object sender, RoutedEventArgs e)
     {
-        if (!CanAct || model is not { Diagnostics.CanRestore: true } s || BackupList.SelectedItem is not string name) return;
+        if (!CanRestore || model is not { } s || BackupList.SelectedItem is not string name) return;
         var ok = new CheckBox { Content = new TextBlock { Text = T("현재 예약, 설정, 실행 기록이 백업 내용으로 바뀌는 것을 확인했습니다."), TextWrapping = TextWrapping.Wrap } };
         if (!Dialogs.Confirm(this, T("백업 복원"),
-            T("{0}\n\n현재 예약, 설정, 실행 기록을 이 백업 내용으로 바꿉니다. 장비 승인은 초기화되고 자동화는 일시 중지됩니다. 복원 직전 사본은 1개만 따로 보관합니다.", name), ok, T("복원"), tone: DialogTone.Danger)) return;
-        if (await Change(new(Operation.Restore) { BackupName = name, Version = s.Data.Version }, false))
-            Info(T("백업을 복원했습니다. 예약을 검토한 뒤 필요한 예약을 켜세요."));
+            T("{0}\n\n예약, 설정, 기록이 교체되고 장비 승인이 초기화됩니다. 자동화는 중지됩니다. 이전 실행 여부를 확인할 수 없으면 모든 예약을 끕니다.", name), ok, T("복원"), tone: DialogTone.Danger)) return;
+        await Change(new(Operation.Restore) { BackupName = name, Version = s.Data.Version });
     }
     void AddClick(object sender, RoutedEventArgs e) => Edit(null, false);
     void EditClick(object sender, RoutedEventArgs e)
@@ -502,6 +514,7 @@ public partial class MainWindow
     async void ExportClick(object sender, RoutedEventArgs e)
     {
         if (!CanEdit || model == null) return;
+        long version = model.Data.Version;
         var picker = Testing ? PickExportFile : null;
         string? path = picker?.Invoke();
         if (picker == null)
@@ -509,22 +522,25 @@ public partial class MainWindow
             var dialog = new SaveFileDialog { Filter = T("WinAutoTask 설정") + "|*.json", FileName = "WinAutoTask-" + DateTime.Today.ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture) };
             if (dialog.ShowDialog(this) == true) path = dialog.FileName;
         }
-        if (path == null) return;
-        State data;
+        if (path == null || !CanRefresh || working) return;
+        // The picker runs a nested message loop. Recheck the operator and the configuration
+        // after it closes, before touching the destination, even if polling has just succeeded.
+        working = true;
+        Controls();
         try
         {
-            var reply = (await Transport.Call(new(Operation.Read), demo)).Localized();
-            if (reply.View is not { CanEdit: true } view) { Info(reply.Error ?? T("현재 설정을 읽지 못했습니다. 다시 시도하세요.")); return; }
-            data = view.Data;
-        }
-        catch (Exception) { Info(T("현재 설정을 읽지 못했습니다. 다시 시도하세요.")); return; }
-        try
-        {
+            await Refresh();
+            if (!CanRefresh) return;
+            if (!connected || vm is not { Writable: true } || model is not { ClockHold: false } view)
+            { Info(T("현재 설정을 읽지 못했습니다. 다시 시도하세요.")); return; }
+            var data = view.Data;
+            if (data.Version != version) { Info(T("설정이 변경됐습니다. 새로 고친 뒤 다시 시도하세요.")); return; }
             var output = new Configuration(1, data.Settings, data.Rules.Select(ScheduleChanges.Portable).ToArray());
             await ExportFile.WriteAsync(path, JsonSerializer.Serialize(output, new JsonSerializerOptions(Json.Options) { WriteIndented = true }));
             Info(T("예약 {0}건과 프로그램 설정을 내보냈습니다. 이 파일에는 경로, 키 조합, 알림 문구가 포함될 수 있습니다.", data.Rules.Length));
         }
         catch (Exception) { Info(T("저장 권한과 경로를 확인하세요.")); }
+        finally { working = false; Controls(); }
     }
     static string ImportProblem(Exception ex)
     {
@@ -571,7 +587,13 @@ public partial class MainWindow
             try { text = Migration.Decode(data); }
             catch (DecoderFallbackException) { if (!Confirm(T("문자 인코딩"), T("UTF-8로 읽을 수 없습니다. CP949로 다시 읽을까요?"), T("CP949로 읽기"), DialogTone.Question)) return; text = Migration.Decode(data, true); }
             bool isJson = path.EndsWith(".json", StringComparison.OrdinalIgnoreCase);
-            var plan = isJson ? ScheduleChanges.FromJson(text) : Migration.Parse(text, state.Settings, DateOnly.FromDateTime(DateTime.Today));
+            var today = DateOnly.FromDateTime(DateTime.Today);
+            var plan = await Task.Run(() => isJson ? ScheduleChanges.FromJson(text) : Migration.Parse(text, state.Settings, today));
+            if (!CanRefresh || !CanEdit || model?.Data.Version != state.Version)
+            {
+                if (CanRefresh) Info(T("설정이 변경됐습니다. 새로 고친 뒤 다시 시도하세요."));
+                return;
+            }
             var review = new ImportReview(state, plan, isJson, Path.GetFileName(path), demo, topology) { Owner = this };
             bool? shown = Testing && ShowImport is { } hook ? hook(review) : review.ShowDialog();
             if (shown != true || review.Result is not { Error: null } preview) return;
@@ -580,7 +602,7 @@ public partial class MainWindow
             bool settings = review.ApplySettings;
             if (preview.Replacement is { } replacement)
             {
-                if (await Change(new(Operation.Replace) { Version = state.Version, Rules = replacement, Settings = settings ? plan.Settings : null }))
+                if (await Change(new(Operation.Replace) { Version = state.Version, Until = review.Deadline, Rules = replacement, Settings = settings ? plan.Settings : null }))
                 {
                     ResetScheduleFilters();
                     SelectPage(1); ShowList();
@@ -589,7 +611,7 @@ public partial class MainWindow
                 return;
             }
             if (preview.Added.Length == 0 && !settings) { Info(T("선택된 변경 사항이 없습니다.")); return; }
-            if (await Change(new(Operation.Save) { Version = state.Version, Rules = [.. state.Rules, .. preview.Added], Settings = settings ? plan.Settings : null }))
+            if (await Change(new(Operation.Save) { Version = state.Version, Until = review.Deadline, Rules = [.. state.Rules, .. preview.Added], Settings = settings ? plan.Settings : null }))
             {
                 int on = preview.Added.Count(r => r.Enabled);
                 ResetScheduleFilters();

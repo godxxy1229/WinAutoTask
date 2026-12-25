@@ -10,7 +10,9 @@ public sealed partial class Coordinator
     {
         public Occurrence O = o;
         public DateTimeOffset Target = target;
-        public bool Sent, Prompt, Deferred, Approved, Canceled, DisplayCatchUp;
+        public bool Sent, Prompt, Deferred, Canceled, DisplayCatchUp;
+        public WarningSession? Warning;
+        public bool Approved => !Prompt && Warning != null;
         public DateTimeOffset Delivery => Prompt ? Target.AddSeconds(-60) : Target;
         public int SessionId = -1;
         public long? NoInputSince;
@@ -96,9 +98,10 @@ public sealed partial class Coordinator
                     Complete(id, j.Prompt ? Result.Skip("경고 확인 만료") : Result.Unknown("트레이 응답 없음"));
                 continue;
             }
-            if (blocked || j.Canceled || (r.Trigger == Trigger.Idle && (!Online || active?.IdleSeconds == null ||
-                active.IdleSeconds < r.Minutes * 60L || idleEpoch.GetValueOrDefault(r.Id) != active.Id + "/" + active.InputEpoch)))
+            if (blocked || j.Canceled || !StillIdle(r))
             { Complete(id, Result.Skip("중지 또는 유휴 조건 변경")); continue; }
+            if (j.Approved && (!Online || active!.Locked))
+            { Complete(id, Result.Skip(Online ? LockedConsole : NoConsole)); continue; }
             if (j.NoInputSince is long boundary && (!Online || !IdleForRecovery(active!, boundary)))
             { Complete(id, Result.Skip(AgentMessages.KeepDisplay)); continue; }
             if (!ScreenApproved(r)) { Complete(id, Result.Skip(AgentMessages.ScreenApproval)); continue; }
@@ -108,7 +111,7 @@ public sealed partial class Coordinator
             bool session = Readiness.NeedsSession(r.Action);
             if (j.Prompt || session || (r.Monitor && Online && !active!.Locked))
             {
-                if (!Online || active!.Locked) Complete(id, Result.Skip(Online ? "PC 잠금으로 건너뜀" : "응답 가능한 콘솔 세션 없음"));
+                if (!Online || active!.Locked) Complete(id, Result.Skip(Online ? LockedConsole : NoConsole));
                 continue;
             }
             if (r.Monitor && (string.IsNullOrEmpty(hardware) || !State.VerifiedDisplays.Contains(hardware)))
@@ -118,7 +121,11 @@ public sealed partial class Coordinator
             j.Expires = now.AddSeconds(r.Action == ActionKind.SyncTime ? 15 : WorkerReplySeconds);
             j.Cancel.CancelAfter(j.Expires - now);
             var cancel = j.Cancel.Token;
-            j.Work = Task.Run(async () => await execute(r, cancel), cancel);
+            // A revoked queued confirmation must return its skip reason, even
+            // when canceled before the thread pool starts the delegate.
+            j.Work = r.Power
+                ? Task.Run(() => RunPower(j, cancel))
+                : Task.Run(() => execute(r, cancel), cancel);
         }
     }
     Response SessionRequest(Request req, Peer peer)
@@ -128,21 +135,27 @@ public sealed partial class Coordinator
         if (req.Op != Operation.Pulse)
         {
             if (req.Token == null || !pending.TryGetValue(req.Token.Value, out var j) || !j.Sent ||
-                j.SessionId != peer.SessionId || j.Expires < now) return new("회차 만료");
-            if (j.Prompt && req.Op == Operation.Confirm && !blocked && !j.Canceled && Online && active?.Id == j.SessionId && !active.Locked)
+                j.Expires < now) return new("회차 만료");
+            if (j.Prompt && req.Op == Operation.Confirm && !blocked && !j.Canceled)
             {
-                if (Math.Abs((now - cursor).TotalMilliseconds - (awake() - lastAwake)) > 1200)
+                if (CheckWarning(j, peer, ReadPowerConsole(peer)) is { } reason)
+                {
+                    Complete(req.Token.Value, Result.Skip(reason));
+                    return new("회차 만료");
+                }
+                now = Now;
+                if (ClockDiscontinuity(now, awake(), uptime()))
                 {
                     Complete(req.Token.Value, Result.Skip("시각 변경 또는 복귀로 취소"));
                     return new("회차 만료");
                 }
-                if (req.Defer && !j.Deferred)
+                if (req.Defer && !j.Deferred && now < j.Expires)
                 {
-                    j.Deferred = true; j.Sent = false; j.Target = j.Target.AddMinutes(10);
+                    j.Deferred = true; j.Sent = false; j.Warning = null; j.Target = j.Target.AddMinutes(10);
                 }
-                else if (!req.Defer && now >= j.Target.AddMilliseconds(-300) && now < j.Target.AddSeconds(2) && Online && active?.Locked == false)
+                else if (!req.Defer && now >= j.Target.AddMilliseconds(-300) && now < j.Target.AddSeconds(2))
                 {
-                    j.Prompt = false; j.Approved = true; j.Sent = false;
+                    j.Prompt = false; j.Sent = false;
                 }
                 else { Complete(req.Token.Value, Result.Skip("전원 확인 무효")); return new(); }
                 // A deferred prompt and a subsequent logoff are distinct deliveries. Never reuse a consumed token.
@@ -151,18 +164,20 @@ public sealed partial class Coordinator
             }
             else if (req.Result is { } result && Enum.IsDefined(result.Status))
             {
+                if (j.SessionId != peer.SessionId || j.Warning != null && !j.Warning.Matches(peer)) return new("회차 만료");
                 var safe = AgentMessages.All.Contains(result.Reason) ? result.Reason : "실행 결과 수신";
                 Complete(req.Token.Value, result with { Reason = safe });
             }
             else return new("유효하지 않은 응답");
             return new();
         }
-        if (req.Session is not { } s || s.Id != peer.SessionId || s.InputEpoch is not { Length: <= 64 } ||
+        if (req.Version is < -1 or > int.MaxValue || req.Session is not { } s || s.Id != peer.SessionId || s.InputEpoch is not { Length: <= 64 } ||
             s.IdleSeconds is < 0 or > 315360000 || s.HotkeyError?.Length > 100) return new("잘못된 세션");
+        if (pending.Count != 0) ObservePowerPulse(peer, s, req.Version);
         active = s; lastAgent = now;
         agentGeneration = (int)req.Version;
         List<Dispatch> tasks = [];
-        var hotkeys = blocked || restricted ? [] : State.Rules.Where(r => r.Enabled && r.Trigger == Trigger.Hotkey).ToArray();
+        var hotkeys = blocked || restricted || s.Locked ? [] : State.Rules.Where(r => r.Enabled && r.Trigger == Trigger.Hotkey).ToArray();
         var presses = restricted || s.Locked || req.Version != State.Generation ? [] : Presses(req, now);
         if (!blocked && !s.Locked && req.Version == State.Generation)
         {
@@ -202,6 +217,17 @@ public sealed partial class Coordinator
                 // The reply timeout starts on this pulse, which can be later than the claim.
                 if (j.DisplayCatchUp && DisplayDueSoon(r, now, TrayReplySeconds))
                 { Complete(id, Result.Skip("동시 예약 충돌")); continue; }
+                if (r.Power && r.Warn)
+                {
+                    var current = ReadPowerConsole(peer);
+                    if (current == null) { Complete(id, Result.Skip(NoConsole)); continue; }
+                    if (j.Prompt) j.Warning = new(peer, current.Value);
+                    else if (CheckWarning(j, peer, current) is { } reason)
+                    { Complete(id, Result.Skip(reason)); continue; }
+                    var dispatch = Now;
+                    if (dispatch < due || Planner.TooLate(due, dispatch) || ClockDiscontinuity(dispatch, awake(), uptime()))
+                    { Complete(id, Result.Skip("실행 시각 경과")); continue; }
+                }
                 j.Sent = true; j.SessionId = s.Id;
                 j.Expires = j.Prompt ? j.Target.AddSeconds(2) : now.AddSeconds(r.Action == ActionKind.Keys ? 310 : TrayReplySeconds);
                 tasks.Add(new(id, r.Id, State.Generation, j.Prompt ? j.Target : j.Expires, r, j.Prompt, j.Deferred,

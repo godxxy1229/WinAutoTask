@@ -94,10 +94,10 @@ partial class Program
         Expect(new(true, false), PracticeOutcome.Requested, "resumed");
         Click(view.RunButton);
         Expect(new(true, false, false, true), PracticeOutcome.Requested, "result");
-        if (view.OutcomeText.Text != I18n.T("요청을 보냈습니다.") || view.WhyText.Text != I18n.T("실제 화면이 켜졌는지 확인하세요.") ||
-            view.RecordText.Text != I18n.T("실행 기록") + " · " + I18n.T("화면 상태 미확인") ||
+        if (view.OutcomeText.Text != I18n.T("연습 완료") || view.WhyText.Text != I18n.T("실제 모니터에는 명령을 보내지 않았습니다.") ||
+            view.RecordText.Text != I18n.T("기록 예시") + " · " + I18n.T("화면 상태 미확인") ||
             AutomationProperties.GetName(view.OutcomeText) != view.OutcomeText.Text + " " + view.WhyText.Text)
-            throw new Exception("Practice must distinguish the request from the single unconfirmed panel status");
+            throw new Exception("The result and its accessible name must make clear that no display command was sent");
         CheckLanguage(dialog, "practice result");
         Capture(dialog, "practice-result");
         Toggle(view.LockSwitch);
@@ -126,7 +126,7 @@ partial class Program
                 dialog.Width = compact ? 380 : width;
                 dialog.Height = compact ? 500 : height;
                 CheckStates(mode);
-                view.Show(mode == "contrast" ? new(true, false, true) : new());
+                view.Show(new(true, false, false, true));
                 var png = new PngBitmapEncoder();
                 png.Frames.Add(BitmapFrame.Create(VisualChecks.Render(dialog, compact ? 2 : 1)));
                 using var file = File.Create(Path.Combine(output, $"practice-{mode}{suffix}.png"));
@@ -149,6 +149,9 @@ partial class Program
                 view.Show(new((i & 1) == 0, (i & 2) == 0, (i & 4) != 0, (i & 8) != 0));
                 dialog.UpdateLayout();
                 string at = $"practice {mode} {view.State}";
+                if (view.State.Ran && !AutomationProperties.GetName(view.OutcomeText).Contains(
+                        view.State.Outcome == PracticeOutcome.Requested ? I18n.T("실제 모니터에는 명령을 보내지 않았습니다.") : I18n.T("모의 실행 결과")))
+                    throw new Exception(at + ": practice outcome lacks a simulation cue");
                 if (!korean && Shown(dialog).FirstOrDefault(Hangul) is { } bad) throw new Exception(at + ": untranslated text: " + bad);
                 int accents = stops.OfType<Button>().Count(b => b.Background == b.TryFindResource("Blue"));
                 if (accents > 1) throw new Exception(at + ": more than one accent button");

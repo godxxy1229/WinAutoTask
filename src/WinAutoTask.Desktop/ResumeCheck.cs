@@ -1,7 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
 using WinAutoTask.Core;
-using WinAutoTask.Windows;
 using static WinAutoTask.Core.I18n;
 namespace WinAutoTask.Desktop;
 
@@ -13,7 +12,15 @@ namespace WinAutoTask.Desktop;
 /// </summary>
 public partial class MainWindow
 {
-    static ResumePreview PreviewOf(Snapshot view) => ResumePreview.Of(view, TimeZoneInfo.Local);
+    internal static ResumePreview PreviewOf(Snapshot view)
+    {
+        var preview = ResumePreview.Of(view, TimeZoneInfo.Local);
+        if (preview.Held.Length == 0) return preview;
+        // Retain the approval warning, but show and recheck the first run that approval allows.
+        var ready = ResumePreview.Create(view.Data.Rules.Where(r => Readiness.Of(r, view) != RunBlock.Screen),
+            view.Now, TimeZoneInfo.Local, view.Started.AddSeconds(view.Data.Settings.StartWait));
+        return preview with { First = ready.First, Conditional = ready.Conditional };
+    }
 
     internal static string ResumeMessage(Snapshot view, ResumePreview preview, bool recalculated)
     {
@@ -97,13 +104,9 @@ public partial class MainWindow
             }
             else if (!Confirm(T("자동화 재개"), message, T("재개"), risky ? DialogTone.Warning : DialogTone.Info)) return;
             if (!CanEdit) return;
-            Snapshot? fresh;
-            try { fresh = (await Transport.Call(new(Operation.Read), demo)).Localized().View; }
-            catch (Exception) { fresh = null; }
-            if (!CanRefresh || !CanEdit) return;
-            if (fresh == null) { Info(T("처리 결과를 확인하지 못했습니다. 현재 상태를 다시 확인하세요.")); return; }
-            if (!fresh.CanEdit || !fresh.Data.Paused && fresh.Diagnostics?.Mode != "MonitorOnly")
-            { await Refresh(true); return; }
+            await Refresh();
+            if (!CanRefresh || !CanEdit || model is not { } fresh ||
+                !fresh.Data.Paused && fresh.Diagnostics?.Mode != "MonitorOnly") return;
             if (fresh.Data.Version == view.Data.Version && fresh.Diagnostics?.Mode == view.Diagnostics?.Mode &&
                 fresh.Data.Paused == view.Data.Paused && PreviewOf(fresh).Same(preview))
             {

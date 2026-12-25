@@ -11,30 +11,92 @@ public class PendingRestartTests
     const long Now = 1_800_000_000;
     const int Automatic = 2, Manual = 3, Disabled = 4;
     static readonly string Marker = HealthPolicy.Seconds(Now);
-    static PendingRestart Pending(int attempts = 0, long uptime = 5000) => new(Now, Automatic, attempts, uptime);
+    static readonly Guid Boot = new("01234567-89ab-cdef-0123-456789abcdef");
+    static PendingRestart Pending(int attempts = 0, long uptime = 5000) => new(Now, Automatic, attempts, uptime, Boot);
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(PendingRestart.MaxStarts)]
+    public void DelayedFirstCheckNeverRevivesAPreviousBoot(int attempts)
+    {
+        var pending = PendingRestart.Parse((Pending(attempts, 180) with { StartMode = Manual }).ToString());
+        var nextBoot = Guid.NewGuid();
+        Assert.Equal(RestartStep.Rebooted, PendingRestart.Next(pending, Marker, Manual, 60, nextBoot));
+        Assert.Equal(RestartStep.Rebooted, PendingRestart.Next(pending, Marker, Manual, 300, nextBoot));
+        Assert.Equal(RestartStep.Invalid, PendingRestart.Next(pending, Marker, Manual, 300, Guid.Empty));
+        Assert.Equal(attempts < PendingRestart.MaxStarts ? RestartStep.Start : RestartStep.Exhausted,
+            PendingRestart.Next(pending, Marker, Manual, 300, Boot));
+    }
+
+    [Fact]
+    public void WindowsBootIdentityIsAvailableAndStable()
+    {
+        var current = HealthBoot.Current();
+        Assert.NotEqual(Guid.Empty, current);
+        Assert.Equal(current, HealthBoot.Current());
+    }
+
+    [Fact]
+    public void OnlyAnAcceptedStopSurvivesAnInterruptedHealthRun()
+    {
+        var folder = Directory.CreateTempSubdirectory("wat-handoff-");
+        try
+        {
+            var files = new HealthRestartFiles(folder.FullName);
+            var request = Pending();
+            RestartStep Next() => PendingRestart.Next(
+                PendingRestart.Parse(File.Exists(files.Pending) ? File.ReadAllText(files.Pending) : null),
+                File.Exists(files.Marker) ? File.ReadAllText(files.Marker) : null, Automatic, 5000, Boot);
+            // Even stale, matching records cannot turn a new preparation into an accepted stop.
+            File.WriteAllText(files.Pending, request.ToString());
+            File.WriteAllText(files.Marker, Marker);
+            files.Prepare(request);
+            Assert.Equal(RestartStep.StartedSince, Next());
+            Assert.False(File.Exists(files.Marker));
+            File.WriteAllText(files.Retry, new SlowRetry(Now, Now - 5000, Now, 0).ToString());
+            Assert.Equal(RestartStep.StartedSince, Next()); // Before STOP, or after a refusal.
+            files.Started(); // Another service start wins the race with publication.
+            Assert.ThrowsAny<IOException>(files.Accept);
+            Assert.Equal(RestartStep.Invalid, Next());
+            files.Prepare(request);
+            files.Accept();
+            Assert.Equal(RestartStep.Start, Next());
+            files.Update(request with { Attempts = 1 });
+            Assert.Equal(RestartStep.Wait, Next());
+            files.Started(); // Also cancels retries if the restart history is locked.
+            Assert.ThrowsAny<IOException>(() => files.Update(request));
+            Assert.Equal(RestartStep.Invalid, Next());
+            Assert.False(File.Exists(files.Retry));
+            Assert.Equal(Marker, File.ReadAllText(files.Marker));
+            Assert.Equal(1, new RestartHistory(folder.FullName).Begin(DateTimeOffset.FromUnixTimeSeconds(Now + 1), 5_001_000));
+            Assert.False(File.Exists(files.Marker));
+        }
+        finally { folder.Delete(true); }
+    }
 
     [Fact]
     public void StoppedServiceWithoutRecordIsLeftAlone()
     {
-        Assert.Equal(RestartStep.Invalid, PendingRestart.Next(null, null, Automatic, 5000));
-        Assert.Equal(RestartStep.Invalid, PendingRestart.Next(PendingRestart.Parse("garbage"), Marker, Automatic, 5000));
+        Assert.Equal(RestartStep.Invalid, PendingRestart.Next(null, null, Automatic, 5000, Boot));
+        Assert.Equal(RestartStep.Invalid, PendingRestart.Next(PendingRestart.Parse("garbage"), Marker, Automatic, 5000, Boot));
     }
 
     [Fact]
     public void InterruptedRestartIsFinishedAtOnce() =>
-        Assert.Equal(RestartStep.Start, PendingRestart.Next(Pending(), Marker + "\r\n", Automatic, 5000));
+        Assert.Equal(RestartStep.Start, PendingRestart.Next(Pending(), Marker + "\r\n", Automatic, 5000, Boot));
 
     [Fact]
     public void OperatorChangesEndThePendingRestart()
     {
         // The service deletes the marker on every start. A stop after that start came from someone else.
-        Assert.Equal(RestartStep.StartedSince, PendingRestart.Next(Pending(), null, Automatic, 5000));
-        Assert.Equal(RestartStep.StartedSince, PendingRestart.Next(Pending(), HealthPolicy.Seconds(Now + 1), Automatic, 5000));
-        Assert.Equal(RestartStep.Disabled, PendingRestart.Next(Pending(), Marker, Disabled, 5000));
-        Assert.Equal(RestartStep.Disabled, PendingRestart.Next(Pending() with { StartMode = Disabled }, Marker, Disabled, 5000));
-        Assert.Equal(RestartStep.StartModeChanged, PendingRestart.Next(Pending(), Marker, Manual, 5000));
-        Assert.Equal(RestartStep.Start, PendingRestart.Next(Pending() with { StartMode = Manual }, Marker, Manual, 5000));
-        Assert.Equal(RestartStep.Rebooted, PendingRestart.Next(Pending(), Marker, Automatic, 60));
+        Assert.Equal(RestartStep.StartedSince, PendingRestart.Next(Pending(), null, Automatic, 5000, Boot));
+        Assert.Equal(RestartStep.StartedSince, PendingRestart.Next(Pending(), HealthPolicy.Seconds(Now + 1), Automatic, 5000, Boot));
+        Assert.Equal(RestartStep.Disabled, PendingRestart.Next(Pending(), Marker, Disabled, 5000, Boot));
+        Assert.Equal(RestartStep.Disabled, PendingRestart.Next(Pending() with { StartMode = Disabled }, Marker, Disabled, 5000, Boot));
+        Assert.Equal(RestartStep.StartModeChanged, PendingRestart.Next(Pending(), Marker, Manual, 5000, Boot));
+        Assert.Equal(RestartStep.Start, PendingRestart.Next(Pending() with { StartMode = Manual }, Marker, Manual, 5000, Boot));
+        Assert.Equal(RestartStep.Rebooted, PendingRestart.Next(Pending(), Marker, Automatic, 60, Boot));
     }
 
     [Fact]
@@ -45,10 +107,10 @@ public class PendingRestartTests
         {
             var marker = Path.Combine(folder, "watchdog-restart");
             File.WriteAllText(marker, Marker);
-            Assert.Equal(RestartStep.Start, PendingRestart.Next(Pending(), File.ReadAllText(marker), Automatic, 5000));
+            Assert.Equal(RestartStep.Start, PendingRestart.Next(Pending(), File.ReadAllText(marker), Automatic, 5000, Boot));
             Assert.Equal(1, new RestartHistory(folder).Begin(DateTimeOffset.FromUnixTimeSeconds(Now + 5), 5_000_000));
             var left = File.Exists(marker) ? File.ReadAllText(marker) : null;
-            Assert.Equal(RestartStep.StartedSince, PendingRestart.Next(Pending(), left, Automatic, 5010));
+            Assert.Equal(RestartStep.StartedSince, PendingRestart.Next(Pending(), left, Automatic, 5010, Boot));
         }
         finally { Directory.Delete(folder, true); }
     }
@@ -62,18 +124,18 @@ public class PendingRestartTests
         for (long minute = 0; minute < 1440; minute++)
         {
             long uptime = 5000 + minute * 60 - minute % 2 * 2;
-            var step = PendingRestart.Next(pending, Marker, Automatic, uptime);
+            var step = PendingRestart.Next(pending, Marker, Automatic, uptime, Boot);
             if (step != RestartStep.Start) continue;
             minutes.Add(minute);
             pending = PendingRestart.Parse((pending with { Attempts = pending.Attempts + 1, LastUptime = uptime }).ToString())!;
         }
         Assert.Equal([0, 1, 3, 7, 15], minutes);
         Assert.Equal(PendingRestart.MaxStarts, minutes.Count);
-        Assert.Equal(RestartStep.Exhausted, PendingRestart.Next(pending, Marker, Automatic, 100_000));
+        Assert.Equal(RestartStep.Exhausted, PendingRestart.Next(pending, Marker, Automatic, 100_000, Boot));
         // The reported state is still readable and never starts again. An operator start still clears it.
         var reported = PendingRestart.Parse((pending with { Attempts = PendingRestart.MaxStarts + 1 }).ToString());
-        Assert.Equal(RestartStep.Exhausted, PendingRestart.Next(reported, Marker, Automatic, 200_000));
-        Assert.Equal(RestartStep.StartedSince, PendingRestart.Next(reported, null, Automatic, 200_000));
+        Assert.Equal(RestartStep.Exhausted, PendingRestart.Next(reported, Marker, Automatic, 200_000, Boot));
+        Assert.Equal(RestartStep.StartedSince, PendingRestart.Next(reported, null, Automatic, 200_000, Boot));
     }
 
     [Fact]
@@ -83,11 +145,12 @@ public class PendingRestartTests
         try
         {
             CultureInfo.CurrentCulture = new CultureInfo("ar-SA");
-            Assert.Equal("1800000000|2|3|5000", Pending(3).ToString());
+            Assert.Equal("1800000000|2|3|5000|0123456789abcdef0123456789abcdef", Pending(3).ToString());
         }
         finally { CultureInfo.CurrentCulture = previous; }
-        Assert.Equal(Pending(3), PendingRestart.Parse("1800000000|2|3|5000\r\n"));
-        foreach (var text in new[] { null, "", "1800000000", "0|2|3|5000", "1800000000|2|-1|5000", "1800000000|2|99|5000", "1800000000|2|3|x", "1800000000|2|3|5000|1" })
+        Assert.Equal(Pending(3), PendingRestart.Parse(Pending(3) + "\r\n"));
+        foreach (var text in new[] { null, "", "1800000000", "1800000000|2|3|5000", $"0|2|3|5000|{Boot:N}", $"1800000000|2|-1|5000|{Boot:N}",
+            $"1800000000|2|99|5000|{Boot:N}", $"1800000000|2|3|x|{Boot:N}", "1800000000|2|3|5000|1", $"1800000000|2|3|5000|{Guid.Empty:N}" })
             Assert.Null(PendingRestart.Parse(text));
     }
 
@@ -95,9 +158,10 @@ public class PendingRestartTests
     [InlineData(1061, false, true)] // Already stopping.
     [InlineData(1062, false, true)] // Already stopped.
     [InlineData(1061, true, false)] // Still running, the request was only refused.
-    [InlineData(1053, false, false)] // Accepted late by an unresponsive service.
+    [InlineData(1053, false, true)] // A timeout cannot establish ownership of the stop.
+    [InlineData(1053, true, false)]
     [InlineData(1115, true, true)] // Windows is shutting down.
-    [InlineData(-1, false, false)]
+    [InlineData(-1, false, true)]
     public void StopByAnotherPartyIsRecognized(int error, bool running, bool expected) =>
         Assert.Equal(expected, PendingRestart.StoppedElsewhere(error, running));
 }

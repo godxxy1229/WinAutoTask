@@ -87,15 +87,22 @@ public static class Planner
         a.Monitor && b.Monitor ? DisplayTargets.Overlap(a.Display, b.Display)
             : ConflictGroup(a) is { } group && group == ConflictGroup(b);
 
-    public static bool Overlap(Schedule a, Schedule b)
+    public static bool Overlap(Schedule a, Schedule b) => Overlap(a, b, null, null);
+
+    internal static bool Overlap(Schedule a, Schedule b, DateOnly[]? datesA, DateOnly[]? datesB)
     {
         if (a.Trigger == Trigger.Hotkey && b.Trigger == a.Trigger)
             return InputKeys.Chord(a.Hotkey).SequenceEqual(InputKeys.Chord(b.Hotkey));
         if (!a.Calendar || !b.Calendar)
             return a.Trigger == b.Trigger && a.Minutes == b.Minutes;
         if (a.Time != b.Time) return false;
+        if (a.OnlyDates || b.OnlyDates)
+        {
+            datesA ??= DateRules.Listed(a.Dates).ToArray();
+            datesB ??= DateRules.Listed(b.Dates).ToArray();
+            return a.OnlyDates ? ListedOverlap(a, datesA, b, datesB) : ListedOverlap(b, datesB, a, datesA);
+        }
         bool Both(DateOnly d) => Matches(a, d) && Matches(b, d) && DateRules.Eligible(a, d) && DateRules.Eligible(b, d);
-        if (a.OnlyDates || b.OnlyDates) return DateRules.Listed(a.OnlyDates ? a.Dates : b.Dates).Any(Both);
         if (a.Trigger == Trigger.Once) return Both(a.Start);
         if (b.Trigger == Trigger.Once) return Both(b.Start);
         if (a.Trigger == Trigger.Weekly && b.Trigger == Trigger.Weekly) return (a.Days & b.Days) != 0;
@@ -107,5 +114,22 @@ public static class Planner
         int x = a.Interval, y = b.Interval;
         while (y > 0) (x, y) = (y, x % y);
         return (a.Start.DayNumber - b.Start.DayNumber) % x == 0;
+    }
+
+    // The first list is an inclusion list. The second is either an inclusion list
+    // or holidays. A shared date still has to satisfy BOTH underlying triggers.
+    static bool ListedOverlap(Schedule a, DateOnly[] dates, Schedule b, DateOnly[] other)
+    {
+        if (dates.Length == 0 || b.OnlyDates &&
+            (other.Length == 0 || dates[^1] < other[0] || other[^1] < dates[0])) return false;
+        int j = 0;
+        foreach (var day in dates)
+        {
+            while (j < other.Length && other[j] < day) j++;
+            if (j == other.Length && b.OnlyDates) break;
+            if ((j < other.Length && other[j] == day) == b.OnlyDates && Matches(a, day) && Matches(b, day))
+                return true;
+        }
+        return false;
     }
 }

@@ -32,6 +32,24 @@ public static class DateRules
         return true;
     }
 
+    // Validate the stored representation directly. The caller can reuse the parsed dates
+    // for every conflict check in this batch without retaining them on the schedule.
+    internal static bool TryReadCanonical(string dates, out DateOnly[] days)
+    {
+        days = [];
+        if (dates.Length == 0) return true;
+        if (dates.Length > Limit * 11 - 1 || dates.Length % 11 != 10) return false;
+        days = new DateOnly[(dates.Length + 1) / 11];
+        for (int i = 0; i < days.Length; i++)
+        {
+            int offset = i * 11;
+            if (i > 0 && dates[offset - 1] != ',' ||
+                !ParseDay(dates.AsSpan(offset, 10), out days[i]) ||
+                i > 0 && days[i] <= days[i - 1]) return false;
+        }
+        return true;
+    }
+
     // The service accepts only this sorted representation. Avoid allocating a calendar per tick.
     internal static bool Contains(string dates, DateOnly day)
     {

@@ -30,6 +30,7 @@ internal sealed record PauseReport(PauseStep Step, string Text)
             PauseDelivery.NotSent => T("중지 요청을 보내지 못했습니다. 중지 여부를 확인할 수 없습니다. 서비스 연결을 확인한 뒤 다시 시도하세요."),
             _ => T("중지 여부를 확인할 수 없습니다. 연결되면 다시 확인합니다.") + reason
         });
+        if (Dashboard.MissingData(view)) return new(PauseStep.Unknown, T("중지 여부를 확인할 수 없습니다.") + reason);
         if (!view.Data.Paused) return new(PauseStep.NotDone, reply.Delivery switch
         {
             PauseDelivery.Accepted => T("중지 요청은 접수됐지만 지금은 자동화가 실행 중입니다. 다른 곳에서 재개했을 수 있습니다."),

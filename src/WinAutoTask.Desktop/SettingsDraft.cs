@@ -130,13 +130,14 @@ public partial class MainWindow
     }
     void DiscardSettings(object sender, RoutedEventArgs e)
     {
-        if (model != null) { savedSettings = null; AcceptSettings(model, SettingsForm.Of(model.Data)); }
+        if (HasData && model != null) { savedSettings = null; AcceptSettings(model, SettingsForm.Of(model.Data)); }
+        else if (savedSettings != null) { ShowSettingsForm(savedSettings); settingsConflicts = []; }
         ShowDraftState();
     }
     /// <summary>Takes the latest values for the conflicting fields and keeps the other changes in the draft.</summary>
     void TakeLatestSettings(object sender, RoutedEventArgs e)
     {
-        if (model == null || savedSettings == null) return;
+        if (!HasData || model == null || savedSettings == null) return;
         var latest = SettingsForm.Of(model.Data);
         var (merged, conflicts) = SettingsForm.Rebase(savedSettings, DraftSettings, latest);
         AcceptSettings(model, merged.Take(latest, conflicts));
@@ -151,6 +152,7 @@ public partial class MainWindow
             "\n" + T("저장하지 않으면 이 변경은 사라집니다.");
         if (Dialogs.Answer is { } answer) return answer(title + "\n" + text) ? DraftChoice.Save : DraftChoice.Keep;
         var dialog = Dialogs.Create(this, title, text, T("저장"), T("계속 편집"), DialogTone.Question);
+        dialog.PrimaryButton.IsEnabled = CanEdit;
         bool discard = false;
         var drop = new Button
         {

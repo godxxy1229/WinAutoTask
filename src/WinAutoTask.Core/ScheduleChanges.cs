@@ -38,7 +38,7 @@ public sealed record EnablePlan(Schedule[] Rules, int Changed, int Review, int C
 /// <summary>Pure planning. Only the reviewed version of the complete state is submitted to the service.</summary>
 public static class ScheduleChanges
 {
-    public static bool CanQuickEnable(Schedule rule) => !rule.Elevated && !rule.Force &&
+    public static bool CanQuickEnable(Schedule rule) => !rule.RequiresReview && !rule.Elevated && !rule.Force &&
         rule.Action is ActionKind.MonitorOn or ActionKind.MonitorOff or ActionKind.Notice or ActionKind.Volume or ActionKind.Sound;
 
     /// <summary>Reads a format 1 export. Problems with the whole file are thrown as InvalidDataException with a message for the user.</summary>
@@ -47,23 +47,66 @@ public static class ScheduleChanges
         using var document = Parse(() => JsonDocument.Parse(text,
             // A repeated member would silently replace the first one. A file must not mean two things.
             new JsonDocumentOptions { AllowDuplicateProperties = false, MaxDepth = Json.Options.MaxDepth }));
-        var cfg = Parse(() => Json.Read<Configuration>(text));
-        if (cfg.Format != 1 || cfg.Settings == null || cfg.Rules == null)
+        var cfg = Parse(() => document.RootElement.Deserialize<Configuration>(Json.Options));
+        if (cfg == null || cfg.Format != 1 || cfg.Settings == null || cfg.Rules == null)
             throw new InvalidDataException(T("WinAutoTask에서 내보낸 형식 1 JSON 파일이 아닙니다."));
         if (cfg.Rules.Length > 256) throw new InvalidDataException(T("예약은 256개, 시작 지연은 86,400초까지 가능합니다."));
         var rules = document.RootElement.GetProperty(nameof(Configuration.Rules));
-        return new(cfg.Rules.Select((r, i) =>
+        var lines = new ImportLine[cfg.Rules.Length];
+        int i = 0;
+        foreach (var item in rules.EnumerateArray())
         {
+            var r = cfg.Rules[i++];
             // A missing action would be deserialized as MonitorOff. Do not turn such a row on.
-            if (r == null || !rules[i].TryGetProperty(nameof(Schedule.Action), out _))
-                throw new InvalidDataException(T("{0}번 항목에 동작이 없습니다.", i + 1));
+            if (r == null || !item.TryGetProperty(nameof(Schedule.Action), out _))
+                throw new InvalidDataException(T("{0}번 항목에 동작이 없습니다.", i));
             // A temporary skip belongs to the PC that set it. Dates use the canonical sorted form, so "" and null compare equal.
             r = Portable(r);
-            if (DateRules.TryParse(r.Dates, out var dates)) r = r with { Dates = dates };
-            return Validation.Rule(r) is { } error
-                ? new ImportLine(i + 1, r.Name ?? "", T("변환 필요"), error)
-                : new ImportLine(i + 1, r.Name, T("적용 가능"), r.Enabled ? T("원본에서 켜짐") : T("원본에서 꺼짐"), r);
-        }).ToArray(), cfg.Settings);
+            if (r.RequiresReview) r = r with { Enabled = false };
+            if (r.CalendarDates == "") r = r with { Dates = "" };
+            var error = Validation.Rule(r);
+            if (error != null && r.CalendarDates is { Length: > 0 } input && DateRules.TryParse(input, out var dates))
+            {
+                r = r with { Dates = dates };
+                error = Validation.Rule(r);
+            }
+            if (error != null)
+                lines[i - 1] = new(i, r.Name ?? "", T("변환 필요"), error);
+            else if (ReviewReason(item, r) is { } reason)
+                lines[i - 1] = new(i, r.Name, T("변환 필요"), reason, r with { Enabled = false, RequiresReview = true })
+                    { RequiresReview = true };
+            else
+                lines[i - 1] = new(i, r.Name, T("적용 가능"), r.Enabled ? T("원본에서 켜짐") : T("원본에서 꺼짐"), r);
+        }
+        return new(lines, cfg.Settings);
+    }
+
+    // Older format-1 exports lack optional fields such as Display, Dates and OnlyDates.
+    // Check presence separately from validity: editor defaults are valid schedules too.
+    static string? ReviewReason(JsonElement item, Schedule rule)
+    {
+        List<string>? missing = null;
+        void Require(string name)
+        {
+            if (!item.TryGetProperty(name, out _)) (missing ??= []).Add(name);
+        }
+        Require(nameof(Schedule.Enabled));
+        Require(nameof(Schedule.Trigger));
+        if (rule.Calendar)
+        {
+            Require(nameof(Schedule.Start));
+            Require(nameof(Schedule.Time));
+        }
+        switch (rule.Trigger)
+        {
+            case Trigger.Weekly: Require(nameof(Schedule.Days)); break;
+            case Trigger.EveryNDays: Require(nameof(Schedule.Interval)); break;
+            case Trigger.AfterBoot:
+            case Trigger.Idle: Require(nameof(Schedule.Minutes)); break;
+            case Trigger.Hotkey: Require(nameof(Schedule.Hotkey)); break;
+        }
+        if (missing != null) return T("파일에 {0} 항목이 없습니다. 기본값을 사용했으니 편집에서 확인한 뒤 켜세요.", string.Join(", ", missing));
+        return rule.RequiresReview ? T("개별 편집에서 동작을 확인한 후 켜세요.") : null;
     }
 
     static TResult Parse<TResult>(Func<TResult> read)
@@ -78,6 +121,9 @@ public static class ScheduleChanges
     /// </summary>
     public static Schedule Portable(Schedule rule) => rule with { SkipUntil = null, Delay = null, PhysicalClick = false };
 
+    static Schedule Incoming(ImportLine line, Schedule rule) =>
+        Portable(rule) with { RequiresReview = rule.RequiresReview || line.RequiresReview };
+
     /// <summary>
     /// Points the schedules of a file at screens of this PC. A key is a screen ID from the file and its value a local screen ID.
     /// Only the target changes. The local screen still needs its own approval before anything runs.
@@ -91,29 +137,31 @@ public static class ScheduleChanges
         };
 
     // Already enabled schedules take precedence. Within an import, earlier rows win.
-    static ImportDisposition Decide(Schedule rule, bool requested, List<Schedule> enabled,
-        Preferences prefs, DateTimeOffset now, TimeZoneInfo zone, out string? reason)
+    static ImportDisposition Decide(Schedule rule, bool requested, Validation.Activations enabled,
+        DateTimeOffset now, TimeZoneInfo zone, out string? reason, ImportLine? line = null)
     {
         reason = null;
+        if (line is { RequiresReview: true })
+        {
+            reason = line.Message;
+            return ImportDisposition.Review;
+        }
         if (!CanQuickEnable(rule))
         {
             reason = T("개별 편집에서 동작을 확인한 후 켜세요.");
             return ImportDisposition.Review;
         }
         if (!requested) return ImportDisposition.Disabled;
-        reason = Validation.ActivationError(rule, prefs, enabled);
-        if (reason == null && rule.Calendar && !Planner.Next(rule, now, zone).Any())
-            reason = T("미래의 시각을 선택하세요.");
-        if (reason != null) return ImportDisposition.Conflict;
-        enabled.Add(rule);
-        return ImportDisposition.Enabled;
+        reason = enabled.TryAdd(rule, future: (now, zone));
+        return reason == null ? ImportDisposition.Enabled : ImportDisposition.Conflict;
     }
 
     public static EnablePlan Enable(State state, IEnumerable<Guid> ids, DateTimeOffset now, TimeZoneInfo zone)
     {
         var targets = ids.ToHashSet();
         var rules = state.Rules.ToArray();
-        var enabled = rules.Where(r => r.Enabled).ToList();
+        var enabled = new Validation.Activations(state.Settings);
+        foreach (var rule in rules) if (rule.Enabled) enabled.TryAdd(rule);
         int changed = 0, review = 0, conflicts = 0;
         string? firstConflict = null;
         for (int i = 0; i < rules.Length; i++)
@@ -121,7 +169,7 @@ public static class ScheduleChanges
             var rule = rules[i];
             if (rule.Enabled || !targets.Contains(rule.Id)) continue;
             var candidate = rule with { Enabled = true };
-            switch (Decide(candidate, true, enabled, state.Settings, now, zone, out var reason))
+            switch (Decide(candidate, true, enabled, now, zone, out var reason))
             {
                 case ImportDisposition.Enabled: rules[i] = candidate; changed++; break;
                 case ImportDisposition.Review: review++; break;
@@ -140,11 +188,11 @@ public static class ScheduleChanges
     {
         if (replace) return Replace(state, input, isJson, mode, applySettings, now, zone);
         var prefs = applySettings ? input.Settings : state.Settings;
-        var enabled = state.Rules.Where(r => r.Enabled).ToList();
+        var enabled = new Validation.Activations(prefs);
         var seen = state.Rules.Select(Identity).ToHashSet();
         List<ImportRow> rows = [];
         List<Schedule> added = [];
-        string? error = Validation.All(state.Rules, prefs);
+        string? error = Validation.All(state.Rules, prefs, enabled);
         foreach (var line in input.Lines)
         {
             // Valid TXT preferences are compared separately, not counted as rejected schedules.
@@ -166,13 +214,13 @@ public static class ScheduleChanges
                 continue;
             }
             bool requested = mode == ImportMode.EnableEligible || mode == ImportMode.Preserve && (!isJson || rule.Enabled);
-            var candidate = Portable(rule) with { Id = Guid.NewGuid(), Revision = 0, Enabled = true };
-            var status = Decide(candidate, requested, enabled, prefs, now, zone, out var reason);
+            var candidate = Incoming(line, rule) with { Id = Guid.NewGuid(), Revision = 0, Enabled = true };
+            var status = Decide(candidate, requested, enabled, now, zone, out var reason, line);
             if (status != ImportDisposition.Enabled) candidate = candidate with { Enabled = false };
             rows.Add(new(line, status, candidate, reason));
             added.Add(candidate);
         }
-        error ??= Validation.PreviewError([.. state.Rules, .. added], prefs);
+        error ??= Validation.PreviewError([.. state.Rules, .. added], prefs, state);
         return new([.. rows], [.. added], error);
     }
 
@@ -200,7 +248,7 @@ public static class ScheduleChanges
                 rows.Add(new(line, ImportDisposition.Excluded, null, null));
                 continue;
             }
-            var rule = Portable(raw);
+            var rule = Incoming(line, raw);
             var key = Identity(rule);
             if (firstLine.TryGetValue(key, out int first))
             {
@@ -263,35 +311,36 @@ public static class ScheduleChanges
             var rule = incoming[k].Rule;
             if (match[k] < 0) return rule with { Id = Guid.NewGuid(), Revision = 0 };
             var local = locals[match[k]];
-            return Identity(local) == Identity(rule) ? local with { Name = rule.Name, Start = rule.Start }
-                : rule with { Id = local.Id, Revision = local.Revision };
+            // Neither an exact match nor a name/action match constitutes an editor review.
+            bool review = local.RequiresReview || rule.RequiresReview;
+            return Identity(local) == Identity(rule) ? local with { Name = rule.Name, Start = rule.Start, RequiresReview = review }
+                : rule with { Id = local.Id, Revision = local.Revision, RequiresReview = review };
         }
 
         var results = new Schedule?[incoming.Count];
         var statuses = new ImportDisposition[incoming.Count];
         var reasons = new string?[incoming.Count];
-        var enabled = new List<Schedule>();
+        var enabled = new Validation.Activations(prefs);
         // Schedules that are on now and stay the same keep precedence over anything newly turned on.
         for (int k = 0; k < incoming.Count; k++)
         {
-            if (match[k] < 0 || locals[match[k]] is not { Enabled: true } local || !Requested(incoming[k].Rule) ||
+            if (incoming[k].Rule.RequiresReview || match[k] < 0 || locals[match[k]] is not { Enabled: true, RequiresReview: false } local || !Requested(incoming[k].Rule) ||
                 Identity(local) != Identity(incoming[k].Rule)) continue;
             var kept = Merge(k) with { Enabled = true };
             // The service accepts an enabled action that needs review only as the unchanged local record.
             if (!CanQuickEnable(kept) && kept != local) continue;
-            if (Validation.ActivationError(kept, prefs, enabled) is { } problem)
+            if (enabled.TryAdd(kept) is { } problem)
             {
                 (results[k], statuses[k], reasons[k]) = (kept with { Enabled = false }, ImportDisposition.Conflict, problem);
                 continue;
             }
-            enabled.Add(kept);
             (results[k], statuses[k]) = (kept, ImportDisposition.Enabled);
         }
         for (int k = 0; k < incoming.Count; k++)
         {
             if (results[k] != null) continue;
             var candidate = Merge(k) with { Enabled = true };
-            statuses[k] = Decide(candidate, Requested(incoming[k].Rule), enabled, prefs, now, zone, out reasons[k]);
+            statuses[k] = Decide(candidate, Requested(incoming[k].Rule), enabled, now, zone, out reasons[k], incoming[k].Line);
             results[k] = statuses[k] == ImportDisposition.Enabled ? candidate : candidate with { Enabled = false };
         }
 
@@ -303,13 +352,13 @@ public static class ScheduleChanges
             var change = before == null ? ImportChange.Add : before == after ? ImportChange.Unchanged : ImportChange.Update;
             bool held = Requested(incoming[k].Rule) && !after.Enabled;
             entries.Add(new(change, incoming[k].Line.Line, before, after, Fields(before, after),
-                held || change == ImportChange.Add ? reasons[k] : null, held));
+                held || change == ImportChange.Add || after.RequiresReview ? reasons[k] : null, held));
             rows.Add(new(incoming[k].Line, statuses[k], after, reasons[k]));
         }
         for (int i = 0; i < locals.Length; i++)
             if (!used[i]) entries.Add(new(ImportChange.Remove, 0, locals[i], null, ImportFields.None, null));
         var list = results.Select(r => r!).ToArray();
-        error ??= Validation.PreviewError(list, prefs);
+        error ??= Validation.PreviewError(list, prefs, state);
         return new([.. rows.OrderBy(r => r.Source.Line)], [.. entries.Where(e => e.Change == ImportChange.Add).Select(e => e.After!)],
             error, error == null ? list : null, new([.. entries]));
     }
@@ -329,7 +378,7 @@ public static class ScheduleChanges
     // What a schedule does and when. Local bookkeeping and the temporary skip are not part of it.
     static Schedule Plain(Schedule rule) => rule with
     {
-        Id = Guid.Empty, Enabled = false, Revision = 0, Name = "", SkipUntil = null, Delay = null, PhysicalClick = false, Dates = rule.Dates
+        Id = Guid.Empty, Enabled = false, RequiresReview = false, Revision = 0, Name = "", SkipUntil = null, Delay = null, PhysicalClick = false, Dates = rule.Dates
     };
     // The start date of a weekly schedule does not make it a different schedule.
     static Schedule Identity(Schedule rule) => Plain(rule) with { Start = rule.Trigger == Trigger.Weekly ? DateOnly.MinValue : rule.Start };

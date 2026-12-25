@@ -178,6 +178,10 @@ partial class Program
         var real = new Dashboard(Make(fresh, edit: false, issues: [I18n.T("운영자 확인 필요")], diag: Mode("NeedsOperator", detail)));
         if (real.Warnings is not [var only] || only != detail) throw new Exception("uncertain pause record not shown exactly once: " + string.Join(" | ", real.Warnings));
         if (real.Next?.Key != "access") throw new Exception("read-only next step missing beside a real fault");
+        Expect(Make(fresh, edit: false, diag: Mode("NeedsOperator", detail)) with { DataUnavailable = true },
+            "diagnostics", "read-only with confirmed storage failure");
+        Expect(Make(fresh, diag: Mode("Recovering", "")), "diagnostics", "legacy operator placeholder");
+        Expect(Make(fresh with { Version = 1 }, diag: Mode("NeedsOperator", detail)), null, "loaded pause record awaiting an operator");
         // The same clock fault from issues and diagnostics is shown once and is never hidden.
         string clock = I18n.T("시계 역행 · 기존 시각까지 대기");
         if (new Dashboard(Make(paused, issues: [clock, clock], diag: Mode("NeedsOperator", clock), clock: true)).Warnings is not [var c] || c != clock)
@@ -563,6 +567,7 @@ partial class Program
         CheckFirstRun(w);
         CheckHealthNotice(w);
         await CheckUpgradeHome(w);
+        await CheckReviewAndRecovery(w);
         await CheckPractice(w);
         await CheckResume(w, true);
         await CheckEditor();

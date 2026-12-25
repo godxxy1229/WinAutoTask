@@ -9,9 +9,12 @@ public sealed partial class Store
     // The coordinator has drained backups and closed SQLite. One durable intent
     // covers every rename, including a second interruption while rolling back.
     // Hash only during a restore, never on a normal open or a scheduling tick.
-    sealed record RestoreIntent(Guid Id, string?[] Original, string Replacement);
+    // Version 1 stages already contain the merged claims or disabled rules.
+    // Missing Version denotes the beta.23 digest-only protocol.
+    sealed record RestoreIntent(Guid Id, string?[] Original, string Replacement, int Version = 0);
     static readonly string[] DatabaseFiles = ["state.db", "state.db-wal", "state.db-shm", "state.db-journal"];
     string RestorePending => Path.Combine(root, "restore.pending");
+    string RestoreReview => Path.Combine(root, "restore.review");
     string RestoreStage(Guid id) => Path.Combine(root, $"restore-{id:N}.tmp");
     string RestoreCopy(Guid id) => Path.Combine(root, $"before-restore-{id:N}");
 
@@ -38,7 +41,7 @@ public sealed partial class Store
     internal void BeginRestore(Guid id)
     {
         var stage = RestoreStage(id);
-        var intent = new RestoreIntent(id, DatabaseDigests(root), Digest(stage) ?? throw new InvalidDataException());
+        var intent = new RestoreIntent(id, DatabaseDigests(root), Digest(stage) ?? throw new InvalidDataException(), Version: 1);
         var saved = Directory.CreateDirectory(RestoreCopy(id));
         if (saved.Attributes.HasFlag(FileAttributes.ReparsePoint) || saved.EnumerateFileSystemInfos().Any())
             throw new InvalidDataException("Unexpected restore directory");
@@ -85,7 +88,7 @@ public sealed partial class Store
         }
         if (new FileInfo(RestorePending).Length > 1024) throw new InvalidDataException("Invalid restore intent");
         var intent = Json.Read<RestoreIntent>(File.ReadAllText(RestorePending));
-        if (intent.Id == Guid.Empty || publishing != null && publishing != intent.Id ||
+        if (intent.Version is not (0 or 1) || intent.Id == Guid.Empty || publishing != null && publishing != intent.Id ||
             intent.Original?.Length != DatabaseFiles.Length || intent.Replacement is not { Length: 64 })
             throw new InvalidDataException("Invalid restore intent");
         var saved = RestoreCopy(intent.Id);
@@ -100,10 +103,14 @@ public sealed partial class Store
         {
             if (!moved.SequenceEqual(intent.Original) || live.Skip(1).Any(hash => hash != null))
                 throw new InvalidDataException("Incomplete restore");
-            File.Delete(RestorePending);
+            // A legacy digest says nothing about claims made since the backup.
+            // Atomically hand off to Load before SQLite can change the digest.
+            if (intent.Version == 0) File.Move(RestorePending, RestoreReview);
+            else File.Delete(RestorePending);
             unsaved.Clear();
             if (moved.All(hash => hash == null)) RemoveEmptyRestoreDirectory(saved);
-            PruneRestoreCopies(moved[0] != null ? saved : null);
+            // A matching digest proves the rename, not that SQLite can load
+            // the profile. Only a successful open may retire a previous copy.
             return true;
         }
         if (publishing != null) throw new InvalidDataException("Restore stage changed");

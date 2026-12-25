@@ -76,8 +76,13 @@ internal sealed class EditMerge
 
     // The editor trims text and resets hidden controls. Neither is an edit by the operator.
     // A switch, however, opens with Enabled already checked, so always read that choice.
-    internal static Schedule Intent(Schedule source, Schedule shown, Schedule saved) =>
-        Apply(source, saved, Difference(shown, saved, false) | EditPart.Enabled);
+    internal static Schedule Intent(Schedule source, Schedule shown, Schedule saved)
+    {
+        var result = Apply(source, saved, Difference(shown, saved, false) | EditPart.Enabled);
+        if (saved.RequiresReview && !result.RequiresReview) return result with { RequiresReview = true, Delay = null };
+        return source.RequiresReview && saved.Enabled && !saved.RequiresReview
+            ? result with { RequiresReview = false, Delay = null } : result;
+    }
 
     internal Schedule? Resolve(EditPart takeMine, EditPart keepCurrent)
     {
@@ -85,7 +90,13 @@ internal sealed class EditMerge
         if (Current == null) return copy ?? Mine;
         var parts = MineChanged & (~Conflicts | takeMine);
         if (WholeCondition && parts.HasFlag(EditPart.Condition)) parts |= Timing;
-        return Apply(Current, Mine, parts);
+        var result = Apply(Current, Mine, parts);
+        // Consent covers only the draft the editor showed. A new draft or changed timing/action
+        // keeps the flag so validation sends an attempted enable back through the editor.
+        if (result.RequiresReview && Before is { RequiresReview: true } && Mine.Enabled && !Mine.RequiresReview &&
+            parts.HasFlag(EditPart.Enabled) && (Difference(result, Mine, false) & (Timing | EditPart.Action)) == 0)
+            result = result with { RequiresReview = false };
+        return result;
     }
 
     internal EditPart Changes(Schedule result) => Current == null ? EditPart.None : Difference(Current, result, WholeCondition);

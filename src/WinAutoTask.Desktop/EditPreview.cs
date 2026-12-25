@@ -58,7 +58,7 @@ internal sealed record EditPreview(string Text, DateTimeOffset? Deadline, bool E
             }
             if (timing)
             {
-                var rules = EditMerge.Replace(state, result).Where(r => Readiness.Eligible(r, view));
+                var rules = EditMerge.Replace(state, result).Where(r => Readiness.Eligible(r, view) && Readiness.Of(r, view) != RunBlock.Screen);
                 var preview = ResumePreview.Create(rules, from, TimeZoneInfo.Local, ready);
                 if (preview.First is { } first)
                 {

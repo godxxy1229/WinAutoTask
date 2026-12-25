@@ -183,7 +183,7 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log, SetupMachine
         // Startup policy was already restored. A later manual disable or stop takes precedence
         // over the previous snapshot. Only an outstanding start can carry across another repair.
         var policy = machine.CapturePolicy();
-        if (saved is { Step: RegistrationStep.Start } && saved.Start == policy.Start && saved.ShouldStart)
+        if (saved is { Step: RegistrationStep.Start } && RetryStart(saved, policy))
             policy = policy with { WasRunning = true };
         policy.Save(layout.DataRoot);
         return policy;
@@ -191,6 +191,16 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log, SetupMachine
 
     ServicePolicy PreviousPolicy(SetupBackup backup) =>
         ServicePolicy.Read(backup.Directory) ?? ServicePolicy.Read(layout.DataRoot) ?? ServicePolicy.Default();
+
+    bool RetryStart(ServicePolicy saved, ServicePolicy current)
+    {
+        if (!saved.ShouldStart || current.WasRunning || current.Start != saved.Start) return false;
+        // A legacy retry has no baseline. Never infer that a stopped service failed to
+        // start merely from the absence of a running process or an unchanged start type.
+        if (saved.BeforeStart != null && saved.BeforeStart == StartupStamp.Read(layout)) return true;
+        log.Write("Previous service start cannot be retried safely. Leaving the service stopped. Check the service log and start it manually if needed.");
+        return false;
+    }
 
     void RecoverRegistration(ServicePolicy policy)
     {
@@ -214,14 +224,15 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log, SetupMachine
             bool start = policy.ShouldStart;
             if (policy.Step == RegistrationStep.RestorePolicy)
             {
+                // Capture before SCM can start the service, including a queued recovery.
+                var stamp = start ? StartupStamp.Read(layout) : null;
                 machine.RestorePolicy(policy);
-                if (start) (policy with { Step = RegistrationStep.Start }).Save(layout.DataRoot);
+                if (start) (policy with { Step = RegistrationStep.Start, BeforeStart = stamp }).Save(layout.DataRoot);
             }
             else
             {
                 // Never reapply the old startup type on a start-only retry.
-                var current = machine.CapturePolicy();
-                start = start && policy.Start == current.Start && !current.WasRunning;
+                start = RetryStart(policy, machine.CapturePolicy());
             }
             if (start) StartAndNote();
             if (service != "starting")

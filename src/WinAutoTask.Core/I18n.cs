@@ -56,6 +56,7 @@ public static class I18n
         var v=response.View;
         return response with {
             Error=response.Error is {} error?Text(error):null,
+            Alert=response.Alert is {} alert?Text(alert):null,
             View=v==null?null:v with{
                 Issues=v.Issues.Select(Text).ToArray(),
                 AgentError=v.AgentError is {} msg?Text(msg):null,

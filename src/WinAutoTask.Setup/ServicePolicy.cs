@@ -8,12 +8,30 @@ internal enum RegistrationStep { RestorePolicy, Start, TasksOnly }
 // Only NONE and RESTART. Setup never imports a command line or a reboot action from disk.
 internal readonly record struct RecoveryAction(bool Restart, uint Delay);
 
+// Even the old service restored by rollback appends "start" to service.log and rewrites
+// failures on startup. A clean stop removes "running", but leaves both changes in place.
+// Compare for equality, not ordering: the clock can go back, and the log can rotate.
+internal sealed record StartupStamp(long HistoryWrite, long LogWrite, long LogBytes)
+{
+    internal static StartupStamp? Read(SetupLayout layout)
+    {
+        try
+        {
+            var history = new FileInfo(Path.Combine(layout.DataDirectory, "failures"));
+            var log = new FileInfo(Path.Combine(layout.DataDirectory, "service.log"));
+            return new(history.LastWriteTimeUtc.Ticks, log.LastWriteTimeUtc.Ticks, log.Exists ? log.Length : 0);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
+}
+
 internal sealed record ServicePolicy(ServiceStart Start, bool WasRunning, uint ResetSeconds,
     bool OnNonCrash, RecoveryAction[] Actions)
 {
     // Only the registration marker can advance past RestorePolicy. A backup always contains
     // the state from before setup, even when it follows a failed registration recovery.
     public RegistrationStep Step { get; init; }
+    public StartupStamp? BeforeStart { get; init; }
 
     // Older backups record service presence only. Their rollback always started the previous service.
     internal static ServicePolicy Default(bool running = true) => new(ServiceStart.Automatic, running,
