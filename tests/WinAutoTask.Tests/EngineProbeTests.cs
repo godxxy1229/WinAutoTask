@@ -84,6 +84,9 @@ public sealed class EngineProbeTests : IDisposable
     [InlineData(6, "state=protected mode=NeedsOperator paused=True agent=False", true, "protected")]
     [InlineData(6, "state=protected mode=NeedsOperator paused=False agent=False", false, "protected-not-paused")]
     [InlineData(4, "", false, "unreadable")]
+    [InlineData(4, PausedLine + "state=normal mode=Normal paused=False agent=False", false, "unreadable")]
+    [InlineData(4, "state=paused mode=Normal paused=False paused=True agent=False", false, "unreadable")]
+    [InlineData(4, "state=paused mode=Normal paused=True state=normal agent=False", false, "unreadable")]
     [InlineData(4, "state=normal mode=Normal paused=True agent=False", false, "unreadable")]
     [InlineData(0, "state=normal mode=Normal paused=False agent=False", false, "code-0")]
     [InlineData(3, "", false, "code-3")]
@@ -170,6 +173,47 @@ public sealed class EngineProbeTests : IDisposable
     [InlineData(TaskState.Queued, 0x41325, false)]
     public void The_task_result_counts_only_after_the_run(TaskState state, int result, bool finished) =>
         Assert.Equal(finished, SystemProbe.Finished(state, result));
+
+    [Fact]
+    public void Initial_zero_cannot_hide_the_final_system_probe_result()
+    {
+        Assert.Null(SystemProbe.Observe(TaskState.Running, 0, () => throw new InvalidOperationException()));
+        Assert.Null(SystemProbe.Observe(TaskState.Ready, 0, () => ""));
+        Assert.Null(SystemProbe.Observe(TaskState.Ready, 0, () => PausedLine));
+        Assert.Null(SystemProbe.Observe(TaskState.Ready, 4, () => throw new IOException("sharing", unchecked((int)0x80070020))));
+        var completed = SystemProbe.Observe(TaskState.Ready, 4, () => PausedLine);
+        Assert.NotNull(completed);
+        Assert.True(new Script(completed.Value).Confirm().Confirmed);
+    }
+
+    [Theory]
+    [InlineData(4, PausedLine)]
+    [InlineData(6, "state=protected mode=NeedsOperator paused=True agent=False")]
+    public void Inconsistent_result_must_settle_within_the_same_run(int code, string line)
+    {
+        Assert.Null(SystemProbe.Observe(TaskState.Ready, 0, () => line));
+        Assert.True(new Script(SystemProbe.Observe(TaskState.Ready, code, () => line)!.Value).Confirm().Confirmed);
+        var stuck = SystemProbe.Observe(TaskState.Ready, 0, () => line, deadline: true);
+        Assert.NotNull(stuck);
+        var check = new Script(stuck.Value, new(4, PausedLine)).Confirm();
+        Assert.False(check.Confirmed);
+        Assert.Equal(1, check.Attempts);
+    }
+
+    [Theory]
+    [InlineData(0, "state=normal mode=Normal paused=False agent=False")]
+    [InlineData(0, "state=resume-held mode=Normal paused=True agent=False")]
+    [InlineData(4, "state=normal mode=Normal paused=False agent=False")]
+    [InlineData(6, "state=protected mode=Recovering paused=False agent=False")]
+    [InlineData(3, "")]
+    public void Unpaused_or_rejected_system_answers_still_fail_immediately(int code, string output)
+    {
+        var completed = SystemProbe.Observe(TaskState.Ready, code, () => output);
+        Assert.NotNull(completed);
+        var check = new Script(completed.Value).Confirm();
+        Assert.False(check.Confirmed);
+        Assert.Equal(1, check.Attempts);
+    }
 
     [Theory]
     [InlineData("SetupCheck-0123456789abcdef0123456789abcdef", SystemProbe.Author, true)]

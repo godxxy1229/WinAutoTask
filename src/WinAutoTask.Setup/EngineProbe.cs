@@ -87,8 +87,16 @@ internal static class EngineProbe
     }
 
     /// <summary>The exit code and the printed line must agree.</summary>
-    static bool IsPaused(string output, string state) => output.Split('\n').Any(line =>
-        line.StartsWith("state=" + state + " ", StringComparison.Ordinal) && line.Contains(" paused=True ", StringComparison.Ordinal));
+    internal static bool IsPaused(string output, string state)
+    {
+        var line = output.TrimEnd('\r', '\n');
+        if (line.AsSpan().ContainsAny('\r', '\n', '\t')) return false;
+        var fields = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return fields is [var first, ..] && first == "state=" + state &&
+            fields.Count(f => f.StartsWith("state=", StringComparison.Ordinal)) == 1 &&
+            fields.Count(f => f.StartsWith("paused=", StringComparison.Ordinal)) == 1 &&
+            line.Contains(" paused=True ", StringComparison.Ordinal);
+    }
 
     internal static ProbeRun RunAsCaller(SetupLayout layout, TimeSpan limit) => RunProcess(new ProcessStartInfo(layout.ServiceExe, Arguments)
     {

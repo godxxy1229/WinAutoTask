@@ -51,6 +51,28 @@ internal static class SystemProbe
     internal static bool Finished(TaskState state, int result) =>
         state == TaskState.Ready && result is not (ResultRunning or ResultNotRun or ResultQueued);
 
+    // Registered task state, exit code and the redirected line are sampled
+    // separately. A newly launched task can look Ready before the exit code
+    // is published. Poll this same instance, never launch a second action here.
+    internal static ProbeRun? Observe(TaskState state, int result, Func<string> read, bool deadline = false)
+    {
+        if (!Finished(state, result)) return null;
+        string line;
+        try { line = read(); }
+        catch (IOException e) when ((e.HResult & 0xffff) is 32 or 33) { return null; }
+        // Strict code zero is an active engine, never a successful install.
+        // An empty file or a different state with zero is an incomplete sample.
+        if (result == 0)
+        {
+            if (string.IsNullOrWhiteSpace(line)) return null;
+            // If the line and the exit code never converge, return a definitive
+            // refusal. An actual active response is refused immediately.
+            if (!deadline && (EngineProbe.IsPaused(line, "paused") || EngineProbe.IsPaused(line, "protected") ||
+                line.TrimEnd('\r', '\n') == "state=disconnected")) return null;
+        }
+        return new ProbeRun(result, line);
+    }
+
     internal static ProbeRun Run(SetupLayout layout, TimeSpan limit)
     {
         var watch = Stopwatch.StartNew();
@@ -68,11 +90,14 @@ internal static class SystemProbe
         try
         {
             owner = task.Run();
+            string Read() => ReadOutput(OutputFile(layout, id));
             while (true)
             {
-                int result = task.LastTaskResult;
-                if (Finished(task.State, result)) return new(result, ReadOutput(OutputFile(layout, id)));
-                if (watch.Elapsed >= limit)
+                bool deadline = watch.Elapsed >= limit;
+                var state = task.State;
+                if (state == TaskState.Ready && Observe(state, task.LastTaskResult, Read, deadline) is { } completed)
+                    return completed;
+                if (deadline)
                 {
                     task.Stop();
                     return new(null, "");
@@ -85,8 +110,11 @@ internal static class SystemProbe
             // The answer above stays valid. The next setup or uninstall removes a check that could not be deleted.
             try { folder.DeleteTask(name, false); }
             catch (Exception e) when (IsCleanupFailure(e)) { }
-            finally { owner.Dispose(); }
-            DeleteOutput(OutputFile(layout, id));
+            finally
+            {
+                try { owner.Dispose(); }
+                finally { DeleteOutput(OutputFile(layout, id)); }
+            }
         }
     }
 
