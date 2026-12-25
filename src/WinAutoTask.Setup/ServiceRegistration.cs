@@ -205,17 +205,22 @@ public static class ServiceRegistration
         }
         var watch = Stopwatch.StartNew();
         SafeProcessHandle? process = null;
+        uint waitForPid = 0;
         int State()
         {
             var status = Query(service);
             // Hold the process itself before asking it to exit. A PID can be reused after Stopped.
-            if (process == null && status.CurrentState != StateStopped && status.ProcessId != 0)
+            if (process == null && waitForPid == 0 && status.CurrentState != StateStopped && status.ProcessId != 0)
             {
                 process = Native.OpenProcess(0x100000, false, status.ProcessId); // SYNCHRONIZE
                 if (process.IsInvalid)
                 {
-                    if (Marshal.GetLastWin32Error() != 87) throw Fail("Open service process");
-                    process.Dispose(); // Already exited.
+                    // An S4U installer can control the service but lack SYNCHRONIZE on
+                    // the SYSTEM process. Never request broader access or skip the exit check.
+                    int error = Marshal.GetLastWin32Error();
+                    if (error == 5) waitForPid = status.ProcessId;
+                    else if (error != 87) throw Fail("Open service process");
+                    process.Dispose();
                     process = null;
                 }
             }
@@ -226,16 +231,47 @@ public static class ServiceRegistration
             var plain = new Native.ServiceStatus();
             return Native.ControlService(service, ControlStop, ref plain) ? 0 : Marshal.GetLastWin32Error();
         }
-        bool Exited(TimeSpan left) => process == null || (Native.WaitForSingleObject(process, (uint)left.TotalMilliseconds) switch
+        bool Exited(TimeSpan left)
         {
-            0 => true, 258 => false, _ => throw Fail("Wait for service process")
-        });
+            if (waitForPid != 0)
+                return WaitForPidExit(timeout, () => IsPresent(waitForPid), () => watch.Elapsed, Thread.Sleep);
+            return process == null || (Native.WaitForSingleObject(process, (uint)left.TotalMilliseconds) switch
+            {
+                0 => true, 258 => false, _ => throw Fail("Wait for service process")
+            });
+        }
         try
         {
             WaitForStop(timeout, State, Stop, Exited, () => watch.Elapsed, Thread.Sleep);
             return true;
         }
         finally { process?.Dispose(); }
+    }
+
+    // Only used after SCM reports Stopped and access to the original handle was denied.
+    // A reused PID delays the upgrade or times it out. We never control a process by PID.
+    internal static bool IsPresent(uint pid)
+    {
+        var processes = Process.GetProcesses();
+        try
+        {
+            if (!processes.Any(p => p.Id == Environment.ProcessId))
+                throw new InvalidOperationException("Cannot verify service process exit.");
+            return processes.Any(p => p.Id == pid);
+        }
+        finally { foreach (var p in processes) p.Dispose(); }
+    }
+
+    internal static bool WaitForPidExit(TimeSpan timeout, Func<bool> present, Func<TimeSpan> elapsed, Action<TimeSpan> wait)
+    {
+        var interval = TimeSpan.FromMilliseconds(250);
+        while (present())
+        {
+            var left = timeout - elapsed();
+            if (left <= TimeSpan.Zero) return false;
+            wait(left < interval ? left : interval);
+        }
+        return true;
     }
 
     internal static void WaitForStop(TimeSpan timeout, Func<int> query, Func<int> stop, Func<TimeSpan, bool> exited,

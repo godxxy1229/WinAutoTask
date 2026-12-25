@@ -50,6 +50,23 @@ public sealed class SetupTimingTests
             () => 4, () => 5, _ => true, () => TimeSpan.Zero, _ => { })).NativeErrorCode);
     }
 
+    [Fact]
+    public void BatchInstallerWithoutProcessAccessStillRequiresExitWithinOriginalStopBudget()
+    {
+        Assert.True(ServiceRegistration.IsPresent((uint)Environment.ProcessId));
+        Assert.False(ServiceRegistration.IsPresent(uint.MaxValue));
+        var elapsed = TimeSpan.FromSeconds(4);
+        var timeout = TimeSpan.FromMilliseconds(4650);
+        Assert.True(ServiceRegistration.WaitForPidExit(timeout, () => elapsed.TotalMilliseconds < 4500,
+            () => elapsed, delay => elapsed += delay));
+        Assert.Equal(4500, elapsed.TotalMilliseconds);
+        Assert.False(ServiceRegistration.WaitForPidExit(timeout, () => true,
+            () => elapsed, delay => elapsed += delay));
+        Assert.Equal(timeout, elapsed);
+        Assert.Throws<InvalidOperationException>(() => ServiceRegistration.WaitForPidExit(timeout,
+            () => throw new InvalidOperationException(), () => elapsed, delay => elapsed += delay));
+    }
+
     static readonly DateTime Now = new(2028, 6, 1, 12, 0, 0, DateTimeKind.Utc);
 
     [Theory]
