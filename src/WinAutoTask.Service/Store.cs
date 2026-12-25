@@ -36,9 +36,23 @@ public sealed partial class Store : IDisposable
     internal bool RetryOpen { get; private set; }
     int unavailableOpens;
     internal bool DiskFull { get; private set; }
-    internal void OpenOrDiagnose(DateTimeOffset now,long ticks,bool diagnostic=true)
+    internal Exception? OpenOrDiagnose(DateTimeOffset now,long ticks,bool diagnostic=true)
     {
-        try { Load(now,ticks); Unavailable=RetryOpen=DiskFull=false; unavailableOpens=0; }
+        var path = Path.Combine(root, "state.db");
+        try
+        {
+            // A pending swap may need to move the main file back before it can be pinned.
+            bool recovered = RecoverRestore();
+            // Only the first open may initialize a profile. Pin the live file against
+            // deletion while Load checks its presence and selects the SQLite open mode.
+            bool allowCreate = unavailableOpens == 0 && !recovered;
+            using var live = allowCreate ? null : File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+            if (live is { Length: 0 }) throw new InvalidDataException("Missing live database");
+            Load(now, ticks, allowCreate);
+            Unavailable=RetryOpen=DiskFull=false;
+            unavailableOpens=0;
+            return null;
+        }
         catch (Exception e) when (diagnostic && e is SqliteException or IOException or UnauthorizedAccessException or InvalidDataException or System.Text.Json.JsonException or ArgumentException or OverflowException or NullReferenceException)
         {
             db?.Dispose();
@@ -46,26 +60,42 @@ public sealed partial class Store : IDisposable
             Checkpoint=null;
             Unavailable=true;
             DiskFull=e is SqliteException { SqliteErrorCode: 13 } || PipeFaults.Classify(e)==PipeFault.DiskFull;
-            RetryOpen=DiskFull || e is SqliteException { SqliteErrorCode: 5 or 6 } ||
-                // Windows SQLite can translate a short exclusive file lock to
-                // CANTOPEN. Only retry an existing database, with a finite budget.
-                e is SqliteException { SqliteErrorCode: 14 } && File.Exists(Path.Combine(root,"state.db")) && ++unavailableOpens <= 4 ||
-                e is IOException { HResult: unchecked((int)0x80070020) or unchecked((int)0x80070021) };
-            Audit.Log("Store open failed "+e.GetType().Name);
+            // Windows SQLite can report an exclusive lock as CANTOPEN. The
+            // coordinator spaces out retries, including repeated sharing violations.
+            RetryOpen = (DiskFull || StorageErrors.RetryOpen(e)) && HasRecoverySource();
+            if (++unavailableOpens == 1 || !RetryOpen) Audit.Log("Store open failed "+e.GetType().Name);
+            return e;
         }
     }
-    void Load(DateTimeOffset now,long ticks)
+    // During rollback the main file is restored last. A lock on a sidecar
+    // can leave only the intent in the live directory until the next probe.
+    bool HasRecoverySource() => File.Exists(Path.Combine(root, "state.db")) || File.Exists(RestorePending);
+
+    void Load(DateTimeOffset now, long ticks, bool allowCreate = false)
     {
         editCache = null;
         var path = Path.Combine(root, "state.db");
-        bool PriorData() => Directory.EnumerateFiles(root, "snapshot-*.bak").Any(IsSnapshot) ||
+        bool PriorData() => RestorePause || Directory.EnumerateFiles(root, "snapshot-*.bak").Any(IsSnapshot) ||
             File.Exists(path + "-wal") || File.Exists(path + "-journal") || File.Exists(path + "-shm");
         bool exists = File.Exists(path);
-        if ((!exists || new FileInfo(path).Length == 0) && PriorData())
+        bool fresh = !exists || new FileInfo(path).Length == 0;
+        if (fresh && (!allowCreate || PriorData()))
             throw new InvalidDataException("Missing live database");
         db = Open(path, exists ? SqliteOpenMode.ReadWrite : SqliteOpenMode.ReadWriteCreate);
         if ((long)Scalar("PRAGMA user_version")! > 1 || (string?)Scalar("PRAGMA quick_check") != "ok")
             throw new InvalidDataException("Unsupported or damaged database");
+        // Check ownership before changing journal mode or migrating older profiles.
+        // A valid SQLite file alone is not evidence of a WinAutoTask profile.
+        string? raw = null;
+        if (!fresh || (long)Scalar("PRAGMA page_count")! != 0)
+        {
+            if (Scalar("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta' COLLATE NOCASE") == null)
+                throw new InvalidDataException("Missing profile metadata");
+            raw = Get("state") ?? throw new InvalidDataException("Missing configuration");
+        }
+        var profile = raw == null ? new State() : Json.Read<State>(raw);
+        if (profile.Settings == null || profile.Rules == null || profile.VerifiedDisplays == null ||
+            Validation.All(profile.Rules, profile.Settings) != null) throw new InvalidDataException("Invalid state");
         Sql("""
             PRAGMA journal_mode=WAL;
             PRAGMA synchronous=FULL;
@@ -79,17 +109,12 @@ public sealed partial class Store : IDisposable
             CREATE TABLE IF NOT EXISTS edits(id TEXT PRIMARY KEY,at INTEGER NOT NULL,kind INTEGER NOT NULL);
             PRAGMA user_version=1;
             """);
-        var raw = Get("state");
-        if (raw == null && Directory.EnumerateFiles(root, "snapshot-*.bak").Any(IsSnapshot))
-            throw new InvalidDataException("Missing configuration");
         ClockReview = Get("clock-review") == "1";
         LastRecovery = long.TryParse(Get("recovery"), out var last) ? DateTimeOffset.FromUnixTimeMilliseconds(last) : null;
         LastDisplayRecovery = long.TryParse(Get("display-recovery"), out var display) ? DateTimeOffset.FromUnixTimeMilliseconds(display) : null;
         ReplacedAt = long.TryParse(Get("replaced-at"), out var replaced) ? DateTimeOffset.FromUnixTimeMilliseconds(replaced) : null;
-        Current = raw == null ? new State() : Json.Read<State>(raw);
-        if (Current.Settings == null || Current.Rules == null || Current.VerifiedDisplays == null ||
-            Validation.All(Current.Rules, Current.Settings) != null) throw new InvalidDataException("Invalid state");
-        if (long.TryParse(Get("cursor"), out var ts)) Checkpoint = DateTimeOffset.FromUnixTimeMilliseconds(ts);
+        Current = profile;
+        Checkpoint = long.TryParse(Get("cursor"), out var ts) ? DateTimeOffset.FromUnixTimeMilliseconds(ts) : null;
         var estimate = (now - TimeSpan.FromMilliseconds(ticks)).ToUnixTimeSeconds();
         bool knownBoot = long.TryParse(Get("boot"), out long prev);
         bool sameBoot = knownBoot && Math.Abs((double)prev - estimate) < 120;
@@ -108,6 +133,7 @@ public sealed partial class Store : IDisposable
         bool present = File.Exists(marker);
         var flag = present && new FileInfo(marker).Length <= 7 ? File.ReadAllBytes(marker) : [];
         bool installation = flag.AsSpan().SequenceEqual("install"u8);
+        bool restoring = flag.AsSpan().SequenceEqual("restore"u8);
         bool priorAlert = Get("uncertain") == "1";
         // Beta 1/2 recorded a normal upgrade as a mismatch. An already paused,
         // empty profile has no scheduled actions to review after reinstalling.
@@ -116,15 +142,20 @@ public sealed partial class Store : IDisposable
             Put("uncertain","0");
             priorAlert = false;
         }
-        Uncertain = priorAlert || (!installation && ((present && flag is not [1]) ||
+        Uncertain = priorAlert || (!installation && !restoring && ((present && flag is not [1]) ||
             (raw != null && present != Current.Paused)));
         if (Uncertain) Put("uncertain", "1");
-        var beforeInstall = installation && raw != null && !Uncertain
-            ? Current.Until != null ? "timed" : Current.Paused ? "paused" : "running"
-            : null;
-        if (raw == null || Uncertain || installation) Save(Current with { Paused = true, Until = null });
-        BeforeInstall = beforeInstall;
-        if (Current.Paused) MarkPaused();
+        // A repair can write "install" again before anyone has seen the first pause.
+        // Commit its original meaning together with the pause, before consuming the marker.
+        var stored = Get("before-install");
+        BeforeInstall = raw != null && Current is { Paused: true, Until: null } && stored is ("timed" or "paused" or "running")
+            ? stored : null;
+        var beforeInstall = BeforeInstall;
+        if (beforeInstall == null && installation && raw != null && !Uncertain)
+            beforeInstall = Current.Until != null ? "timed" : Current.Paused ? "paused" : "running";
+        if (raw == null || Uncertain || installation || restoring && (!Current.Paused || Current.Until != null))
+            SaveState(Current with { Paused = true, Until = null }, null, false, beforeInstall);
+        if (Current.Paused) WritePause([1]);
         Sql("UPDATE runs SET status=3, reason='interrupted',sent=0 WHERE status=-1");
     }
     static SqliteConnection Open(string path, SqliteOpenMode mode = SqliteOpenMode.ReadWriteCreate)
@@ -144,13 +175,24 @@ public sealed partial class Store : IDisposable
     object? Scalar(string sql, params object[] args) { using var cmd = Command(sql, args); return cmd.ExecuteScalar(); }
     string? Get(string key) => Scalar("SELECT v FROM meta WHERE k=$p0", key) as string;
     void Put(string key, string value) => Sql("INSERT OR REPLACE INTO meta VALUES($p0,$p1)", key, value);
+    bool RestorePause => File.Exists(marker) && new FileInfo(marker).Length == 7 &&
+        File.ReadAllBytes(marker).AsSpan().SequenceEqual("restore"u8);
     public void MarkPaused()
     {
+        // A fault stop after a failed swap must not downgrade the instruction
+        // to cancel the old resume timer. Only Load consumes this marker.
+        if (Unavailable && RestorePause) return;
+        WritePause([1]);
+    }
+    void WritePause(ReadOnlySpan<byte> reason)
+    {
         using var file = new FileStream(marker, FileMode.Create, FileAccess.Write, FileShare.Read, 8, FileOptions.WriteThrough);
-        file.WriteByte(1);
+        file.Write(reason);
         file.Flush(true);
     }
     public bool Save(State data, DateTimeOffset? editedAt = null, bool replacement = false)
+        => !Unavailable && SaveState(data, editedAt, replacement, null);
+    bool SaveState(State data, DateTimeOffset? editedAt, bool replacement, string? beforeInstall)
     {
         if (data.Paused && !File.Exists(marker)) MarkPaused();
         var updated = data with { Version = checked(Current.Version + 1) };
@@ -171,21 +213,30 @@ public sealed partial class Store : IDisposable
         }
         try
         {
-            if (editedAt is { } at && (replacement || !Current.Rules.SequenceEqual(updated.Rules)))
+            bool track = editedAt.HasValue && (replacement || !Current.Rules.SequenceEqual(updated.Rules));
+            if (track || beforeInstall != BeforeInstall)
             {
                 using var tx = db.BeginTransaction();
-                TrackEdits(tx, updated.Rules, at);
-                if (replacement)
+                if (track) TrackEdits(tx, updated.Rules, editedAt!.Value);
+                if (replacement && editedAt is { } at)
                 {
                     using var protect = Command("INSERT OR REPLACE INTO meta VALUES('replaced-at',$p0)", [at.ToUnixTimeMilliseconds()]);
                     protect.Transaction = tx;
                     protect.ExecuteNonQuery();
                 }
+                if (beforeInstall != BeforeInstall)
+                {
+                    using var notice = beforeInstall == null
+                        ? Command("DELETE FROM meta WHERE k='before-install'", [])
+                        : Command("INSERT OR REPLACE INTO meta VALUES('before-install',$p0)", [beforeInstall]);
+                    notice.Transaction = tx;
+                    notice.ExecuteNonQuery();
+                }
                 using var change = Command("INSERT OR REPLACE INTO meta VALUES('state',$p0)", [Json.Write(updated)]);
                 change.Transaction = tx;
                 change.ExecuteNonQuery();
                 tx.Commit();
-                if (replacement) ReplacedAt = at;
+                if (replacement && editedAt.HasValue) ReplacedAt = editedAt;
             }
             else Put("state", Json.Write(updated));
         }
@@ -195,7 +246,7 @@ public sealed partial class Store : IDisposable
             throw;
         }
         Current = updated;
-        BeforeInstall = null;
+        BeforeInstall = beforeInstall;
         if (Uncertain && !updated.Paused) { Put("uncertain", "0"); Uncertain = false; }
         return true;
     }

@@ -56,7 +56,7 @@ public sealed partial class Coordinator
         var from = now.AddSeconds(-2);
         if (from < cursor) from = cursor;
         // A monitor command for the same screen that is just as recent or about to run wins over the late one.
-        var slots = Planner.Range(State.Rules.Where(r => r.Monitor), from, now.AddSeconds(5), zone, includeSkips: true)
+        var slots = Planner.Range(State.Rules.Where(r => r.Monitor), from, now.AddSeconds(DisplayReplySeconds), zone, includeSkips: true)
             .Where(o => DateRules.Exclusion(o.Rule, o.Due, zone) == null).ToArray();
         var ready = slots.Where(o => o.Rule.Action == ActionKind.MonitorOn && o.Due <= now && !Planner.TooLate(o.Due, now) &&
             o.Due >= started.AddSeconds(State.Settings.StartWait) &&
@@ -78,7 +78,7 @@ public sealed partial class Coordinator
             string? reason = !Continuous(now, awake(), uptime()) ? ClockGap : Planner.TooLate(o.Due, now) ? StorageBusy :
                 pending.Values.Any(j => Planner.SameTarget(o.Rule, j.O.Rule)) ? "동시 예약 충돌" : null;
             if (reason != null) store.Finish(o, Result.Skip(reason), now);
-            else Start(o);
+            else Start(o, displayCatchUp: true);
         }
     }
 

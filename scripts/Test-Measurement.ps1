@@ -336,8 +336,19 @@ try{
     [void](Test-WatBudget 'Incomplete' (New-WatPairs 'pair-blank' {param($row,$hour) if($row.Role -eq 'Agent' -and $hour % 1 -eq 0){$row.Memory=''}}) @{MaxGapMinutes=30})
     # A CSV from before the required columns existed.
     [void](Test-WatBudget 'Incomplete' $bare @{LogicalProcessors=4})
+    # Warm-up excludes resource costs only. A long early gap must not turn into a healthy run.
+    $lateMissing=New-WatPairs 'pair-after-warmup' {param($row,$hour) if($hour -in 4,6,8){$row.Memory=''}}
+    $lateResult=Test-WatBudget 'Incomplete' $lateMissing @{WarmupMinutes=180;MaxGapMinutes=30}
+    Assert-WatEqual 94.5 $lateResult.PostWarmupPairedPercent 'post-warm-up completeness'
+    $early=Test-WatBudget 'Incomplete' (New-WatPairs 'pair-early-gap' {param($row,$hour) if($hour -gt 0 -and $hour -lt 11){$row.Role=''}})
+    Assert-WatEqual '12/1/660' (@($early.Hours,$early.ObservedHours,$early.LongestGapMinutes) -join '/') 'calendar vs observed'
+    $short=Test-WatBudget 'Incomplete' (New-WatPairs 'pair-short-high' {param($row,$hour) if($hour -gt 0 -and $hour -lt 11.5){$row.Role=''}} -ServiceCpu 4000)
+    Assert-WatEqual 30 $short.CpuMinutes 'short high CPU sample'
+    Assert-WatEqual 1 @($short.Reasons | Where-Object {$_ -like 'Short CPU sample*'}).Count 'short CPU warning'
+    [void](Test-WatBudget 'Interrupted' (New-WatPairs 'pair-warmup-restart' {param($row,$hour) if($hour -ge 0.5 -and $row.Role -eq 'Service'){$row.Id='11'}}))
+    [void](Test-WatBudget 'Pass' (New-WatPairs 'pair-warmup-cost' {param($row,$hour) if($hour -lt 1){$row.Memory=500}}))
     # The health log of the same period.
-    foreach($case in @('Ok','Pass',12,-1),@('Failed','Unhealthy',12,300),@('Incomplete','Incomplete',6,-1)){
+    foreach($case in @('Ok','Pass',12,-1),@('Failed','Unhealthy',12,300),@('Failed','Unhealthy',12,15),@('Incomplete','Incomplete',6,-1)){
         $log=Join-Path $folder "health-$($case[0]).csv"
         $lines=@('utc,pid,exit,wall_ms,cpu_ms') + @(for($minute=0;$minute -le 60*$case[2];$minute+=5){"$($base.AddMinutes($minute).ToString('O')),$minute,$(if($minute -eq $case[3]){2}else{0}),300,60"})
         [IO.File]::WriteAllLines($log,[string[]]$lines)

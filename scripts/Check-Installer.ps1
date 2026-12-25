@@ -2,9 +2,9 @@
 #Requires -RunAsAdministrator
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Release,[ValidateSet('Setup','Offline')][string]$First='Offline',
-    [string]$Previous,[ValidateSet('0.2.0-beta.1','0.2.0-beta.2','0.2.0-beta.3','0.2.0-beta.4','0.2.0-beta.5','0.2.0-beta.8','0.2.0-beta.11','0.2.0-beta.14','0.2.0-beta.17')][string]$PreviousVersion,
+    [string]$Previous,[ValidateSet('0.2.0-beta.1','0.2.0-beta.2','0.2.0-beta.3','0.2.0-beta.4','0.2.0-beta.5','0.2.0-beta.8','0.2.0-beta.11','0.2.0-beta.14','0.2.0-beta.17','0.2.0-beta.20')][string]$PreviousVersion,
     [ValidateSet('x64','arm64')][string]$Arch='x64',
-    [switch]$CompareStorage,[switch]$CheckRuntime,[switch]$AutoUpgrade,[switch]$PreviousRunning,
+    [switch]$CompareStorage,[switch]$CheckRuntime,[switch]$AutoUpgrade,[switch]$PreviousRunning,[switch]$PreviousTimed,
     # Passed to the previous Offline installer as /Storage, then confirmed on the installed files.
     [ValidateSet('lzx','xpress4k','none')][string]$PreviousStorage,
     # Upgrade without /Storage and expect the previous private runtime and mode to stay.
@@ -27,11 +27,11 @@ foreach($line in Get-Content -LiteralPath (Join-Path $Release 'SHA256SUMS')){
 if($required.Count){throw 'Incomplete release manifest'}
 
 . "$PSScriptRoot\ScheduleFixture.ps1" -Installed
-function Invoke-InstallerCheck([string]$Flavor,[string]$Storage='lzx',[string]$Expected=$Storage) {
+function Invoke-InstallerCheck([string]$Flavor,[string]$Storage='lzx',[string]$Expected=$Storage,[switch]$KeepStopped) {
     $legacy=$Flavor -eq 'previous'
     $file=if($legacy){(Resolve-Path -LiteralPath $Previous).Path}
         else{(Resolve-Path -LiteralPath (Join-Path $Release "WinAutoTask-$Flavor-$Arch.exe")).Path}
-    $version=if($legacy){$PreviousVersion}else{'0.2.0-beta.20'}
+    $version=if($legacy){$PreviousVersion}else{'0.2.0-beta.23'}
     if((Get-Item $file).VersionInfo.ProductVersion.Trim() -ne $version){throw "Wrong installer version, expected $version"}
     $log=Join-Path $env:RUNNER_TEMP "installer-$Flavor.log"
     Write-Host "Starting $Flavor installation"
@@ -47,6 +47,17 @@ function Invoke-InstallerCheck([string]$Flavor,[string]$Storage='lzx',[string]$E
         if(Test-Path $setupLog){Get-Content $setupLog -Tail 20}
         throw "Installer $Flavor failed $($p.ExitCode)"
     }
+    if($KeepStopped){
+        $installed=Get-CimInstance Win32_Service -Filter "Name='WinAutoTask'"
+        if($installed.State -ne 'Stopped' -or $installed.StartMode -ne 'Auto'){
+            throw 'Repair started an intentionally stopped service or changed its start type'
+        }
+        Start-ScheduledTask -TaskName Health -TaskPath '\WinAutoTask\'
+        Start-Sleep -Seconds 5
+        if((Get-Service WinAutoTask).Status -ne 'Stopped'){throw 'Repaired Health task overrode a manual stop'}
+        Start-Service WinAutoTask
+        Write-Host 'PASS intentional stop survived repair and health check'
+    }
     (Get-Service -Name WinAutoTask).WaitForStatus('Running',[timespan]::FromSeconds(45))
     Start-Sleep -Seconds 4
     if(!(Test-Path (Join-Path $data 'paused')) -or !(Test-Path (Join-Path $data 'state.db'))){throw 'Missing paused state or database'}
@@ -59,11 +70,16 @@ function Invoke-InstallerCheck([string]$Flavor,[string]$Storage='lzx',[string]$E
         Write-Host "PASS installed prior version $version"
         return
     }
+    $next=($health | Get-ScheduledTaskInfo).NextRunTime
+    if(!$next -or $next -gt (Get-Date).AddMinutes(2) -or $next -lt (Get-Date).AddMinutes(-1)){
+        throw "Health task has no near-term check: $next"
+    }
     & "$PSScriptRoot\Check-Native.ps1" -Folder $folder -Arch $Arch
     if($Flavor -eq 'Setup'){$Expected='shared'}
     Test-InstalledStorage $folder $Expected
     $results=@(Select-String -LiteralPath $log -Pattern ' Result: app=.*')
-    if($results.Count -ne 1 -or $results[0].Line -notmatch ' Result: app=installed service=running automation=paused before=[a-z]+ cause=none'){
+    $expectedState=if($KeepStopped){'stopped'}else{'running'}
+    if($results.Count -ne 1 -or $results[0].Line -notmatch " Result: app=installed service=$expectedState automation=paused before=[a-z]+ cause=none"){
         throw "Expected one installed and paused result: $(@($results|ForEach-Object {$_.Line}) -join ' | ')"
     }
     $status=& (Join-Path $folder 'WinAutoTask.Service.exe') --check
@@ -122,42 +138,83 @@ if ($Previous) {
     Invoke-InstallerCheck 'previous'
     New-Fixture
     $prior = 'paused'
-    if($PreviousVersion -eq '0.2.0-beta.17' -and $PreviousRunning){
+    if($PreviousVersion -in '0.2.0-beta.17','0.2.0-beta.20' -and $PreviousRunning){
         # A real active profile with only the disabled synthetic notification.
         $state=(Invoke-ScheduleRequest @{Op='Read'}).View.Data
         $null=Invoke-ScheduleRequest @{Op='Resume'; Version=$state.Version}
         if((Invoke-ScheduleRequest @{Op='Read'}).View.Data.Paused){throw 'Expected active previous version'}
         $prior='running'
     }
+    if($PreviousTimed){
+        $state=(Invoke-ScheduleRequest @{Op='Read'}).View.Data
+        $until=[datetime]::UtcNow.AddHours(1).ToString('O')
+        $null=Invoke-ScheduleRequest @{Op='Pause'; Version=$state.Version; Until=$until}
+        if(!(Invoke-ScheduleRequest @{Op='Read'}).View.Data.Until){ throw 'Expected a timed pause' }
+        $prior='timed'
+    }
     if($DefaultUpgrade){ Invoke-InstallerCheck 'Offline' 'default' $PreviousStorage }
     elseif($AutoUpgrade){ Invoke-InstallerCheck 'Offline' 'auto' 'shared' }
     else{ Invoke-InstallerCheck $First }
     Confirm-Fixture
-    if($PreviousVersion -eq '0.2.0-beta.17'){
+    if($PreviousVersion -in '0.2.0-beta.17','0.2.0-beta.20'){
         $view=(Invoke-ScheduleRequest @{Op='Read'}).View
         if($view.BeforeInstall -ne $prior){throw "Missing previous automation state: expected $prior"}
         Write-Host "PASS update summary $prior -> paused"
     }
-    if($PreviousVersion -in '0.2.0-beta.14','0.2.0-beta.17' -and $First -eq 'Setup'){
+    if($PreviousVersion -in '0.2.0-beta.14','0.2.0-beta.17','0.2.0-beta.20' -and $First -eq 'Setup'){
         . "$PSScriptRoot\Check-Prerequisite.ps1"
         Test-BatchReinstall
         Confirm-Fixture
     }
-    if($PreviousVersion -in '0.2.0-beta.11','0.2.0-beta.14','0.2.0-beta.17'){
+    if($PreviousVersion -in '0.2.0-beta.11','0.2.0-beta.14','0.2.0-beta.17','0.2.0-beta.20'){
         $original=Get-TransitionSnapshot
         Invoke-InstallerCheck $First
         Confirm-Fixture
         if((Get-TransitionSnapshot) -ne $original){throw 'Reinstall rotated the last compatible rollback copy'}
+        if($PreviousVersion -in '0.2.0-beta.17','0.2.0-beta.20'){
+            if((Invoke-ScheduleRequest @{Op='Read'}).View.BeforeInstall -ne $prior){ throw 'Repair lost the original automation state' }
+            Restart-Service -Name WinAutoTask
+            (Get-Service -Name WinAutoTask).WaitForStatus('Running',[timespan]::FromSeconds(45))
+            Confirm-Fixture
+            if((Invoke-ScheduleRequest @{Op='Read'}).View.BeforeInstall -ne $prior){ throw 'Restart lost the original automation state' }
+            Write-Host "PASS update summary $prior survived repair and restart"
+        }
         Write-Host "PASS reinstall preserves a single unchanged $PreviousVersion rollback copy"
     }
     if($DefaultUpgrade){ Test-StoragePolicy $PreviousStorage }
     Test-OperationsFixture -Create
-    Write-Output "PASS cross-version upgrade $PreviousVersion to beta.20 ($First)"
+    Write-Output "PASS cross-version upgrade $PreviousVersion to beta.23 ($First)"
     Unregister-TestInstallation
     return
 }
+# Only a disposable runner with the paused, disabled fixture may hold this database.
+# Keep a full sharing lock beyond the old short retry budget, then require the
+# same service process to recover without a manual restart or a fresh profile.
+function Test-StartupContention {
+    Confirm-Fixture
+    Stop-Service WinAutoTask
+    $lock=[IO.File]::Open((Join-Path $data 'state.db'),'Open','Read','None')
+    try {
+        Start-Service WinAutoTask
+        $firstPid=(Get-CimInstance Win32_Service -Filter "Name='WinAutoTask'").ProcessId
+        Start-Sleep -Seconds 36
+        $blocked=(Invoke-ScheduleRequest @{Op='Read'}).View
+        if(!$firstPid -or $blocked.Diagnostics.Mode -eq 'Normal'){throw 'Expected a blocked service during DB contention'}
+    } finally { $lock.Dispose() }
+    $timer=[Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep -Seconds 2
+        $current=(Invoke-ScheduleRequest @{Op='Read'}).View
+    } until($current.Diagnostics.Mode -eq 'Normal' -or $timer.Elapsed.TotalSeconds -gt 160)
+    $lastPid=(Get-CimInstance Win32_Service -Filter "Name='WinAutoTask'").ProcessId
+    if($lastPid -ne $firstPid -or $current.Diagnostics.Mode -ne 'Normal'){throw 'Automatic database recovery failed'}
+    Confirm-Fixture
+    Write-Host "PASS recovered in the same process after 36s startup lock, $([int]$timer.Elapsed.TotalSeconds)s after release"
+}
+
 Invoke-InstallerCheck $First
 New-Fixture
+if($First -eq 'Setup'){ Test-StartupContention }
 & "$PSScriptRoot\Check-OperatorSession.ps1"
 Test-OperationsFixture -Create
 $svc=Get-CimInstance Win32_Service -Filter "Name='WinAutoTask'"
@@ -173,7 +230,8 @@ Stop-Service WinAutoTask
 Start-ScheduledTask -TaskName Health -TaskPath '\WinAutoTask\'
 Start-Sleep -Seconds 5
 if((Get-Service WinAutoTask).Status -ne 'Stopped'){throw 'Intentional stop was overridden'}
-Start-Service WinAutoTask
+Invoke-InstallerCheck $First -KeepStopped
+Confirm-Fixture
 $sentinel=Join-Path $data 'preservation-test'
 Set-Content -LiteralPath $sentinel -Value 'keep'
 $second=if($First -eq 'Offline'){'Setup'}else{'Offline'}
@@ -190,6 +248,13 @@ if($First -eq 'Setup'){
     $check=& (Join-Path $folder 'WinAutoTask.Service.exe') --check --strict
     if($LASTEXITCODE -ne 4 -or $check -notmatch '^state=paused mode=Normal '){throw "Unexpected strict state: $check"}
     Write-Host "PASS planned pause reported, $check"
+    # Use the registered, non-elevated Agent if the VM has an interactive session.
+    # A headless runner cannot provide evidence of the combined idle target.
+    $tray=Get-ScheduledTask -TaskName Agent -TaskPath '\WinAutoTask\'
+    if($tray.State -eq 'Ready'){
+        try { Start-ScheduledTask -InputObject $tray -ErrorAction Stop }
+        catch { Write-Warning 'No interactive tray launch on this VM. Check Agent samples in the report.' }
+    }
     & "$PSScriptRoot\Measure-Idle.ps1" -Minutes 3 -Restart -Smoke -Profile paused -Output (Join-Path $env:RUNNER_TEMP 'wat-idle')
     if($LASTEXITCODE){throw 'Idle measurement failed'}
     Confirm-Fixture

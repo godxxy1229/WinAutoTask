@@ -46,8 +46,12 @@ public partial class MainWindow
         if (NextAction.Tag as string == "tray")
         {
             // Relaunching the tray under the same elevated token would fail again.
-            NextTitle.Text = lines[0];
-            NextDetail.Text = string.Join(" ", lines.Skip(1));
+            if (vm?.InstallReview == true) NextDetail.Text += "\n" + lines[0];
+            else
+            {
+                NextTitle.Text = lines[0];
+                NextDetail.Text = string.Join(" ", lines.Skip(1));
+            }
             NextAction.Content = T("진단");
             NextAction.Tag = "tray-rights";
             System.Windows.Automation.AutomationProperties.SetHelpText(NextAction, NextDetail.Text);

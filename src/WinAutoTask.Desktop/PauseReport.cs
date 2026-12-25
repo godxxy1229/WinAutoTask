@@ -37,41 +37,40 @@ internal sealed record PauseReport(PauseStep Step, string Text)
             PauseDelivery.NotSent => T("아직 중지되지 않았습니다.") + " " + T("중지 요청을 보내지 못했습니다. 다시 시도하세요."),
             _ => T("아직 중지되지 않았습니다.") + " " + T("요청 결과를 받지 못했습니다. 상태를 계속 확인합니다.")
         });
-        if (until == null && view.Data.Until is { } end)
+        if (view.Data.Until is { } actual && until != null && (actual < until || actual <= view.Now))
+            return new(PauseStep.NotDone, T("중지 기간을 바꾸지 못했습니다. 현재 중지 상태를 확인하세요.") + " " +
+                Ui.Local(actual, "MM.dd HH:mm") + reason);
+        if (view.Data.Until is { } end && until == null)
             return new(PauseStep.NotDone, T("{0}까지만 중지되어 있습니다. 직접 재개할 때까지 중지하려면 다시 요청하세요.", Ui.Local(end, "MM.dd HH:mm")) + reason);
         // A failed backup says nothing about the pause. Every other open point keeps the check open.
         var open = view.Issues.Where(i => i != T("백업 실패 · 저장소 확인")).Distinct().ToArray();
         return open.Length > 0 ? new(PauseStep.Checking, T("중지 요청이 접수됐습니다. 남은 확인 · {0}", string.Join(", ", open))) :
-            new(PauseStep.Done, T("모두 중지했습니다. 직접 재개할 때까지 예약을 실행하지 않습니다.") + " " + T("이미 전달된 요청은 취소하지 못할 수 있습니다."));
+            new(PauseStep.Done, (view.Data.Until is { } due ? T("중지 중 · {0}까지", Ui.Local(due, "MM.dd HH:mm")) :
+                T("모두 중지했습니다. 직접 재개할 때까지 예약을 실행하지 않습니다.")) + " " + T("이미 전달된 요청은 취소하지 못할 수 있습니다."));
     }
 }
 
-/// <summary>Decides whether an edit still fits the current state, and carries a draft over when it does not.</summary>
+/// <summary>Decides whether the input still fits the state the operator reviewed.</summary>
 internal static class EditDrafts
 {
-    static int Hold(State s) => !s.Paused ? 0 : s.Until != null ? 1 : 2;
+    internal static bool RunsSooner(State before, State now) => before.Paused &&
+        (!now.Paused || now.Until is { } end && (before.Until == null || end < before.Until));
 
     /// <summary>
     /// True when only the version or a stricter pause changed. Schedules, settings and approvals are the ones the user saw,
     /// and automation does not run sooner than the user was told.
     /// </summary>
-    internal static bool SameBasis(State before, State now) => before.Version == now.Version ||
-        before.Rules.SequenceEqual(now.Rules) && before.Settings == now.Settings && before.RecoverMonitor == now.RecoverMonitor &&
-        before.VerifiedDisplays.SequenceEqual(now.VerifiedDisplays) && Hold(now) >= Hold(before);
+    internal static bool SameBasis(State before, State now) => !RunsSooner(before, now) &&
+        before.Settings == now.Settings && before.RecoverMonitor == now.RecoverMonitor &&
+        before.VerifiedDisplays.SequenceEqual(now.VerifiedDisplays) && before.Rules.SequenceEqual(now.Rules);
 
-    /// <summary>The same input on top of the current schedule. A skip set elsewhere meanwhile stays, because the editor does not change it.</summary>
-    internal static Schedule Carry(Schedule edited, State now) => now.Rules.FirstOrDefault(r => r.Id == edited.Id) is { } current
-        ? edited with { Revision = current.Revision, SkipUntil = edited.Calendar ? current.SkipUntil : null }
-        : edited with { Revision = 0 };
+    internal static bool TimingChanged(Snapshot before, Snapshot now) => RunsSooner(before.Data, now.Data) ||
+        now.Data is { Paused: true, Until: { } end } && end <= now.Now && end > before.Now;
 
-    internal static string Conflict(Guid id, State before, State now)
-    {
-        var old = before.Rules.FirstOrDefault(r => r.Id == id);
-        var current = now.Rules.FirstOrDefault(r => r.Id == id);
-        return old != null && current == null ? T("다른 곳에서 이 예약을 삭제해 저장하지 않았습니다. 편집 내용은 다시 열어 둡니다. 다시 저장하면 새 예약으로 추가됩니다.") :
-            old != current ? T("다른 곳에서 이 예약을 먼저 변경해 저장하지 않았습니다. 편집 내용은 다시 열어 둡니다. 다시 저장하면 편집한 내용으로 바뀝니다.") :
-            T("편집하는 동안 다른 설정이나 상태가 바뀌어 저장하지 않았습니다. 편집 내용은 다시 열어 둡니다. 확인한 뒤 다시 저장하세요.");
-    }
+    internal static bool SameBasis(Snapshot before, Snapshot now) => !TimingChanged(before, now) &&
+        before.ClockHold == now.ClockHold && before.Diagnostics?.Mode == now.Diagnostics?.Mode &&
+        before.DisplayId == now.DisplayId && (now.Data.Settings.StartWait == 0 || before.Started == now.Started) &&
+        SameBasis(before.Data, now.Data);
 
     /// <summary>True when the schedule is already stored with these values, for example after the answer to a save was lost.</summary>
     internal static bool Stored(Schedule edited, State now) =>

@@ -4,7 +4,7 @@ Checks the combined idle target of the service and the agent in one CSV from Mea
 
 .DESCRIPTION
 Adds the CPU time and private working set of the service and every signed-in agent, sample by sample. The settings window
-is left out. The first WarmupMinutes of the recording are ignored. Needs no elevation and no installed WinAutoTask.
+is left out. WarmupMinutes excludes resource costs only. Continuity and health are checked from the first sample. Needs no elevation and no installed WinAutoTask.
 
 CPU is the average share of all logical processors of the recorded PC. Measure.ps1 records their number. For an older CSV,
 pass -LogicalProcessors with the number of the recorded PC. The number of this PC is never used.
@@ -64,9 +64,11 @@ function Add-WatSample($run,$rows){
     if($null -eq $run.First){$run.First=$at}
     if($null -ne $run.Last -and $at -lt $run.Last){$run.Backwards++}
     $run.Last=$at
-    if(($at-$run.First).TotalMinutes -lt $WarmupMinutes){return}
-    if($null -eq $run.Start){$run.Start=$at;$run.PriorAt=$at}
+    if($null -eq $run.PriorAt){$run.PriorAt=$at}
+    # Do not reset the previous sample when warm-up ends. A suspend, reboot or
+    # collection failure can span the entire warm-up interval.
     $run.Samples++
+    if(($at-$run.First).TotalMinutes -ge $WarmupMinutes){$run.AfterWarmup++}
     $service=@($rows | Where-Object {$_.Role -eq 'Service'})
     $agents=@($rows | Where-Object {$_.Role -eq 'Agent'})
     if(@($service | Where-Object {$_.ServiceState -and $_.ServiceState -ne 'Running'}).Count){$run.NotRunning++}
@@ -93,10 +95,20 @@ function Add-WatSample($run,$rows){
     $gap=($at-$run.PriorAt).TotalMinutes
     if($gap -gt $run.LongestGap){$run.LongestGap=$gap}
     if($run.PriorKey -eq $key -and $gap -gt 0 -and $gap -le $MaxGapMinutes){
-        if($cpu -ge $run.PriorCpu){$run.CpuMs+=$cpu-$run.PriorCpu;$run.CpuMinutes+=$gap}else{$run.Backwards++}
+        if($cpu -lt $run.PriorCpu){$run.Backwards++}
+        else {
+            $run.ObservedMinutes+=$gap
+            if(($run.PriorAt-$run.First).TotalMinutes -ge $WarmupMinutes){
+                $run.CpuMs+=$cpu-$run.PriorCpu
+                $run.CpuMinutes+=$gap
+            }
+        }
     }
     $run.PriorAt=$at;$run.PriorKey=$key;$run.PriorCpu=$cpu
     $run.Pairs++
+    if(($at-$run.First).TotalMinutes -lt $WarmupMinutes){return}
+    if($null -eq $run.Start){$run.Start=$at}
+    $run.MemoryCount++
     $run.MemorySum+=$memory
     if($memory -gt $run.Peak){$run.Peak=$memory}
     $hour=[int][math]::Floor(($at-$run.Start).TotalHours)
@@ -104,8 +116,8 @@ function Add-WatSample($run,$rows){
     $run.Hours[$hour].Add($memory)
 }
 
-$run=[pscustomobject]@{First=$null;Start=$null;Last=$null;Samples=0;Pairs=0;ServiceAbsent=0;AgentAbsent=0;NotRunning=0;Changes=0;Backwards=0
-    Key='';PriorAt=$null;PriorKey='';PriorCpu=0.0;CpuMs=0.0;CpuMinutes=0.0;LongestGap=0.0;MemorySum=0.0;Peak=0.0;Hours=@{};Processors=@{}}
+$run=[pscustomobject]@{First=$null;Start=$null;Last=$null;Samples=0;AfterWarmup=0;Pairs=0;ServiceAbsent=0;AgentAbsent=0;NotRunning=0;Changes=0;Backwards=0
+    Key='';ObservedMinutes=0.0;MemoryCount=0;PriorAt=$null;PriorKey='';PriorCpu=0.0;CpuMs=0.0;CpuMinutes=0.0;LongestGap=0.0;MemorySum=0.0;Peak=0.0;Hours=@{};Processors=@{}}
 $columns=$null
 $lacking=@()
 $hasProcessors=$false
@@ -141,11 +153,13 @@ if(!$processors){$missing.Add('The number of logical processors is unknown. Pass
 
 $hours=0.0
 $coverage=0.0
+$afterCoverage=0.0
 $cpuPercent=$null
 $highest=$null
 if($run.Samples){
     $hours=($run.Last-$run.First).TotalHours
     $coverage=100*$run.Pairs/$run.Samples
+    if($run.AfterWarmup){$afterCoverage=100*$run.MemoryCount/$run.AfterWarmup}
     $run.LongestGap=[math]::Max($run.LongestGap,($run.Last-$run.PriorAt).TotalMinutes)
     if($processors -and $run.CpuMinutes -gt 0){$cpuPercent=100*$run.CpuMs/($run.CpuMinutes*60000*$processors)}
     $medians=@(foreach($hour in $run.Hours.Values){if($hour.Count -ge $minimumHourValues){Get-WatMedian $hour}})
@@ -163,10 +177,19 @@ if($run.AgentAbsent){$interrupted.Add("No agent was running in $($run.AgentAbsen
 if(!$lacking.Count){
     # Measure.ps1 may take its last sample a few seconds before the full time since its first one.
     if($hours -lt $MinimumHours-1/60){$missing.Add("The recording covers $([math]::Round($hours,2)) of $MinimumHours hours")}
+    if($afterCoverage -lt $minimumCoverage){$missing.Add("Only $([math]::Round($afterCoverage,1))% of post-warm-up samples are complete")}
     if($coverage -lt $minimumCoverage){$missing.Add("Only $([math]::Round($coverage,1))% of the samples have every value of the service and an agent")}
     if($run.LongestGap -gt $MaxGapMinutes){$missing.Add("No complete pair for $([math]::Round($run.LongestGap,1)) minutes")}
     if($run.Backwards){$missing.Add("The clock or the CPU time went backwards $($run.Backwards) time(s)")}
-    if($processors -and $null -eq $cpuPercent){$missing.Add('CPU could not be calculated')}
+    if($run.CpuMinutes -lt 60){
+        $missing.Add("Only $([math]::Round($run.CpuMinutes,2)) minutes of paired CPU readings after warm-up. At least 60 are required")
+        if($null -ne $cpuPercent -and $cpuPercent -gt $MaxCpuPercent){
+            $missing.Add("Short CPU sample exceeded the target ($([math]::Round($cpuPercent,4))%)")
+        }
+    }
+    if($hours -gt 0 -and $run.ObservedMinutes -lt $hours*60*$minimumCoverage/100){
+        $missing.Add('Less than 95% of elapsed time was observed continuously')
+    }
     if($null -eq $highest){$missing.Add("No hour has $minimumHourValues complete pairs")}
 }
 
@@ -176,16 +199,16 @@ $healthFailures=$null
 $healthPercent=$null
 if($HealthPath){
     $healthRuns=0;$healthFailures=0;$healthMs=0.0;$healthGap=0.0
-    $priorRun=$run.Start
+    $priorRun=$run.First
     $checked=$false
     foreach($row in @(Import-Csv -LiteralPath $HealthPath)){
         if(!$checked){
             foreach($name in 'utc','exit','cpu_ms'){if(!$row.PSObject.Properties[$name]){throw "Not a WinAutoTask health CSV. Missing column $name"}}
             $checked=$true
         }
-        if($null -eq $run.Start -or !$row.exit){continue}
+        if($null -eq $run.First -or !$row.exit){continue}
         $at=ConvertTo-WatTime $row.utc
-        if($at -lt $run.Start -or $at -gt $run.Last){continue}
+        if($at -lt $run.First -or $at -gt $run.Last){continue}
         $healthRuns++
         if($row.exit -ne '0'){$healthFailures++}
         $ms=ConvertTo-WatNumber $row.cpu_ms
@@ -194,8 +217,8 @@ if($HealthPath){
         $priorRun=$at
     }
     $minutes=0.0
-    if($null -ne $run.Start){
-        $minutes=($run.Last-$run.Start).TotalMinutes
+    if($null -ne $run.First){
+        $minutes=($run.Last-$run.First).TotalMinutes
         $healthGap=[math]::Max($healthGap,($run.Last-$priorRun).TotalMinutes)
     }
     if($processors -and $healthRuns -and $minutes -gt 0){$healthPercent=[math]::Round(100*$healthMs/($minutes*60000*$processors),4)}
@@ -210,7 +233,9 @@ $report=[pscustomobject][ordered]@{
     CpuPercent=$(if($null -ne $cpuPercent){[math]::Round($cpuPercent,4)});MaxCpuPercent=$MaxCpuPercent
     LogicalProcessors=$(if($processors){$processors})
     HighestHourMiB=$(if($null -ne $highest){[math]::Round($highest,2)});MaxPrivateWorkingSetMiB=$MaxPrivateWorkingSetMiB
-    AverageMiB=$(if($run.Pairs){[math]::Round($run.MemorySum/$run.Pairs,2)});PeakMiB=$(if($run.Pairs){[math]::Round($run.Peak,2)})
+    AverageMiB=$(if($run.MemoryCount){[math]::Round($run.MemorySum/$run.MemoryCount,2)});PeakMiB=$(if($run.MemoryCount){[math]::Round($run.Peak,2)})
+    PostWarmupPairedPercent=[math]::Round($afterCoverage,1)
+    ObservedHours=[math]::Round($run.ObservedMinutes/60,2);CpuMinutes=[math]::Round($run.CpuMinutes,2)
     Hours=[math]::Round($hours,2);PairedPercent=[math]::Round($coverage,1);LongestGapMinutes=[math]::Round($run.LongestGap,1);ProcessChanges=$run.Changes
     Health=$health;HealthRuns=$healthRuns;HealthFailures=$healthFailures;HealthCpuPercent=$healthPercent
     Reasons=@($over)+@($interrupted)+@($unhealthy)+@($missing)

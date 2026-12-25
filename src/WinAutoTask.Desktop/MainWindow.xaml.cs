@@ -7,6 +7,7 @@ using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
+using Microsoft.Win32;
 using WinAutoTask.Core;
 using WinAutoTask.Windows;
 using static WinAutoTask.Core.I18n;
@@ -16,11 +17,12 @@ namespace WinAutoTask.Desktop;
 public partial class MainWindow : Window
 {
     readonly bool demo;
-    readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(3) };
+    readonly DispatcherTimer timer = new();
     Snapshot? model;
     Dashboard? vm;
     bool connected, working, refreshing, ready, reopening;
-    int page, index, minimizedTicks, initial;
+    bool sessionLocked;
+    int page, index, initial;
     Guid? stepRule;
     DateTime? last;
     long configVersion = -1, viewVersion = -1;
@@ -46,20 +48,39 @@ public partial class MainWindow : Window
         Loaded += LoadedUi;
         undoTimer.Tick += (_, _) => UpdateUndo();
         intentTimer.Tick += (_, _) => IntentTick();
-        Closed += (_, _) => { ready = false; timer.Stop(); undoTimer.Stop(); intentTimer.Stop(); undo = null; };
+        Closed += (_, _) =>
+        {
+            ready = false;
+            if (!Testing) SystemEvents.SessionSwitch -= SessionChanged;
+            timer.Stop(); undoTimer.Stop(); intentTimer.Stop(); undo = null;
+        };
         Closing += ClosingWithDraft;
-        // A minimized window polls every 30 s. Restoring it refreshes at once.
+        // Only passive reads slow down. Tray requests and their confirmations have their own path.
         timer.Tick += async (_, _) =>
         {
             if (working || refreshing) return;
-            if (WindowState == WindowState.Minimized && ++minimizedTicks % 10 != 0) return;
             await Refresh();
         };
         StateChanged += async (_, _) =>
         {
-            if (ready && model != null && WindowState != WindowState.Minimized && !working && !refreshing) { minimizedTicks = 0; await Refresh(); }
+            timer.Interval = RefreshInterval;
+            if (ready && model != null && !sessionLocked && WindowState != WindowState.Minimized && !working && !refreshing) await Refresh();
         };
         SetConnected(false, T("연결 중"), true);
+    }
+    internal TimeSpan RefreshInterval => TimeSpan.FromSeconds(sessionLocked || WindowState == WindowState.Minimized ? 30 : 3);
+    void SessionChanged(object sender, SessionSwitchEventArgs e)
+    {
+        if (e.Reason is SessionSwitchReason.SessionLock or SessionSwitchReason.SessionUnlock)
+            Dispatcher.InvokeAsync(() => SetSessionLocked(e.Reason == SessionSwitchReason.SessionLock));
+    }
+    internal async Task SetSessionLocked(bool locked)
+    {
+        if (!CanRefresh || sessionLocked == locked) return;
+        sessionLocked = locked;
+        timer.Interval = RefreshInterval;
+        // A read already in flight may still show the lock. Refresh serializes the follow-up behind it.
+        if (!locked && !working) await Refresh();
     }
     static Visibility VisibleIf(bool yes) => yes ? Visibility.Visible : Visibility.Collapsed;
     static void Bind<TRow>(ItemsControl control, TRow[] rows)
@@ -82,11 +103,15 @@ public partial class MainWindow : Window
         MarkSettingsNav();
         Summary.Columns = ActualWidth < 790 ? 1 : 3;
         Metrics.Columns = ActualWidth < 790 ? 2 : 4;
+        DockPanel.SetDock(NextButtons, small ? Dock.Bottom : Dock.Right);
+        NextButtons.Margin = small ? new Thickness(0, 10, 0, 0) : new Thickness(14, 0, 0, 0);
     }
     static int PageOf(int command) => command switch { 1 => 2, 2 => 1, 3 => 3, 5 => 4, _ => 0 };
     async void LoadedUi(object sender, RoutedEventArgs e)
     {
         ready = true; Layout(); SelectPage(PageOf(initial));
+        if (!Testing) SystemEvents.SessionSwitch += SessionChanged;
+        timer.Interval = RefreshInterval;
         if (demo) await StartSandbox();
         await Refresh(true);
         if (!CanRefresh) return;
@@ -195,7 +220,7 @@ public partial class MainWindow : Window
     void Controls()
     {
         UpdateUndo();
-        KeepPaused.IsEnabled = CanEdit;
+        StayPaused.IsEnabled = KeepPaused.IsEnabled = CanEdit;
         Pause.IsEnabled = NewRule.IsEnabled = Actions.IsEnabled = Prefs.IsEnabled = DataActions.IsEnabled = EmptyActions.IsEnabled = CanEdit;
         // Row switches share the toolbar guard: connected, editor rights and no change in flight.
         List.Tag = CanEdit;
@@ -276,14 +301,19 @@ public partial class MainWindow : Window
             model = s; vm = new(s); last = DateTime.Now; reads++;
             var d = s.Diagnostics;
             // The banner carries real faults only. Tray and permission states become the Home next step.
-            SetConnected(true, string.Join("\n", vm.Warnings));
+            var step = vm.Next;
+            var warnings = vm.Warnings;
+            SetConnected(true, string.Join("\n", warnings));
             UpdateResumeHold(s);
-            ServiceStatus.Text = demo ? T("모의 엔진") : T("연결됨");
-            ServiceStatus.SetResourceReference(ForegroundProperty, "Good");
+            string caution = vm.ConnectionWarning(step, warnings.Length > 0);
+            string suffix = caution.Length == 0 ? "" : " · " + caution;
+            ServiceStatus.Text = (demo ? T("모의 엔진") : T("연결됨")) + suffix;
+            ServiceStatus.SetResourceReference(ForegroundProperty, suffix.Length > 0 ? "Alert" : "Good");
             // Normal reconciliation belongs in the fixed rail, not above the grid.
-            string rail = vm.CheckingWindows ? T("Windows 예약 대조 중") : demo ? T("모의 모드") : T("서비스 연결됨");
+            string rail = vm.CheckingWindows && suffix.Length == 0 ? T("Windows 예약 대조 중") : (demo ? T("모의 모드") : T("서비스 연결됨")) + suffix;
             RailStatus.Text = "●  " + rail;
-            StatusDot.SetResourceReference(ForegroundProperty, vm.CheckingWindows ? "Blue" : "Good");
+            RailStatus.SetResourceReference(ForegroundProperty, suffix.Length > 0 ? "Alert" : "Muted");
+            StatusDot.SetResourceReference(ForegroundProperty, suffix.Length > 0 ? "Alert" : vm.CheckingWindows ? "Blue" : "Good");
             RailStatus.ToolTip = StatusDot.ToolTip = rail + "\n" + T("마지막 응답 {0}", last.Value.ToString("HH:mm:ss", Ui.Culture));
             Runtime.Text = vm.Uptime;
             LinkInfo.Text = link.Summary;
@@ -291,9 +321,9 @@ public partial class MainWindow : Window
             CheckLegacy();
             ExpireNote();
             bool monitorOnly = d?.Mode == "MonitorOnly", needsOperator = d?.Mode is "NeedsOperator" or "Protected" or "Recovering";
-            AutoStatus.Text = s.ClockHold ? T("시각 확인 필요") : s.Data.Paused ? (s.Issues.Any(i => i != T("Windows 예약 대조 중")) ? T("중지 확인 필요") :
+            AutoStatus.Text = s.ClockHold ? T("시각 확인 필요") : needsOperator ? ModeName(d!.Mode) : s.Data.Paused ? (s.Issues.Any(i => i != T("Windows 예약 대조 중")) ? T("중지 확인 필요") :
                 vm.CheckingWindows ? T("Windows 예약 대조 중") : T("일시 중지")) :
-                monitorOnly ? T("모니터 전용") : needsOperator ? ModeName(d!.Mode) : T("사용 중");
+                monitorOnly ? T("모니터 전용") : T("사용 중");
             int enabled = vm.Enabled;
             bool none = s.Data.Rules.Length == 0;
             // A clean install is paused with nothing to run. That is shown as a calm status.
@@ -307,8 +337,7 @@ public partial class MainWindow : Window
             NextHeading.Text = vm.Timed ? T("재개 후 첫 예약") : T("다음 예약");
             NextTime.Text = !first.HasValue ? "—" : Ui.Local(first.Value.Due, first.Value.Due.Second == 0 ? "HH:mm" : "HH:mm:ss");
             NextName.Text = s.ClockHold ? T("시각 변경으로 실행 차단 중") : s.Data.Paused && !vm.Timed ? T("중지 중에는 실행하지 않습니다.") :
-                needsOperator ? ModeName(d!.Mode) : first is { } o ? Ui.Local(o.Due, "MM.dd (ddd)") + " · " + o.Rule.Name : enabled > 0 ? T("조건 대기 또는 일정 만료") : T("실행 예정 없음");
-            var step = vm.Next;
+                needsOperator ? ModeName(d!.Mode) : first is { } o ? DateText.Local(o.Due, vm.Now.Year, "MM.dd (ddd)") + " · " + o.Rule.Name + vm.DisplayOnNote(o) : enabled > 0 ? T("조건 대기 또는 일정 만료") : T("실행 예정 없음");
             stepRule = step?.Rule;
             NextStepCard.Visibility = VisibleIf(step != null);
             if (step != null)
@@ -317,7 +346,8 @@ public partial class MainWindow : Window
                 NextAction.Content = step.Action; NextAction.Tag = step.Key;
                 AutomationProperties.SetHelpText(NextAction, step.Detail);
                 NextGlyph.Text = step.Key switch { "tray" or "screen" => "\uE7F4", "access" or "locked" => "\uE72E", "resume" => "\uE768", _ => "\uE8FD" };
-                NextSecondary.Visibility = VisibleIf(step.Key == "resume");
+                StayPaused.Visibility = VisibleIf(vm.InstallReview);
+                NextSecondary.Visibility = VisibleIf(step.Key == "resume" && !vm.InstallReview);
             }
             // No schedules: one first-schedule card replaces the empty summary and today cards.
             Onboarding.Visibility = VisibleIf(none && s.CanEdit);

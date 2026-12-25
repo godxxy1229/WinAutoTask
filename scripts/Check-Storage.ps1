@@ -137,6 +137,14 @@ function Confirm-SetupResult([string]$Pattern,[scriptblock]$Step){
 }
 
 function Test-StorageRollback {
+    if($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Hosted test VM only'}
+    function Read-TestRecoveryPolicy {
+        foreach($query in 'qfailure','qfailureflag'){
+            sc.exe $query WinAutoTask
+            if($LASTEXITCODE){throw "Could not verify $query"}
+        }
+    }
+    $policy=(Read-TestRecoveryPolicy) -join "`n"
     # Damage only a synthetic staging fixture on this disposable VM.
     $stage=New-SetupStage
     Invoke-TestSetupStep $stage 'prepare --no-operator' 0
@@ -157,6 +165,22 @@ function Test-StorageRollback {
     if(Test-Path -LiteralPath (Join-Path $folder 'fixture.txt')){throw 'Rollback left staged content'}
     Test-InstalledStorage $folder 'lzx'
     Confirm-Fixture
+    $restored=Get-CimInstance Win32_Service -Filter "Name='WinAutoTask'"
+    if($restored.StartMode -ne 'Auto' -or ((Read-TestRecoveryPolicy) -join "`n") -ne $policy){
+        throw 'Standalone rollback changed recovery settings'
+    }
+    $process=Get-Process -Id $restored.ProcessId
+    if($process.Path -ne (Join-Path $folder 'WinAutoTask.Service.exe')){throw 'Unexpected service path after rollback'}
+    $process.Kill()
+    $process.Dispose()
+    $watch=[Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep -Seconds 2
+        $active=Get-CimInstance Win32_Service -Filter "Name='WinAutoTask'"
+    } until(($active.ProcessId -ne $restored.ProcessId -and $active.State -eq 'Running') -or $watch.Elapsed.TotalSeconds -gt 45)
+    if($active.State -ne 'Running' -or $active.ProcessId -eq $restored.ProcessId){throw 'Standalone rollback lost crash recovery'}
+    Confirm-Fixture
+    Write-Host 'PASS standalone rollback restored startup, recovery actions and actual SCM restart'
     Write-Host 'PASS detected damaged payload and restored compressed service, settings, rules and pause'
 }
 
@@ -191,7 +215,14 @@ function Test-InterruptedUpgrade([string]$Expected) {
     Invoke-TestSetupStep $stage 'prepare --no-operator' 0
     if(!(Test-Path (Join-Path $env:ProgramData 'WinAutoTask\Backup\pending')) -or
         (Test-Path (Join-Path $folder 'WinAutoTask.Service.exe')) -or !(Test-Path (Join-Path $data 'paused'))){throw 'Expected a paused, unfinished upgrade'}
+    $before=Get-CimInstance Win32_Service -Filter "Name='WinAutoTask'"
+    if($before.State -ne 'Stopped' -or $before.StartMode -ne 'Disabled'){
+        throw 'Service could restart during file replacement'
+    }
     Invoke-InstallerCheck 'Offline' 'default' $Expected
+    $after=Get-CimInstance Win32_Service -Filter "Name='WinAutoTask'"
+    if($after.State -ne 'Running' -or $after.StartMode -ne 'Auto'){throw 'Service start policy lost on rollback'}
+    Write-Host 'PASS service disabled during interrupted upgrade and automatic again after recovery'
     if(Test-Path (Join-Path $env:ProgramData 'WinAutoTask\Backup\pending')){throw 'Recovered upgrade is still pending'}
     Confirm-Fixture
     Write-Host "PASS interrupted upgrade recovered, stayed paused and kept $Expected"

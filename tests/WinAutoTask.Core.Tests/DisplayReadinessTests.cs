@@ -58,7 +58,8 @@ public sealed class DisplayReadinessTests
         Assert.True(Check(off).NoWayOn);
         Assert.False(Check(off, other: on).NoWayOn);
         Assert.False(Check(off with { Enabled = false }, other: on with { Enabled = false }).NoWayOn);
-        Assert.False(Check(off, other: on with { Trigger = Trigger.Hotkey, Hotkey = "Ctrl.Alt.M" }).NoWayOn);
+        Assert.True(Check(off, other: on with { Trigger = Trigger.Hotkey, Hotkey = "Ctrl.Alt.M" })
+            is { NoWayOn: true, OnPlan: { Hotkey: true, Automatic: null } });
         foreach (var other in new[]
         {
             on with { Display = Elsewhere }, on with { Display = null }, on with { Action = ActionKind.MonitorOff },
@@ -66,6 +67,51 @@ public sealed class DisplayReadinessTests
         })
             Assert.True(Check(off, other: other).NoWayOn);
         Assert.False(Check(on).NoWayOn);
+    }
+
+    [Fact]
+    public void ConditionalAndDisabledSchedulesNeverSupplyAnAutomaticTime()
+    {
+        var off = Rule(21);
+        var hotkey = Rule(8, ActionKind.MonitorOn) with { Trigger = Trigger.Hotkey, Hotkey = "Ctrl.Alt.M" };
+        var boot = Rule(8, ActionKind.MonitorOn) with { Trigger = Trigger.AfterBoot };
+        var idle = Rule(8, ActionKind.MonitorOn) with { Trigger = Trigger.Idle };
+        var disabled = Rule(22, ActionKind.MonitorOn) with { Enabled = false };
+        Schedule[] rules = [off, hotkey, boot, idle, disabled];
+        var result = DisplayReadiness.Check(off, rules, [], [], null, Now, TimeZoneInfo.Utc);
+        Assert.True(result.NoWayOn);
+        Assert.Equal(new DisplayOnPlan(null, true, true, true, true), result.OnPlan);
+        var next = Rule(8, ActionKind.MonitorOn);
+        var skip = Rule(7, ActionKind.MonitorOn) with { SkipUntil = Now.AddDays(1).AddHours(6) };
+        result = DisplayReadiness.Check(off, [.. rules, skip, Rule(9, ActionKind.MonitorOn), next], [], [], null, Now, TimeZoneInfo.Utc);
+        Assert.False(result.NoWayOn);
+        Assert.Equal(Now.AddDays(1).AddHours(7), result.OnPlan?.Automatic);
+    }
+
+    [Theory]
+    [InlineData(Trigger.Idle)]
+    [InlineData(Trigger.AfterBoot)]
+    [InlineData(Trigger.Hotkey)]
+    public void AConditionalOffMayHappenAfterTheLastOnSlot(Trigger trigger)
+    {
+        var now = Now.AddHours(8); // 09:00. Thirty minutes of idle time could turn the screen off at 09:30.
+        var off = Rule(9) with { Trigger = trigger, Minutes = 30, Hotkey = trigger == Trigger.Hotkey ? "Ctrl+M" : "" };
+        var on = Rule(9, ActionKind.MonitorOn) with { Trigger = Trigger.Once, Time = new(9, 5) };
+        var manual = Rule(9, ActionKind.MonitorOn) with { Trigger = Trigger.Hotkey, Hotkey = "Ctrl+N" };
+        Schedule[] rules = [off, on, manual];
+        var check = DisplayReadiness.Check(off, rules, [], [], null, now, TimeZoneInfo.Utc);
+        Assert.True(check is { NoWayOn: true, OnPlan: { OrderUnknown: true, Automatic: null, Hotkey: true } });
+
+        var view = new Snapshot(new State { Rules = rules }, now.AddHours(-1), now, false, true, true, [], [], Topology, 0, null);
+        var preview = ResumePreview.Of(view, TimeZoneInfo.Utc);
+        Assert.Equal(on.Id, preview.First?.Rule.Id);
+        Assert.Equal(off, Assert.Single(preview.NoWayOn));
+        Assert.Equal(check.OnPlan, Assert.Single(preview.DisplayOns).Plan);
+
+        var later = ResumePreview.Of(view with { Now = now.AddMinutes(5) }, TimeZoneInfo.Utc);
+        Assert.False(Assert.Single(later.DisplayOns).Plan.OrderUnknown);
+        Assert.Equal(off, Assert.Single(later.NoWayOn));
+        Assert.False(preview.Same(later));
     }
 
     [Fact]

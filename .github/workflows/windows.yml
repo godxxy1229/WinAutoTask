@@ -1,7 +1,7 @@
 name: Windows release checks
 on:
   push:
-    branches: [main, 'feature/beta20-readiness']
+    branches: [main, 'feature/beta23-reliability']
   pull_request:
   workflow_dispatch:
 
@@ -41,6 +41,7 @@ jobs:
           dotnet --info
           if ($IsWindows) {
             ./scripts/Check-Resources.ps1
+            ./scripts/Test-Measurement.ps1
             dotnet restore WinAutoTask.slnx --locked-mode
           } else {
             dotnet restore tests/WinAutoTask.Core.Tests --locked-mode
@@ -83,7 +84,7 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/Test-Package.ps1 -Arch $env:WAT_NATIVE_ARCH
-          $app="artifacts/beta20/$env:WAT_NATIVE_ARCH/Offline/app"
+          $app="artifacts/beta23/$env:WAT_NATIVE_ARCH/Offline/app"
           ./scripts/Test-Transport.ps1 -AppDirectory $app -TraceGc
           ./scripts/Test-Transport.ps1 -AppDirectory $app -TraceGc -TestGen0MiB 10
           ./scripts/Test-Transport.ps1 -AppDirectory $app -TraceGc -Schedules 9
@@ -99,15 +100,53 @@ jobs:
         run: |
           dotnet publish baseline/src/WinAutoTask.Service -r win-x64 -c Release --self-contained true -p:RestoreLockedMode=true -o artifacts/old-service
           if ($LASTEXITCODE) {exit 1}
-          ./scripts/Test-SandboxUpgrade.ps1 -PreviousApp artifacts/old-service -CurrentApp artifacts/beta20/arm64/Offline/app
+          ./scripts/Test-SandboxUpgrade.ps1 -PreviousApp artifacts/old-service -CurrentApp artifacts/beta23/arm64/Offline/app
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Windows-${{ matrix.arch }}
-          path: artifacts/beta20/${{ matrix.arch }}/release/*
+          path: artifacts/beta23/${{ matrix.arch }}/release/*
           if-no-files-found: error
           retention-days: 10
+  baseline20:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, arch: x64 }
+          - { os: windows-11-arm, arch: arm64 }
+    runs-on: ${{ matrix.os }}
+    env:
+      WAT_NATIVE_ARCH: ${{ matrix.arch }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: f6e1f74400d15a35aa149051df648240ca9bb379
+          persist-credentials: false
+      - name: Detect preinstalled SDK
+        id: sdk
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: if exist "%ProgramFiles%\dotnet\sdk\10.0.405\dotnet.dll" echo found=true>>"%GITHUB_OUTPUT%"
+      - if: steps.sdk.outputs.found != 'true'
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: 10.0.405
+      - name: Build the pinned beta.20 once per architecture
+        shell: pwsh
+        run: |
+          ./scripts/Get-Compiler.ps1
+          ./scripts/Build.ps1 -Arch $env:WAT_NATIVE_ARCH -ParallelSourceTests
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Baseline20-${{ matrix.arch }}
+          path: artifacts/beta20/${{ matrix.arch }}/release/*
+          if-no-files-found: error
+          retention-days: 2
   install:
-    needs: [test, package]
+    needs: [test, package, baseline20]
     runs-on: ${{ matrix.os || 'windows-2025' }}
     env:
       WAT_NATIVE_ARCH: ${{ matrix.arch || 'x64' }}
@@ -126,6 +165,16 @@ jobs:
           - { first: Offline, source: clean, os: windows-2022, arch: x64 }
           - { first: Setup, source: clean, os: windows-11-arm, arch: arm64 }
           - { first: Offline, source: clean, os: windows-11-arm, arch: arm64 }
+          - { first: Setup, source: beta.20, prior: running }
+          - { first: Setup, source: beta.20, prior: paused }
+          - { first: Offline, source: beta.20, storage: preserve, prior: running }
+          - { first: Offline, source: beta.20, storage: preserve, prior: paused }
+          - { first: Setup, source: beta.20, os: windows-11-arm, arch: arm64, prior: running }
+          - { first: Setup, source: beta.20, os: windows-11-arm, arch: arm64, prior: paused }
+          - { first: Offline, source: beta.20, os: windows-11-arm, arch: arm64, storage: preserve, prior: running }
+          - { first: Offline, source: beta.20, os: windows-11-arm, arch: arm64, storage: preserve, prior: paused }
+          - { first: Setup, source: beta.20, prior: timed }
+          - { first: Offline, source: beta.20, os: windows-11-arm, arch: arm64, storage: preserve, prior: timed }
           - { first: Setup, source: beta.17, prior: running }
           - { first: Setup, source: beta.17, prior: paused }
           - { first: Offline, source: beta.17, storage: preserve, prior: running }
@@ -186,6 +235,15 @@ jobs:
           SOURCE: ${{ matrix.source }}
           FIRST: ${{ matrix.first }}
         run: |
+          if ($env:SOURCE -eq 'beta.20') {
+            gh run download $env:GITHUB_RUN_ID --name "Baseline20-$env:WAT_NATIVE_ARCH" --dir previous
+            if ($LASTEXITCODE) { exit 1 }
+            $file = "WinAutoTask-$env:FIRST-$env:WAT_NATIVE_ARCH.exe"
+            $sum = (Get-FileHash "previous/$file").Hash
+            if ("$sum  $file" -notin (Get-Content previous/SHA256SUMS)) { throw 'beta.20 installer hash mismatch' }
+            "installer=previous/$file" >> $env:GITHUB_OUTPUT
+            return
+          }
           # Retired releases keep their source revisions. Never fall back on a download or hash failure.
           $revisions = @{
             'beta.1' = 'b3fb1348deb0d4dfa217ac03eb0b2859792fa7ac'
@@ -290,9 +348,10 @@ jobs:
           BASELINE: ${{ steps.baseline.outputs.installer }}
         run: |
           $options = @{ Release = 'candidate'; First = $env:FIRST; Arch = $env:WAT_NATIVE_ARCH }
-          if ($env:SOURCE -eq 'beta.17') {
-              if ($env:PRIOR -notin 'running','paused') { throw 'Missing previous automation state' }
+          if ($env:SOURCE -in 'beta.17','beta.20') {
+              if ($env:PRIOR -notin 'running','paused','timed') { throw 'Missing previous automation state' }
               $options.PreviousRunning = $env:PRIOR -eq 'running'
+              $options.PreviousTimed = $env:PRIOR -eq 'timed'
           }
           if ($env:STORAGE -eq 'auto') { $options.AutoUpgrade = $true }
           if ($env:STORAGE -eq 'preserve') {

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using Microsoft.Data.Sqlite;
@@ -66,19 +67,34 @@ internal sealed class PipeHost(Coordinator coordinator, bool demo)
         catch { client?.Dispose(); throw; }
     }
     internal static bool IsOperator(WindowsIdentity client) => OperatorAccess.Check(client);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool ProcessIdToSessionId(int processId, out int sessionId);
+
+    // Query this PID directly. Process.SessionId materializes system-wide process
+    // information on the hot path. Identity and permissions are never cached.
+    internal static bool TrySession(int pid, out int session)
+    {
+        session = -1;
+        if (pid <= 0 || !ProcessIdToSessionId(pid, out var id) || id < 0) return false;
+        session = id;
+        return true;
+    }
+
     Peer Identify(NamedPipeServerStream pipe, Request req)
     {
         if (demo) return new(true);
         using var client = CaptureClient(pipe);
-        bool edit = IsOperator(client);
+        // These three operations require a verified Agent and never grant edits.
+        bool edit = req.Op is not (Operation.Watch or Operation.Report or Operation.Confirm) && IsOperator(client);
         if (req.Op is not (Operation.Pulse or Operation.Report or Operation.Confirm or Operation.Watch)) return new(edit);
         if (!Transport.GetNamedPipeClientProcessId(pipe.SafePipeHandle, out int id)) return new(edit);
         try
         {
             using var p = Process.GetProcessById(id);
-            bool agent = p.SessionId == Transport.WTSGetActiveConsoleSessionId() &&
+            if (!TrySession(id, out int session)) return new(edit);
+            bool agent = session == Transport.WTSGetActiveConsoleSessionId() &&
                 string.Equals(p.MainModule?.FileName, Transport.Sibling("Agent"), StringComparison.OrdinalIgnoreCase);
-            return new(edit, agent, p.SessionId);
+            return new(edit, agent, session);
         }
         // The client exited or its image cannot be read. It is not trusted as the agent.
         catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { return new(edit); }

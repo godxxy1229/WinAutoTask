@@ -172,7 +172,7 @@ public static class ScheduleChanges
             rows.Add(new(line, status, candidate, reason));
             added.Add(candidate);
         }
-        error ??= Validation.All([.. state.Rules, .. added], prefs);
+        error ??= Validation.PreviewError([.. state.Rules, .. added], prefs);
         return new([.. rows], [.. added], error);
     }
 
@@ -309,7 +309,7 @@ public static class ScheduleChanges
         for (int i = 0; i < locals.Length; i++)
             if (!used[i]) entries.Add(new(ImportChange.Remove, 0, locals[i], null, ImportFields.None, null));
         var list = results.Select(r => r!).ToArray();
-        error ??= Validation.All(list, prefs);
+        error ??= Validation.PreviewError(list, prefs);
         return new([.. rows.OrderBy(r => r.Source.Line)], [.. entries.Where(e => e.Change == ImportChange.Add).Select(e => e.After!)],
             error, error == null ? list : null, new([.. entries]));
     }

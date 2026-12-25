@@ -3,19 +3,54 @@ namespace WinAutoTask.Core;
 /// <summary>Whether the screen named by a monitor schedule can be used on this PC.</summary>
 public enum ScreenCheck { Ready, Missing, Unapproved }
 
+/// <summary>Only a calendar run gives a time. Other ways to turn the same target on depend on the operator or the PC.</summary>
+public readonly record struct DisplayOnPlan(DateTimeOffset? Automatic, bool Hotkey, bool AfterBoot, bool Idle, bool Disabled)
+{
+    /// <summary>A future on slot exists, but the off condition could be met after it.</summary>
+    public bool OrderUnknown { get; init; }
+
+    // For a conditional off, the search starts at the preview boundary only to exclude expired on slots.
+    // It cannot establish that any of the remaining slots follow the off event.
+    public static DisplayOnPlan After(Schedule off, DateTimeOffset after, IEnumerable<Schedule> rules, TimeZoneInfo zone)
+    {
+        DateTimeOffset? next = null;
+        bool hotkey = false, boot = false, idle = false, disabled = false;
+        foreach (var on in rules)
+        {
+            // A Windows all-screen request may not wake a panel turned off by DDC/CI, and one panel is not all screens.
+            if (on.Id == off.Id || on.Action != ActionKind.MonitorOn || on.Display != off.Display) continue;
+            if (on.Calendar)
+            {
+                var slot = Planner.Next(on, after, zone).FirstOrDefault();
+                if (slot.Rule == null) continue;
+                if (!on.Enabled) disabled = true;
+                else if (next == null || slot.Due < next) next = slot.Due;
+            }
+            else if (on.Enabled)
+            {
+                hotkey |= on.Trigger == Trigger.Hotkey;
+                boot |= on.Trigger == Trigger.AfterBoot;
+                idle |= on.Trigger == Trigger.Idle;
+            }
+        }
+        return new(off.Calendar ? next : null, hotkey, boot, idle, disabled && next == null)
+            { OrderUnknown = !off.Calendar && next != null };
+    }
+}
+
 /// <summary>
 /// What the operator should know about a schedule before saving it on this PC. It explains the checks that the
 /// service makes at run time and never replaces them, so a wrong preview cannot send a command.
 /// Unattended means that runs of a monitor schedule are skipped while the PC is locked or signed out, because control
-/// without a signed-in user is not approved. NoWayOn means that no enabled schedule turns the same target on again after
-/// the next run turns it off.
+/// without a signed-in user is not approved. NoWayOn means no scheduled time is known to follow the off event.
 /// </summary>
 public sealed record DisplayReadiness(ScreenCheck Screen, bool Unattended, bool NoWayOn)
 {
     /// <summary>The monitor schedule acts on every screen.</summary>
     public bool EveryScreen { get; init; }
-    /// <summary>Set with NoWayOn when a schedule for the same target exists but is turned off.</summary>
-    public bool WayOnDisabled { get; init; }
+    /// <summary>Only a future display-off run needs a way back on.</summary>
+    public DisplayOnPlan? OnPlan { get; init; }
+    public bool WayOnDisabled => NoWayOn && OnPlan is { Disabled: true };
     /// <summary>Runs are skipped while the PC is locked, for any reason. See <see cref="SkipsWhileLocked"/>.</summary>
     public bool SkippedWhileLocked { get; init; }
     /// <summary>The schedule is held even when it is turned on. It never falls back to every screen.</summary>
@@ -35,17 +70,15 @@ public sealed record DisplayReadiness(ScreenCheck Screen, bool Unattended, bool 
             DisplayTargets.Approved(approvals, id) ? ScreenCheck.Ready : ScreenCheck.Unapproved;
         // A hotkey or an idle condition needs a signed-in user anyway.
         bool unattended = rule.Trigger is not (Trigger.Hotkey or Trigger.Idle) && !UnattendedVerified(approvals, topology);
-        bool noWayOn = false, disabled = false;
-        if (rule.Action == ActionKind.MonitorOff && OffTime(rule, now, zone) is { } off)
+        DisplayOnPlan? plan = null;
+        if (rule.Enabled && rule.Action == ActionKind.MonitorOff)
         {
-            // The all-screen command in a signed-in session is a Windows power request. It is not known to wake a panel that
-            // DDC/CI turned off, and a schedule for one screen leaves the others off, so only the same target counts.
-            var on = all.Where(o => o.Id != rule.Id && o.Action == ActionKind.MonitorOn && o.Display == rule.Display &&
-                (!o.Calendar || Planner.Next(o, off, zone).Any())).ToArray();
-            noWayOn = !on.Any(o => !rule.Enabled || o.Enabled);
-            disabled = noWayOn && on.Length > 0;
+            if (!rule.Calendar) plan = DisplayOnPlan.After(rule, now, all, zone);
+            else if (Planner.Next(rule, now, zone).Cast<Occurrence?>().FirstOrDefault() is { } off)
+                plan = DisplayOnPlan.After(rule, off.Due, all, zone);
         }
-        return new(screen, unattended, noWayOn) { EveryScreen = rule.Display == null, WayOnDisabled = disabled, SkippedWhileLocked = locked };
+        return new(screen, unattended, plan is { Automatic: null })
+            { EveryScreen = rule.Display == null, OnPlan = plan, SkippedWhileLocked = locked };
     }
 
     /// <summary>
@@ -54,10 +87,6 @@ public sealed record DisplayReadiness(ScreenCheck Screen, bool Unattended, bool 
     /// </summary>
     public static bool SkipsWhileLocked(Schedule rule, string[] approvals, string? topology) => rule.Trigger != Trigger.Hotkey &&
         (Readiness.UsesUnlockedTray(rule) || rule.Monitor && !UnattendedVerified(approvals, topology));
-
-    /// <summary>When the screens go off next. A condition can be met at any time. Null when no run is left.</summary>
-    static DateTimeOffset? OffTime(Schedule rule, DateTimeOffset now, TimeZoneInfo zone) => !rule.Calendar ? now :
-        Planner.Next(rule, now, zone).Select(o => (DateTimeOffset?)o.Due).FirstOrDefault();
 
     /// <summary>Approval of the whole display setup. An approved single screen does not include it.</summary>
     static bool UnattendedVerified(string[] approvals, string? topology) => topology == null

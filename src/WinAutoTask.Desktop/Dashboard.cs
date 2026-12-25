@@ -52,7 +52,15 @@ public sealed class Dashboard(Snapshot s)
     public DateTimeOffset Now => s.Now.ToLocalTime();
     public IEnumerable<Occurrence> Upcoming => Planner.Range(Rules, Now, Now.AddHours(24), TimeZoneInfo.Local, includeSkips: true);
     bool Eligible(Schedule rule) => Readiness.Eligible(rule, s);
-    bool Held => s.ClockHold || s.Diagnostics?.Mode is "Recovering" or "Protected" or "NeedsOperator";
+    internal bool Held => s.ClockHold || s.Diagnostics?.Mode is "Recovering" or "Protected" or "NeedsOperator";
+    internal bool InstallReview => s.BeforeInstall != null && s.CanEdit && s.Data is { Paused: true, Until: null } && !Held;
+    // A successful read proves connectivity, not that the service can execute schedules.
+    internal string ConnectionWarning(NextStep? step, bool hasWarnings) =>
+        Held ? T("실행 차단") :
+        s.Diagnostics?.Mode == "MonitorOnly" ? T("모니터 전용") :
+        Hold is not (null or Readiness.Checking) ? T("자동 재개 보류") :
+        hasWarnings || step?.Key is "tray" or "screen" or "locked" ? T("확인 필요") :
+        s.Data.Paused && Enabled > 0 ? T("일시 중지") : "";
     public bool Timed => s.Data.Paused && s.Data.Until > Now && !Held &&
         !s.Issues.Any(i => i != T("Windows 예약 대조 중") && i != T("백업 실패 · 저장소 확인"));
     DateTimeOffset ReadyAt => s.Started.AddSeconds(s.Data.Settings.StartWait);
@@ -63,15 +71,26 @@ public sealed class Dashboard(Snapshot s)
         {
             if (Held || s.Data.Paused && !Timed) return null;
             var after = Timed ? s.Data.Until!.Value : Now;
-            return ReadyAt > after ? ReadyAt.AddTicks(-1) : after;
+            return ResumePreview.After(after, ReadyAt);
         }
     }
-    public Occurrence? First => From is not { } after ? null :
+    Occurrence? FirstAfter(DateTimeOffset after) =>
         Rules.Where(r => r.Enabled && Eligible(r)).SelectMany(r => Planner.Next(r, after, TimeZoneInfo.Local))
-            .OrderBy(o => o.Due).Cast<Occurrence?>().FirstOrDefault();
+            .OrderBy(o => o.Due).ThenBy(o => o.Rule.Id).Cast<Occurrence?>().FirstOrDefault();
+    public Occurrence? First => From is { } after ? FirstAfter(after) : null;
+    internal string DisplayOnNote(Occurrence first)
+    {
+        if (first.Rule.Action != ActionKind.MonitorOff || Readiness.Of(first.Rule, s) == RunBlock.Screen) return "";
+        var rules = s.Diagnostics?.Mode == "MonitorOnly" ? Rules.Where(Eligible) : Rules;
+        var plan = DisplayOnPlan.After(first.Rule, first.Due, rules, TimeZoneInfo.Local);
+        return "\n" + DateText.DisplayOn(plan, Now);
+    }
     public string ResumeLabel => Timed ? T("{0} 재개 예정 · {1}분 남음", DateText.Local(s.Data.Until!.Value, Now.Year,
         s.Data.Until.Value.LocalDateTime.Date == Now.Date ? "HH:mm" : "MM.dd HH:mm"),
         Math.Ceiling((s.Data.Until.Value - Now).TotalMinutes)) : "";
+    internal string TimedPauseNotice => s.Data is not { Paused: true, Until: { } end } ? "" :
+        end <= Now ? HoldLabel : Timed ? T("{0} 자동 재개 예정", DateText.Upcoming(end, Now)) :
+        T("자동 재개 설정 · {0}", DateText.Upcoming(end, Now));
     /// <summary>Reason token of a timed pause that is past its end. Null when no pause is overdue.</summary>
     public string? Hold => Readiness.ResumeHold(s);
     /// <summary>State and cause of an overdue pause. It never names the end time that has already passed.</summary>
@@ -163,24 +182,24 @@ public sealed class Dashboard(Snapshot s)
         get
         {
             var step = Suggested;
-            if (step == null || s.BeforeInstall == null || !s.CanEdit || !s.Data.Paused || Held) return step;
+            if (!InstallReview) return step;
+            step ??= new("resume", "", "", T("자동화 재개"));
             var prior = s.BeforeInstall switch
             {
                 "running" => T("설치 전 실행 중 → 현재 일시 중지"),
                 "timed" => T("시간제 중지 → 직접 재개할 때까지 중지"),
-                _ => T("설치 전과 같이 일시 중지")
+                "paused" => T("설치 전과 같이 일시 중지"),
+                _ => T("설치 후 일시 중지")
             };
             var devices = s.AgentOnline ? (s.AgentLocked ? T("PC 잠김") : T("트레이 연결됨")) : T("트레이 연결 안 됨");
             var missing = Rules.Count(r => r.Enabled && Readiness.Of(r, s) == RunBlock.Screen);
             if (missing > 0) devices += " · " + T("화면 승인 필요 {0}건", missing);
-            var detail = T("예약 {0}건 중 {1}건 켜짐", Rules.Length, Enabled) + " · " + devices;
-            if (step.Key == "resume")
-            {
-                var first = ResumePreview.Create(Rules.Where(Eligible), Now, TimeZoneInfo.Local, ReadyAt).First;
-                if (first is { } o) detail += "\n" + T("재개 후 첫 예약") + " · " + DateText.Local(o.Due, Now.Year, "MM.dd HH:mm:ss") + " " + o.Rule.Name;
-                return step with { Title = prior, Detail = detail };
-            }
-            return step with { Detail = prior + " · " + detail + "\n" + step.Detail };
+            string detail = Enabled > 0 ? T("예약 {0}건이 켜져 있지만 재개하기 전에는 실행되지 않습니다.", Enabled) : T("켜진 예약이 없습니다");
+            detail += "\n" + devices;
+            if (FirstAfter(ResumePreview.After(Now, ReadyAt)) is { } first)
+                detail += "\n" + T("재개 후 첫 예약") + " · " + DateText.Upcoming(first.Due, Now) + " " + first.Rule.Name + DisplayOnNote(first);
+            else if (Enabled > 0) detail += "\n" + T("시각이 정해진 다음 실행이 없습니다.");
+            return step with { Title = prior, Detail = detail, Action = step.Key == "resume" ? T("재개 전 확인") : step.Action };
         }
     }
 
@@ -194,7 +213,7 @@ public sealed class Dashboard(Snapshot s)
                     T("관리자에게 현재 계정을 WinAutoTask Operators 그룹에 직접 추가해 달라고 요청한 뒤 다시 확인을 누르세요."), T("다시 확인"));
             if (Rules.Length > 0 && Enabled == 0)
                 return new("enable", T("켜진 예약이 없습니다"), T("예약 {0}건이 모두 꺼져 있습니다. 내용을 검토한 뒤 사용할 예약을 켜세요.", Rules.Length), T("꺼진 예약 검토"));
-            if (s.Data.Paused && s.Data.Until == null && Enabled > 0 && !s.ClockHold && s.Diagnostics?.Mode is not ("Recovering" or "Protected"))
+            if (s.Data.Paused && s.Data.Until == null && Enabled > 0 && !Held)
                 return new("resume", T("자동화가 일시 중지되어 있습니다"), T("켜진 예약 {0}건이 실행되지 않습니다. 예약을 검토한 뒤 재개하세요.", Enabled), T("자동화 재개"));
             if (From is { } ready && Readiness.Find(s, RunBlock.Screen, ready, TimeZoneInfo.Local) is { } held)
                 return new("screen", T("지정 화면 승인이 필요합니다"), Planned(held) + " · " + T("이 PC에서 화면을 확인할 때까지 실행하지 않습니다.") + Others(held),

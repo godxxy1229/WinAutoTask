@@ -5,11 +5,13 @@ namespace WinAutoTask.Service;
 
 public sealed partial class Coordinator
 {
+    const int TrayReplySeconds = 20, WorkerReplySeconds = 8;
     sealed class Job(Occurrence o, DateTimeOffset target)
     {
         public Occurrence O = o;
         public DateTimeOffset Target = target;
-        public bool Sent, Prompt, Deferred, Approved, Canceled;
+        public bool Sent, Prompt, Deferred, Approved, Canceled, DisplayCatchUp;
+        public DateTimeOffset Delivery => Prompt ? Target.AddSeconds(-60) : Target;
         public int SessionId = -1;
         public long? NoInputSince;
         public DateTimeOffset Expires;
@@ -18,7 +20,17 @@ public sealed partial class Coordinator
     }
     readonly RecentSet<string> announced = new(1024);
     readonly Queue<Dispatch> notices = [];
-    void Start(Occurrence o, long? noInputSince = null)
+    // Allow two normal tray pulses before delivery. A deferred warning becomes due
+    // a minute before its action. Keep active deliveries and cancellations responsive.
+    bool NeedsFastPolling(DateTimeOffset now)
+    {
+        if (pending.Count == 0) return false;
+        var soon = now.AddSeconds(3);
+        foreach (var j in pending.Values)
+            if (j.Sent || j.Work != null || j.Canceled || j.Delivery <= soon) return true;
+        return false;
+    }
+    void Start(Occurrence o, long? noInputSince = null, bool displayCatchUp = false)
     {
         var rule = o.Rule;
         if(!Eligible(rule)){store.Finish(o,Result.Skip("복구 후 모니터 예약만 실행"),Now);return;}
@@ -30,10 +42,16 @@ public sealed partial class Coordinator
             store.Finish(o, Result.Unknown("깨우기 예약 도달 · 물리 상태 미확인"), Now);
             return;
         }
+        // A new slot or hotkey can arrive between claiming a recovery and handing it over.
+        if (rule.Monitor && !displayCatchUp)
+            foreach (var j in pending.Values)
+                if (j.DisplayCatchUp && !j.Sent && j.Work == null && Planner.SameTarget(rule, j.O.Rule))
+                    j.Canceled = true;
         var target = o.Due;
         if (rule.Action == ActionKind.RandomShutdown) target = target.AddSeconds(Random.Shared.Next(1, int.Parse(rule.Value) * 60));
         if (rule.Power && rule.Warn) target = target.AddSeconds(60);
-        pending.Add(Guid.NewGuid(), new(o, target) { Prompt = rule.Power && rule.Warn, NoInputSince = noInputSince });
+        pending.Add(Guid.NewGuid(), new(o, target)
+            { Prompt = rule.Power && rule.Warn, NoInputSince = noInputSince, DisplayCatchUp = displayCatchUp });
         NotifyAgent();
     }
     void Complete(Guid id, Result result)
@@ -84,7 +102,7 @@ public sealed partial class Coordinator
             if (j.NoInputSince is long boundary && (!Online || !IdleForRecovery(active!, boundary)))
             { Complete(id, Result.Skip(AgentMessages.KeepDisplay)); continue; }
             if (!ScreenApproved(r)) { Complete(id, Result.Skip(AgentMessages.ScreenApproval)); continue; }
-            var due = j.Prompt ? j.Target.AddSeconds(-60) : j.Target;
+            var due = j.Delivery;
             if (now < due) continue;
             if (Planner.TooLate(due, now)) { Complete(id, Result.Skip("실행 시각 경과")); continue; }
             bool session = Readiness.NeedsSession(r.Action);
@@ -95,7 +113,9 @@ public sealed partial class Coordinator
             }
             if (r.Monitor && (string.IsNullOrEmpty(hardware) || !State.VerifiedDisplays.Contains(hardware)))
             { Complete(id, Result.Skip("무인 모니터 제어 미검증")); continue; }
-            j.Expires = now.AddSeconds(r.Action == ActionKind.SyncTime ? 15 : 8);
+            if (j.DisplayCatchUp && DisplayDueSoon(r, now, WorkerReplySeconds))
+            { Complete(id, Result.Skip("동시 예약 충돌")); continue; }
+            j.Expires = now.AddSeconds(r.Action == ActionKind.SyncTime ? 15 : WorkerReplySeconds);
             j.Cancel.CancelAfter(j.Expires - now);
             var cancel = j.Cancel.Token;
             j.Work = Task.Run(async () => await execute(r, cancel), cancel);
@@ -168,7 +188,7 @@ public sealed partial class Coordinator
                 if (j.Canceled || j.Sent || j.Work != null) continue;
                 if (j.O.Rule.Trigger == Trigger.Idle && (s.IdleSeconds is not long seconds ||
                     seconds < j.O.Rule.Minutes * 60L || idleEpoch.GetValueOrDefault(j.O.Rule.Id) != s.Id + "/" + s.InputEpoch)) continue;
-                var due = j.Prompt ? j.Target.AddSeconds(-60) : j.Target;
+                var due = j.Delivery;
                 if (now < due || Planner.TooLate(due, now)) continue;
                 var r = j.O.Rule;
                 if (!j.Prompt && (r.Power && r.Action != ActionKind.LogOff || r.Action == ActionKind.SyncTime)) continue;
@@ -179,8 +199,11 @@ public sealed partial class Coordinator
                     Complete(id, Result.Skip(AgentMessages.KeepDisplay));
                     continue;
                 }
+                // The reply timeout starts on this pulse, which can be later than the claim.
+                if (j.DisplayCatchUp && DisplayDueSoon(r, now, TrayReplySeconds))
+                { Complete(id, Result.Skip("동시 예약 충돌")); continue; }
                 j.Sent = true; j.SessionId = s.Id;
-                j.Expires = j.Prompt ? j.Target.AddSeconds(2) : now.AddSeconds(r.Action == ActionKind.Keys ? 310 : 20);
+                j.Expires = j.Prompt ? j.Target.AddSeconds(2) : now.AddSeconds(r.Action == ActionKind.Keys ? 310 : TrayReplySeconds);
                 tasks.Add(new(id, r.Id, State.Generation, j.Prompt ? j.Target : j.Expires, r, j.Prompt, j.Deferred,
                     NoInputSince: j.NoInputSince));
             }
@@ -189,15 +212,16 @@ public sealed partial class Coordinator
         // A press during a hold that an operator asked for is ignored as before.
         else if (transient && !fault && !State.Paused && !pauseRequested && highWater == null) store.SkipLater(presses, now);
         return new(Jobs: tasks.ToArray(), Generation: State.Generation, Hotkeys: hotkeys, Paused: blocked, DoubleClick: State.Settings.DoubleClick,
-            CanEdit: peer.Operator, Signal:revision, MonitorOnly:restricted, Alert: ServiceAlert, FastPulse:pending.Count>0||
+            CanEdit: peer.Operator, Signal:revision, MonitorOnly:restricted, Alert: ServiceAlert, FastPulse:NeedsFastPolling(now) ||
                 (!blocked && State.Rules.Any(NearIdleDeadline)));
     }
     // The tray supplies whole seconds. Switch to the short interval early enough for a
     // 1.5 s normal pulse and rounding. Never extrapolate elapsed idle time to issue a job.
-    bool NearIdleDeadline(Schedule rule)
+    bool NearIdleDeadline(Schedule rule) => NearIdleDeadline(rule, 3);
+    bool NearIdleDeadline(Schedule rule, int seconds)
     {
         if (!rule.Enabled || rule.Trigger != Trigger.Idle || !Eligible(rule) ||
-            active is not { IdleSeconds: long idle } session || idle < rule.Minutes * 60L - 3 || !Online)
+            active is not { IdleSeconds: long idle } session || idle < rule.Minutes * 60L - seconds || !Online)
             return false;
         // Locked sessions may still have eligible system or approved display actions.
         // Continue to sample those thresholds, but stop after this input epoch is claimed.

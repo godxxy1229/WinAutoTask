@@ -10,6 +10,84 @@ namespace WinAutoTask.UiChecks;
 
 partial class Program
 {
+    /// <summary>Review an upgrade that left scheduling paused. Only in-memory replies are used for the decisions.</summary>
+    static async Task CheckUpgradeHome(MainWindow w)
+    {
+        var now = new DateTimeOffset(new DateTime(2028, 1, 10, 17, 30, 0, DateTimeKind.Local));
+        Schedule Display(bool on, int hour, int minute = 0) => new()
+        {
+            Name = on ? T("모니터 켜기") : T("모니터 끄기"), Enabled = true,
+            Action = on ? ActionKind.MonitorOn : ActionKind.MonitorOff, Time = new(hour, minute),
+            Start = DateOnly.FromDateTime(now.LocalDateTime)
+        };
+        var state = new State { Paused = true, Rules = [Display(false, 18), Display(true, 8, 30),
+            .. Enumerable.Range(9, 9).Select(hour => Display(hour % 2 == 0, hour))] };
+        var installed = new Snapshot(state, now.AddMinutes(-5), now, false, true, true, [], [], "synthetic", 0, null,
+            BeforeInstall: "running");
+        var current = installed;
+        var read = w.ReadService;
+        var send = w.SendService;
+        var present = Dialogs.Present;
+        double width = w.Width;
+        List<Request> sent = [];
+        int reads = 0;
+        w.ReadService = _ => { reads++; return Task.FromResult(new Response(View: current)); };
+        w.SendService = request =>
+        {
+            sent.Add(request);
+            current = current with { BeforeInstall = null, Data = current.Data with { Paused = true, Until = null } };
+            return Task.FromResult(new Response());
+        };
+        try
+        {
+            await w.SetSessionLocked(true);
+            if (w.RefreshInterval != TimeSpan.FromSeconds(30)) throw new Exception("Locked window still polls at full speed");
+            await w.SetSessionLocked(false);
+            if (reads == 0 || w.RefreshInterval != TimeSpan.FromSeconds(3)) throw new Exception("Unlock did not refresh immediately");
+            if (!w.StayPaused.IsVisible || w.NextAction.Content as string != T("재개 전 확인") ||
+                !w.NextDetail.Text.Contains(T("예약 {0}건이 켜져 있지만 재개하기 전에는 실행되지 않습니다.", 11)) ||
+                !w.NextDetail.Text.Contains(T("오늘 {0}", "18:00")) || !w.NextDetail.Text.Contains(T("내일 {0}", "08:30")) ||
+                System.Windows.Automation.AutomationProperties.GetHelpText(w.NextAction) != w.NextDetail.Text)
+                throw new Exception("Upgrade review lacks the pause impact or the next display times: " + w.NextDetail.Text);
+            foreach (int size in new[] { 1000, 560 })
+            {
+                w.Width = size;
+                CheckLanguage(w, "upgrade");
+                foreach (var button in new[] { w.StayPaused, w.NextAction })
+                    if (button.TranslatePoint(new Point(button.ActualWidth, 0), w.Scroll).X > w.Scroll.ViewportWidth + 1)
+                        throw new Exception("Clipped upgrade action at " + size);
+                Capture(w, size == 1000 ? "upgrade-paused" : "upgrade-paused-narrow");
+            }
+            Dialogs.Present = _ => false;
+            Press(w, "StayPaused");
+            if (sent.Count != 0) throw new Exception("Closing the upgrade decision acknowledged it");
+            Dialogs.Present = _ => true;
+            Press(w, "StayPaused");
+            await Until(() => !w.StayPaused.IsVisible, 3000, "Upgrade decision did not clear");
+            if (sent is not [{ Op: Operation.Pause, Until: null }]) throw new Exception("Staying paused must never resume");
+
+            w.Width = 1000;
+            current = installed with { BeforeInstall = null,
+                Diagnostics = new("Recovering", "저장소 응답 대기", 300, 310, 0, 0, 0, 0, null, [], 0, false) };
+            await w.SetSessionLocked(true);
+            await w.SetSessionLocked(false);
+            if (!w.Connected || !w.ServiceStatus.Text.Contains(T("실행 차단")) || !w.RailStatus.Text.Contains(T("실행 차단")) ||
+                w.NextStepCard.IsVisible || w.NextTime.Text != "—") throw new Exception("A connected but blocked service looks ready");
+            CheckLanguage(w, "connected but blocked");
+            Capture(w, "connected-blocked");
+            await CheckTimedTray(w, installed, view => current = view, sent);
+        }
+        finally
+        {
+            w.Width = width;
+            w.ReadService = read;
+            w.SendService = send;
+            Dialogs.Present = present;
+            await w.SetSessionLocked(true);
+            await w.SetSessionLocked(false);
+        }
+    }
+
     /// <summary>Next steps, overdue pauses, older dates and the count of further runs on synthetic snapshots.</summary>
     static void CheckHealthNotice(MainWindow w)
     {

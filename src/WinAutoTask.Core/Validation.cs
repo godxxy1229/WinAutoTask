@@ -131,6 +131,17 @@ public static class Validation
 
     static string? Group(Schedule rule) => rule.Trigger == Trigger.Hotkey ? "hotkey" : Planner.ConflictGroup(rule);
 
+    // Both import modes must agree with the service before presenting the final
+    // confirmation. Keep the existing wire JSON limit separate from the 1 MiB file cap.
+    public const int RuleJsonLimit = 400_000;
+    public static bool Fits(Schedule[] rules) => Json.Write(rules).Length <= RuleJsonLimit;
+    public static string? PreviewError(Schedule[] rules, Preferences settings)
+    {
+        if (All(rules, settings) is { } error) return error;
+        int excess = Json.Write(rules).Length - RuleJsonLimit;
+        return excess <= 0 ? null : I18n.T("적용 후 예약 용량이 한도를 {0}자 초과합니다. 예약 수나 예외 날짜를 줄이세요.", excess);
+    }
+
     public static string? All(Schedule[] rules, Preferences settings)
     {
         if (rules.Length > 256 || settings.StartWait is < 0 or > 86400) return I18n.T("예약은 256개, 시작 지연은 86,400초까지 가능합니다.");

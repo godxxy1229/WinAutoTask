@@ -18,8 +18,7 @@ public partial class MainWindow
     internal static string ResumeMessage(Snapshot view, ResumePreview preview, bool recalculated)
     {
         int on = view.Data.Rules.Count(r => r.Enabled);
-        var today = view.Now.ToLocalTime().Date;
-        string When(Occurrence o) => Ui.Local(o.Due, (o.Due.ToLocalTime().Date == today ? "" : "MM.dd (ddd) ") + (o.Due.Second == 0 ? "HH:mm" : "HH:mm:ss"));
+        string When(Occurrence o) => DateText.Upcoming(o.Due, view.Now);
         static string Name(Schedule r) => r.Label + (r.Name.Trim() == r.Label ? "" : " · " + r.Name);
         static string What(Occurrence o) => Name(o.Rule);
         List<string> lines = [];
@@ -32,6 +31,11 @@ public partial class MainWindow
         lines.Add(T("켜진 예약 {0}건의 실행을 다시 허용합니다.\n지나간 예약은 실행하지 않습니다.", on));
         lines.Add("");
         lines.Add(preview.First is { } first ? T("다음 {0}  {1}", When(first), What(first)) : T("시각이 정해진 다음 실행이 없습니다."));
+        if (preview.First is { Rule.Action: ActionKind.MonitorOff } off)
+        {
+            var plan = preview.DisplayOns.FirstOrDefault(d => d.Rule.Id == off.Rule.Id).Plan;
+            if (plan.Automatic != null) lines.Add(DateText.DisplayOn(plan, view.Now));
+        }
         if (preview.Power.Length > 0)
         {
             lines.Add("");
@@ -51,7 +55,14 @@ public partial class MainWindow
         }
         Note(T("지정 화면을 승인하지 않아 실행하지 않을 예약 {0}건", preview.Held.Length), preview.Held);
         Note(T("PC가 잠겨 있으면 건너뛸 예약 {0}건", preview.SkippedWhileLocked.Length), preview.SkippedWhileLocked);
-        Note(T("화면을 끈 뒤 다시 켜는 예약이 없습니다 · {0}건", preview.NoWayOn.Length), preview.NoWayOn);
+        var missing = preview.DisplayOns.Where(d => d.Plan.Automatic == null).ToArray();
+        if (missing.Length > 0)
+        {
+            lines.Add("");
+            lines.Add(T("화면을 끈 뒤 켜기 시각이 정해지지 않은 예약 {0}건", missing.Length));
+            lines.AddRange(missing.Take(3).Select(d => "·  " + Name(d.Rule) + " · " + DateText.DisplayOn(d.Plan, view.Now)));
+            if (missing.Length > 3) lines.Add(T("외 {0}건", missing.Length - 3));
+        }
         return string.Join("\n", lines);
     }
 

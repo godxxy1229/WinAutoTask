@@ -45,18 +45,21 @@ public sealed partial class Coordinator : IAsyncDisposable
     DateTimeOffset clockSample;
     // A delayed database open can move the scheduling cursor to an old checkpoint.
     // Only compare elapsed time against a sample taken in this process.
-    void Anchor(DateTimeOffset now)
+    void Anchor(DateTimeOffset now) => Anchor(now, awake(), uptime());
+    void Anchor(DateTimeOffset now, long run, long up)
     {
         cursor = clockSample = now;
-        lastAwake = awake();
-        lastUptime = uptime();
+        lastAwake = run;
+        lastUptime = up;
     }
     Task<Registration>? sync;
     Task? backup;
     bool backupReserved;
     bool repeatSync;
-    DateTimeOffset syncSince;
-    DateTimeOffset cursor, lastAgent, nextMaintenance, checkedAt;
+    const int RegistrationIntervalMinutes = 15;
+    int registrationRetryMinutes = 1;
+    long syncSince, nextRegistrationCheck;
+    DateTimeOffset cursor, lastAgent, nextMaintenance;
     DateTimeOffset? highWater;
     Session? active;
     Registration registration = new([], 0);
@@ -139,11 +142,10 @@ public sealed partial class Coordinator : IAsyncDisposable
     void Reconcile()
     {
         NotifyAgent();
-        checkedAt = Now;
-        var snapshot = State with { Paused = blocked || restricted };
         if (demo) { registration = new([], 0); return; }
         if (sync != null) { repeatSync = true; return; }
-        syncSince = Now;
+        var snapshot = State with { Paused = blocked || restricted };
+        syncSince = uptime();
         registration = new(["Windows 예약 대조 중"], -1);
         sync = Task.Run(() => registrar.Apply(snapshot));
     }
@@ -154,9 +156,25 @@ public sealed partial class Coordinator : IAsyncDisposable
             registration = sync.IsCompletedSuccessfully ? sync.Result : new(["Windows 예약 상태 확인 실패"], -1);
             if (sync.IsFaulted) _ = sync.Exception;
             sync = null;
+            // Only the check for the latest state counts. A queued change still
+            // runs immediately, and resume waits for that check to succeed.
             if (repeatSync) { repeatSync = false; Reconcile(); }
+            else if (registration.Errors.Length == 0)
+            {
+                registrationRetryMinutes = 1;
+                nextRegistrationCheck = syncSince + RegistrationIntervalMinutes * 60_000L;
+            }
+            else
+            {
+                nextRegistrationCheck = uptime() + registrationRetryMinutes * 60_000L;
+                registrationRetryMinutes = Math.Min(RegistrationIntervalMinutes, registrationRetryMinutes * 2);
+            }
         }
-        else if (sync != null && now - syncSince > TimeSpan.FromSeconds(10)) registration = new(["Windows 예약 응답 지연 · 중지 결과 미확인"], -1);
+        else if (sync != null && uptime() - syncSince > 10_000) registration = new(["Windows 예약 응답 지연 · 중지 결과 미확인"], -1);
+        // A storage or clock hold can return from Tick before the periodic check.
+        // Retry failed removals with a paused snapshot even throughout a long hold.
+        else if (sync == null && registration.Errors.Length > 0 && (fault || transient || highWater != null) &&
+            uptime() >= nextRegistrationCheck) Reconcile();
         if (backup?.IsCompleted == true)
         {
             maintenanceFailed = backup.IsFaulted; nextScan=0;
@@ -180,7 +198,7 @@ public sealed partial class Coordinator : IAsyncDisposable
             return "자동화를 기한 없이 중지하고 진행 중인 작업을 확인하세요.";
         if (request.Rules is not { Length: > 0 } rules) return "교체할 예약이 없습니다.";
         if (Validation.All(rules, request.Settings ?? State.Settings) is { } error) return error;
-        if (Json.Write(rules).Length > 400000) return "설정 용량 초과";
+        if (!Validation.Fits(rules)) return "설정 용량 초과";
         var local = State.Rules.ToDictionary(r => r.Id);
         bool unchanged = rules.Length == local.Count && (request.Settings ?? State.Settings) == State.Settings;
         foreach (var rule in rules)
@@ -193,8 +211,9 @@ public sealed partial class Coordinator : IAsyncDisposable
         return unchanged ? "바뀌는 예약 없음" : null;
     }
 
+    // A future start is protected too. AcceptClock rebases it durably.
     bool ProtectedSnapshot(DateTimeOffset now) =>
-        store.ReplacedAt is { } at && at <= now && now - at < TimeSpan.FromDays(1);
+        store.ReplacedAt is { } at && now - at < TimeSpan.FromDays(1);
 
     // Count removed identities rather than the net change. A single edit may add
     // rules while removing others. Reject malformed input in normal validation.
@@ -219,6 +238,7 @@ public sealed partial class Coordinator : IAsyncDisposable
                 if (removed.Length < 2 || req.Version != State.Version) return HandleCore(req, peer);
                 if (ProtectedSnapshot(Now)) protectedRules = removed;
                 if (Validation.All(req.Rules!, req.Settings ?? State.Settings) is { } invalid) return new(invalid);
+                if (!Validation.Fits(req.Rules!)) return new("설정 용량 초과");
             }
             // A replacement or deletion refused below is still the operator's decision.
             if ((fault || transient) && req.Op != Operation.Backup) { DropRecovery(); DropHeldSlots(); }
@@ -349,6 +369,9 @@ public sealed partial class Coordinator : IAsyncDisposable
     }
     string? Change(Request req, DateTimeOffset now, bool protectedChange = false)
     {
+        // Keep both clocks paired with the change's start, even if saving or canceling work blocks.
+        // The next tick must still see any sleep or wall-clock jump during the change.
+        long run = awake(), up = uptime();
         ObserveRollback(now);
         State next = State;
         switch (req.Op)
@@ -358,7 +381,7 @@ public sealed partial class Coordinator : IAsyncDisposable
                 RequestPause(null);
                 if (now > highWater.Value) Missed(highWater.Value, now, "서비스 또는 시계 공백");
                 store.ResetClock(now);
-                highWater=null;Anchor(now);
+                highWater=null;Anchor(now, run, up);
                 if (started > now) started = now;
                 zoneCheck=default;
                 nextMaintenance=now.AddMinutes(5);
@@ -384,7 +407,7 @@ public sealed partial class Coordinator : IAsyncDisposable
                 var rules = req.Rules ?? State.Rules;
                 var prefs = req.Settings ?? State.Settings;
                 if (Validation.All(rules, prefs) is { } error) return error;
-                if (Json.Write(rules).Length > 400000) return "설정 용량 초과";
+                if (!Validation.Fits(rules)) return "설정 용량 초과";
                 var before = State.Rules.ToDictionary(r => r.Id);
                 if (restricted && (!State.Paused || State.Until != null) &&
                     rules.Any(r => r.Enabled && r.Calendar && r.Monitor && before.GetValueOrDefault(r.Id) != r))
@@ -462,7 +485,7 @@ public sealed partial class Coordinator : IAsyncDisposable
         }
         if (highWater == null)
         {
-            Anchor(now);
+            Anchor(now, run, up);
             store.Cursor(now);
         }
         if (priorRules != next.Rules)
@@ -582,7 +605,7 @@ public sealed partial class Coordinator : IAsyncDisposable
                 string? reason = DateRules.Exclusion(o.Rule, o.Due, zone) ?? (blocked ? "전체 일시 중지" : gap || Planner.TooLate(o.Due, now) ? "실행 시각 경과" :
                     o.Rule.Calendar && o.Due < started.AddSeconds(State.Settings.StartWait) ? "시작 대기 중" :
                     due.Any(d => d.Rule.Id != o.Rule.Id && Planner.SameTarget(o.Rule,d.Rule) && DateRules.Exclusion(d.Rule, d.Due, zone) == null) ||
-                        pending.Values.Any(j => Planner.SameTarget(o.Rule,j.O.Rule)) ? "동시 예약 충돌" : null);
+                        pending.Values.Any(j => BlocksSlot(j, now) && Planner.SameTarget(o.Rule,j.O.Rule)) ? "동시 예약 충돌" : null);
                 if (reason != null) { store.Finish(o, Result.Skip(reason), now); continue; }
                 Start(o);
             }
@@ -596,12 +619,13 @@ public sealed partial class Coordinator : IAsyncDisposable
             // Changes, due slots and controlled shutdown still persist the cursor.
             var interval = State.Paused && State.Until == null ? TimeSpan.FromMinutes(5) : TimeSpan.FromSeconds(30);
             if (store.Checkpoint == null || now - store.Checkpoint >= interval || due.Count > 0) store.Cursor(now);
-            if (now >= nextMaintenance && !backupReserved && backup == null && highWater == null && !DeferMaintenance(now, monotonic))
+            if (now >= nextMaintenance && !backupReserved && backup == null && highWater == null &&
+                !ProtectedSnapshot(now) && !DeferMaintenance(now, monotonic))
             {
                 backup = store.BackupAsync(now, true);
                 nextMaintenance = now.AddHours(24);
             }
-            if (now - checkedAt >= TimeSpan.FromMinutes(15)) Reconcile();
+            if (!demo && sync == null && up >= nextRegistrationCheck) Reconcile();
         }
     }
 }

@@ -8,8 +8,14 @@ internal sealed class EngineStartException(string? detail = null)
     : Exception("The new scheduling service did not confirm its paused state." + (detail == null ? "" : " " + detail));
 
 /// <summary>Service, task, process and permission steps on this PC. Tests replace them so no real service is touched.</summary>
-public class SetupMachine(SetupLayout layout)
+public abstract class SetupMachine(SetupLayout layout)
 {
+    // Test machines supply their own service operations and must never fall through to the real SCM.
+    internal virtual ServicePolicy CapturePolicy() => ServicePolicy.Default(ServiceIsActive());
+    internal virtual void BlockStarts() { }
+    internal virtual void AllowProbe() { }
+    internal virtual void RestorePolicy(ServicePolicy policy) { }
+
     static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(90);
     static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(60);
     static readonly TimeSpan CloseGrace = TimeSpan.FromSeconds(10);
@@ -70,4 +76,12 @@ public class SetupMachine(SetupLayout layout)
     public virtual void RegisterTasks() => TaskRegistration.Register(layout);
     public virtual void UnregisterTasks() => TaskRegistration.Unregister(layout);
     public virtual void ClosePrograms() => RunningPrograms.Close(layout, CloseGrace);
+}
+
+internal sealed class WindowsSetupMachine(SetupLayout layout) : SetupMachine(layout)
+{
+    internal override ServicePolicy CapturePolicy() => ServiceRegistration.ReadPolicy();
+    internal override void BlockStarts() => ServiceRegistration.BlockStarts();
+    internal override void AllowProbe() => ServiceRegistration.AllowProbe();
+    internal override void RestorePolicy(ServicePolicy policy) => ServiceRegistration.RestorePolicy(policy);
 }

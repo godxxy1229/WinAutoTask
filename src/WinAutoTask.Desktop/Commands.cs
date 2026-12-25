@@ -34,7 +34,7 @@ public partial class MainWindow
     /// A pause sent from an open dialog raises the version of the settings. When it was the only change, an edit confirmed
     /// in that dialog moves along with it. The service still refuses the edit after any other change. A resume never moves along.
     /// </summary>
-    async Task<bool> Change(Request request, bool edit = true)
+    async Task<bool> Change(Request request, bool edit = true, bool exactVersion = false)
     {
         if (edit ? !CanEdit : !CanAct) return false;
         working = true; Controls();
@@ -43,7 +43,7 @@ public partial class MainWindow
         {
             await stopTask;
             long version = request.Version < 0 ? viewVersion : request.Version;
-            if (pauseStep is { } step && step.From == version &&
+            if (!exactVersion && pauseStep is { } step && step.From == version &&
                 request.Op is Operation.Save or Operation.Settings or Operation.Replace or Operation.VerifyDisplay or Operation.RevokeDisplay) version = step.To;
             var reply = await Send(request with { Version = version });
             if (reply.Error != null) Info(reply.Error);
@@ -131,7 +131,7 @@ public partial class MainWindow
         if (editing || !CanEdit || model == null) return;
         var original = model.Data;
         bool fresh = rule == null || copy;
-        if (!fresh && original.Rules.All(r => r.Id != rule!.Id))
+        if (!fresh && !original.Rules.Contains(rule!))
         {
             Info(T("설정이 변경됐습니다. 새로 고친 뒤 다시 시도하세요."));
             return;
@@ -142,17 +142,18 @@ public partial class MainWindow
         finally { editing = false; Controls(); }
     }
     /// <summary>
-    /// The editor stays the owner of the input until the service has stored it. Before saving, the current state is read. A
-    /// pause set meanwhile does not get in the way. After any other change, or when saving fails, the editor opens again
-    /// with the same input on the current state, and the operator decides.
+    /// Keep the input and its basis together, including after a cancelled review, a refused save or a lost connection.
+    /// Only a reviewed result can move to a different basis. A stricter pause alone needs no review.
     /// </summary>
     async Task EditUntilSaved(Schedule? rule, Snapshot view, bool fresh, bool enabling)
     {
         var original = view.Data;
         bool draft = false;
+        Schedule? pendingCopy = null;
         while (true)
         {
             var dialog = new Editor(rule, view.Data, demo, enabling, view.DisplayId) { Owner = this, Unsaved = draft };
+            var initial = dialog.Read();
             bool? shown;
             try
             {
@@ -161,34 +162,103 @@ public partial class MainWindow
             }
             finally { EditorShade.Visibility = Visibility.Collapsed; }
             if (shown != true || dialog.Saved is not { } edited) return;
+            if (rule is { Revision: > 0 }) edited = EditMerge.Intent(rule, initial, edited);
+            rule = edited;
+            enabling &= edited.Enabled;
+            draft = true;
             await stopTask;
             await Refresh(true);
             if (!CanRefresh) return;
-            bool saved = false;
-            if (!CanEdit || model == null)
-                Info(T("저장하지 않았습니다. 편집 내용은 다시 열어 둡니다. 서비스 연결과 운영자 권한을 확인한 뒤 다시 저장하세요."));
-            else if (!EditDrafts.SameBasis(view.Data, model.Data)) Info(EditDrafts.Conflict(edited.Id, view.Data, model.Data));
-            else
+            if (!CanEdit || model is not { } latest)
             {
-                var rules = model.Data.Rules;
-                saved = await Change(new(Operation.Save) { Version = model.Data.Version,
-                    Rules = rules.Any(r => r.Id == edited.Id) ? rules.Select(r => r.Id == edited.Id ? edited : r).ToArray() : [.. rules, edited] }) ||
-                    // The answer was lost, but the state read afterwards already has this schedule.
-                    connected && EditDrafts.Stored(edited, model.Data);
+                Info(T("저장하지 않았습니다. 편집 내용은 다시 열어 둡니다. 서비스 연결과 운영자 권한을 확인한 뒤 다시 저장하세요."));
+                continue;
             }
+            var before = view.Data.Rules.FirstOrDefault(r => r.Id == edited.Id);
+            var current = latest.Data.Rules.FirstOrDefault(r => r.Id == edited.Id);
+            // If both the reply and the immediate read failed, look for the already submitted copy
+            // before issuing a different identity. Never create a second copy on a retry.
+            if (pendingCopy != null && latest.Data.Rules.Any(r => r.Id == pendingCopy.Id))
+            {
+                var retry = ScheduleChanges.Portable(edited) with { Id = pendingCopy.Id, Revision = 0, Enabled = false };
+                if (EditDrafts.Stored(retry, latest.Data)) return;
+                // The deleted original occupied this slot. Keep the submitted values as the merge
+                // baseline so later edits to the stored copy still go through conflict review.
+                view = view with { Data = view.Data with { Rules = EditMerge.Replace(view.Data, pendingCopy, edited.Id) } };
+                rule = retry;
+                pendingCopy = null;
+                enabling = false;
+                continue;
+            }
+            bool deleted = before != null && current == null;
+            bool timing = EditDrafts.TimingChanged(view, latest);
+            EditPreview? preview = null;
+            if (!EditDrafts.SameBasis(view, latest))
+            {
+                if (before == null && current != null)
+                {
+                    // A new ID may already exist after a lost reply. Never overwrite it.
+                    if (EditDrafts.Stored(edited, latest.Data)) return;
+                    Info(T("예약 ID가 중복되거나 비어 있습니다."));
+                    rule = edited with { Id = Guid.NewGuid(), Enabled = false, Revision = 0 };
+                    continue;
+                }
+                if (before == current && !timing)
+                {
+                    Info(T("편집하는 동안 다른 설정이나 상태가 바뀌어 저장하지 않았습니다. 편집 내용은 다시 열어 둡니다. 확인한 뒤 다시 저장하세요."));
+                    view = latest;
+                    continue;
+                }
+                var review = new EditReview(this, view, latest, new(before, current, edited));
+                if (!review.Dialog.Ask() || review.Result is not { } result) continue;
+                if (result == current) return;
+                if (review.Reopen)
+                {
+                    // Invalid combinations and sensitive actions need the real editor and fresh consent.
+                    if (!deleted) { view = latest; rule = result; enabling &= result.Enabled; }
+                    continue;
+                }
+                edited = result;
+                preview = review.Preview;
+            }
+            if (deleted || EditConfirmation.Required(current, edited))
+            {
+                preview ??= EditPreview.Create(latest, edited, timing);
+                if (!EditConfirmation.Ask(this, current, edited, preview, deleted)) continue;
+            }
+            if (preview != null)
+            {
+                await stopTask;
+                await Refresh(true);
+                if (!CanRefresh) return;
+                if (!CanEdit || model == null || !preview.StillCurrent(latest, model, edited, timing))
+                {
+                    Info(T("확인하는 동안 시각이나 설정이 바뀌어 저장하지 않았습니다. 편집 내용을 다시 확인하세요."));
+                    continue;
+                }
+            }
+            var deadline = preview?.Deadline ?? EditPreview.Next(edited, latest.Now);
+            if (edited.Enabled && edited.Calendar && (preview?.Expired == true || deadline == null))
+            {
+                Info(T("미래의 시각을 선택하세요."));
+                continue;
+            }
+            var request = new Request(Operation.Save) { Version = latest.Data.Version,
+                Rules = EditMerge.Replace(latest.Data, edited), Until = deadline };
+            bool saved = await Change(request, exactVersion: true) ||
+                connected && model != null && EditDrafts.Stored(edited, model.Data);
             if (!CanRefresh) return;
             if (!saved)
             {
-                if (model == null) return;
-                view = model;
-                rule = EditDrafts.Carry(edited, view.Data);
-                enabling &= edited.Enabled;
-                draft = true;
+                if (deleted) pendingCopy = edited;
+                if (!deleted) { view = latest; rule = edited; enabling &= edited.Enabled; }
                 continue;
             }
             // Saved first. If the approval fails, the schedule is held and still never controls other screens.
-            if (dialog.ApproveScreen is { } screen && model != null)
-                await Change(new(Operation.VerifyDisplay) { DisplayId = DisplayTargets.Approval(screen), Version = model.Data.Version });
+            if (!deleted && dialog.ApproveScreen is { } screen && edited.Display == screen && model != null &&
+                model.Data.Version == latest.Data.Version + 1 && model.DisplayId == latest.DisplayId && EditDrafts.Stored(edited, model.Data))
+                await Change(new(Operation.VerifyDisplay) { DisplayId = DisplayTargets.Approval(screen), Version = model.Data.Version }, exactVersion: true);
+            fresh |= deleted;
             if (original.Rules.Length == 0 && original.Paused)
             {
                 ResetScheduleFilters();

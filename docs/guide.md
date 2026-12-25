@@ -14,7 +14,13 @@ Download the installer and `SHA256SUMS` from the same release. Compare the publi
 
 To explore safely, run `WinAutoTask.Desktop.exe --demo` from the installation folder. Keep the window open during simulation. The examples below use isolated schedules with simulated outcomes. Device, input and power commands are never sent in demo mode.
 
-## Using beta.20
+## Using beta.23
+
+- [Compare concurrent edits](images/conflict-en.png) against the original and current schedule. If you only renamed a schedule, you can keep a colleague’s new time and off switch. Pick a value when you changed the same field differently. A deleted schedule can only be added as a new, disabled schedule after confirmation.
+- The [pause after setup](images/upgrade-paused-en.png) stays visible across service restarts and repair installs. Check the enabled count and first run before resuming. Select **Pause until I resume** in the tray flow to cancel timed resumption.
+- Check the next scheduled display-on time. A hotkey requires a person, and idle and boot conditions have no fixed time.
+- If the combined list exceeds the storage limit, the import preview shows the excess. Reduce the number of schedules or exception dates and try again.
+- The service retries a locked database at increasing intervals. After an interrupted restore it checks the original database and companion files or the verified replacement before opening them. Keep the entire data folder together if the check fails. Restoring a backup preserves any pending clock review.
 
 - Try the [30-second practice](images/practice-en.png) from an empty Home page or **Settings → Help**. Toggle a schedule, pause all automation or lock the simulated PC. Nothing is saved or sent to your devices.
 - Setup leaves automation paused. Review the previous state and the enabled schedules on Home before resuming. A previously timed pause becomes indefinite.
@@ -218,10 +224,10 @@ $arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().
 ./scripts/Test-RuntimeCheck.ps1 -Arch $arch
 ./scripts/Build.ps1 -Arch $arch
 ./scripts/Test-Package.ps1 -Arch $arch
-./scripts/Test-Transport.ps1 -AppDirectory "artifacts/beta20/$arch/Offline/app" -Schedules 9 -Requests 100000 -TraceGc
+./scripts/Test-Transport.ps1 -AppDirectory "artifacts/beta23/$arch/Offline/app" -Schedules 9 -Requests 100000 -TraceGc
 ```
 
-The build uses locked NuGet dependencies, runs tests, and places both installers in `artifacts/beta20/<arch>/release`. For another run choose a new directory with `-Output artifacts/trial2` for build and package tests.
+The build uses locked NuGet dependencies, runs tests, and places both installers in `artifacts/beta23/<arch>/release`. For another run choose a new directory with `-Output artifacts/trial2` for build and package tests.
 
 - To check **data migration** with a previous service build, run `./scripts/Test-SandboxUpgrade.ps1 -PreviousApp artifacts/beta8/Offline/app`. Each version opens the same disposable database, isolated from your installation.
 - To measure **low load**, replace `-Requests 100000 -TraceGc` above with `-Requests 1 -ObserveSeconds 360`. The test reads the paused demo service every six seconds and checks for its first automatic backup.

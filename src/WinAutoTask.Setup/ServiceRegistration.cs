@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
 
 namespace WinAutoTask.Setup;
 
@@ -11,11 +12,13 @@ public static class ServiceRegistration
     const uint ScManagerAllAccess = 0xF003F;
     const uint ServiceAllAccess = 0xF01FF;
     const uint ServiceWin32OwnProcess = 0x10;
-    const uint ServiceAutoStart = 2;
     const uint ServiceErrorNormal = 1;
     const uint ServiceNoChange = 0xFFFFFFFF;
     const uint ControlStop = 1;
     const int StateStopped = 1;
+    const int StartPending = 2;
+    const int StopPending = 3;
+    const int ErrorCannotAcceptControl = 1061;
     const int StateRunning = 4;
     const int ErrorServiceDoesNotExist = 1060;
     const int ErrorServiceNotActive = 1062;
@@ -26,7 +29,8 @@ public static class ServiceRegistration
     public static string? RegisteredExecutable()
     {
         using var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\" + SetupLayout.ServiceName);
-        return key == null ? null : SetupLayout.ImageExecutable(key.GetValue("ImagePath", null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string);
+        return key == null ? null : SetupLayout.ImageExecutable(key.GetValue("ImagePath", null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string)
+            ?? throw new SetupReviewException("The registered service has no valid executable.");
     }
 
     /// <summary>Throws when a service with our name exists but points somewhere else.</summary>
@@ -42,44 +46,114 @@ public static class ServiceRegistration
     public static void CreateOrUpdate(SetupLayout layout)
     {
         using var manager = OpenManager();
-        var handle = Native.OpenService(manager, SetupLayout.ServiceName, ServiceAllAccess);
+        using var handle = Native.OpenService(manager, SetupLayout.ServiceName, ServiceAllAccess);
         if (handle.IsInvalid)
         {
-            handle.Dispose();
-            handle = Native.CreateService(manager, SetupLayout.ServiceName, SetupLayout.ServiceDisplayName, ServiceAllAccess,
-                ServiceWin32OwnProcess, ServiceAutoStart, ServiceErrorNormal, layout.ServiceCommandLine, null, IntPtr.Zero, null, null, null);
-            if (handle.IsInvalid) throw Fail("CreateService");
+            if (Marshal.GetLastWin32Error() != ErrorServiceDoesNotExist) throw Fail("OpenService");
+            using var created = Native.CreateService(manager, SetupLayout.ServiceName, SetupLayout.ServiceDisplayName, ServiceAllAccess,
+                ServiceWin32OwnProcess, (uint)ServiceStart.Disabled, ServiceErrorNormal, layout.ServiceCommandLine, null, IntPtr.Zero, null, null, null);
+            if (created.IsInvalid) throw Fail("CreateService");
+            Configure(created);
+            return;
         }
-        else if (!Native.ChangeServiceConfig(handle, ServiceWin32OwnProcess, ServiceAutoStart, ServiceNoChange, layout.ServiceCommandLine,
+        if (!Native.ChangeServiceConfig(handle, ServiceWin32OwnProcess, (uint)ServiceStart.Disabled, ServiceNoChange, layout.ServiceCommandLine,
             null, IntPtr.Zero, null, null, null, SetupLayout.ServiceDisplayName))
         {
             throw Fail("ChangeServiceConfig");
         }
-        using (handle) Configure(handle);
+        Configure(handle);
     }
 
     static void Configure(SafeHandle service)
     {
+        SetRecovery(service, null);
         var description = new Native.ServiceDescription { Description = SetupLayout.ServiceDescription };
         if (!Native.ChangeServiceConfig2(service, 1, ref description)) throw Fail("Service description");
         var sidInfo = new Native.ServiceSidInfo { SidType = 1 };
         if (!Native.ChangeServiceConfig2(service, 5, ref sidInfo)) throw Fail("Service SID type");
-        var actions = SetupLayout.RecoveryDelays.Select(d => new Native.ScAction { Type = 1, Delay = (uint)d.TotalMilliseconds }).ToArray();
-        var size = Marshal.SizeOf<Native.ScAction>();
-        var buffer = Marshal.AllocHGlobal(size * actions.Length);
+    }
+
+    internal static ServicePolicy ReadPolicy()
+    {
+        using var manager = OpenManager();
+        using var service = OpenExisting(manager);
+        const int capacity = 8192; // Maximum size of a service configuration buffer.
+        var buffer = Marshal.AllocHGlobal(capacity);
         try
         {
-            for (int i = 0; i < actions.Length; i++) Marshal.StructureToPtr(actions[i], buffer + i * size, false);
+            if (!Native.QueryServiceConfig(service, buffer, capacity, out _)) throw Fail("Service startup type");
+            // QUERY_SERVICE_CONFIG starts with dwServiceType and dwStartType on both architectures.
+            var start = (ServiceStart)Marshal.ReadInt32(buffer, sizeof(uint));
+            if (!Enum.IsDefined(start)) throw new SetupReviewException("Unexpected service startup type.");
+            if (!Native.QueryServiceConfig2(service, 4, buffer, capacity, out _)) throw Fail("Service recovery flag");
+            bool nonCrash = Marshal.ReadInt32(buffer) != 0;
+            if (!Native.QueryServiceConfig2(service, 2, buffer, capacity, out _)) throw Fail("Service recovery");
+            var failure = Marshal.PtrToStructure<Native.ServiceFailureActions>(buffer);
+            int size = Marshal.SizeOf<Native.ScAction>();
+            if (failure.ActionCount > capacity / size) throw new SetupReviewException("Too many service recovery actions.");
+            var actions = new RecoveryAction[failure.ActionCount];
+            for (int i = 0; i < actions.Length; i++)
+            {
+                var action = Marshal.PtrToStructure<Native.ScAction>(failure.Actions + i * size);
+                if (action.Type is not (0 or 1)) throw new SetupReviewException("Unexpected service recovery action. Check the service recovery settings.");
+                actions[i] = new(action.Type == 1, action.Delay);
+            }
+            return new(start, IsActiveState(Query(service).CurrentState), failure.ResetPeriod, nonCrash, actions);
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
+
+    // Removing failure actions cannot cancel a restart SCM already queued. Disable startup first,
+    // even for a stopped service, and keep it disabled throughout file and data replacement.
+    internal static void BlockStarts()
+    {
+        using var manager = OpenManager();
+        using var service = OpenExisting(manager);
+        SetStart(service, ServiceStart.Disabled);
+        SetRecovery(service, null);
+    }
+
+    internal static void AllowProbe()
+    {
+        using var manager = OpenManager();
+        using var service = OpenExisting(manager);
+        SetStart(service, ServiceStart.Manual);
+    }
+
+    internal static void RestorePolicy(ServicePolicy policy)
+    {
+        using var manager = OpenManager();
+        using var service = OpenExisting(manager);
+        SetRecovery(service, policy);
+        SetStart(service, policy.Start);
+    }
+
+    static void SetStart(SafeHandle service, ServiceStart start)
+    {
+        if (!Native.ChangeServiceConfig(service, ServiceNoChange, (uint)start, ServiceNoChange, null,
+            null, IntPtr.Zero, null, null, null, null)) throw Fail("Service startup type");
+    }
+
+    static void SetRecovery(SafeHandle service, ServicePolicy? policy)
+    {
+        var actions = policy?.Actions ?? [];
+        var size = Marshal.SizeOf<Native.ScAction>();
+        // cActions=0 deletes actions only with a NON-null lpsaActions. Null leaves them unchanged.
+        var buffer = Marshal.AllocHGlobal(size * Math.Max(1, actions.Length));
+        try
+        {
+            for (int i = 0; i < actions.Length; i++)
+                Marshal.StructureToPtr(new Native.ScAction { Type = actions[i].Restart ? 1 : 0, Delay = actions[i].Delay }, buffer + i * size, false);
             var failure = new Native.ServiceFailureActions
             {
-                ResetPeriod = (uint)SetupLayout.RecoveryReset.TotalSeconds,
+                ResetPeriod = policy?.ResetSeconds ?? 0,
                 ActionCount = (uint)actions.Length,
                 Actions = buffer,
             };
             if (!Native.ChangeServiceConfig2(service, 2, ref failure)) throw Fail("Service recovery");
         }
         finally { Marshal.FreeHGlobal(buffer); }
-        var flag = new Native.ServiceFailureActionsFlag { OnNonCrashFailures = 1 };
+        var flag = new Native.ServiceFailureActionsFlag { OnNonCrashFailures = policy?.OnNonCrash == true ? 1 : 0 };
         if (!Native.ChangeServiceConfig2(service, 4, ref flag)) throw Fail("Service recovery flag");
     }
 
@@ -87,15 +161,16 @@ public static class ServiceRegistration
     {
         using var manager = OpenManager();
         using var service = OpenExisting(manager);
-        return Query(service).CurrentState != StateStopped;
+        return IsActiveState(Query(service).CurrentState);
     }
+
+    internal static bool IsActiveState(int state) => state is not (StateStopped or StopPending);
 
     public static void Start()
     {
         using var manager = OpenManager();
         using var service = OpenExisting(manager);
         var wait = Stopwatch.StartNew();
-        const int StopPending = 3;
         while (Query(service).CurrentState == StopPending && wait.Elapsed < TimeSpan.FromSeconds(30))
             Thread.Sleep(250);
         if (!Native.StartService(service, 0, IntPtr.Zero) && Marshal.GetLastWin32Error() != ErrorServiceAlreadyRunning) throw Fail("StartService");
@@ -128,27 +203,66 @@ public static class ServiceRegistration
             if (Marshal.GetLastWin32Error() == ErrorServiceDoesNotExist) return false;
             throw Fail("OpenService");
         }
-        var status = Query(service);
-        if (status.CurrentState == StateStopped) return true;
-        int processId = (int)status.ProcessId;
-        var plain = new Native.ServiceStatus();
-        if (!Native.ControlService(service, ControlStop, ref plain) && Marshal.GetLastWin32Error() != ErrorServiceNotActive) throw Fail("Stop service");
         var watch = Stopwatch.StartNew();
-        while (Query(service).CurrentState != StateStopped)
+        SafeProcessHandle? process = null;
+        int State()
         {
-            if (watch.Elapsed > timeout) throw new TimeoutException("The service did not stop in time.");
-            Thread.Sleep(500);
-        }
-        if (processId > 0)
-        {
-            try
+            var status = Query(service);
+            // Hold the process itself before asking it to exit. A PID can be reused after Stopped.
+            if (process == null && status.CurrentState != StateStopped && status.ProcessId != 0)
             {
-                using var process = Process.GetProcessById(processId);
-                process.WaitForExit((int)Math.Max(1000, (timeout - watch.Elapsed).TotalMilliseconds));
+                process = Native.OpenProcess(0x100000, false, status.ProcessId); // SYNCHRONIZE
+                if (process.IsInvalid)
+                {
+                    if (Marshal.GetLastWin32Error() != 87) throw Fail("Open service process");
+                    process.Dispose(); // Already exited.
+                    process = null;
+                }
             }
-            catch (ArgumentException) { }
+            return status.CurrentState;
         }
-        return true;
+        int Stop()
+        {
+            var plain = new Native.ServiceStatus();
+            return Native.ControlService(service, ControlStop, ref plain) ? 0 : Marshal.GetLastWin32Error();
+        }
+        bool Exited(TimeSpan left) => process == null || (Native.WaitForSingleObject(process, (uint)left.TotalMilliseconds) switch
+        {
+            0 => true, 258 => false, _ => throw Fail("Wait for service process")
+        });
+        try
+        {
+            WaitForStop(timeout, State, Stop, Exited, () => watch.Elapsed, Thread.Sleep);
+            return true;
+        }
+        finally { process?.Dispose(); }
+    }
+
+    internal static void WaitForStop(TimeSpan timeout, Func<int> query, Func<int> stop, Func<TimeSpan, bool> exited,
+        Func<TimeSpan> elapsed, Action<TimeSpan> wait)
+    {
+        bool requested = false;
+        int state = query();
+        while (state != StateStopped)
+        {
+            if (elapsed() >= timeout) throw new TimeoutException("The service did not stop in time.");
+            if (!requested && state is not (StartPending or StopPending))
+            {
+                int error = stop();
+                if (error is not (0 or ErrorCannotAcceptControl or ErrorServiceNotActive))
+                    throw new Win32Exception(error, "Stop service: " + new Win32Exception(error).Message);
+                requested = error == 0;
+                // Another caller may have stopped it between Query and ControlService.
+                state = query();
+                if (state == StateStopped) break;
+            }
+            var left = timeout - elapsed();
+            if (left <= TimeSpan.Zero) throw new TimeoutException("The service did not stop in time.");
+            wait(left < TimeSpan.FromMilliseconds(500) ? left : TimeSpan.FromMilliseconds(500));
+            state = query();
+        }
+        if (!exited(TimeSpan.FromTicks(Math.Max(0, (timeout - elapsed()).Ticks))))
+            throw new TimeoutException("The service process did not exit in time.");
     }
 
     public static void Delete()
@@ -189,6 +303,12 @@ public static class ServiceRegistration
 
     static class Native
     {
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern SafeProcessHandle OpenProcess(uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint processId);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern uint WaitForSingleObject(SafeProcessHandle process, uint milliseconds);
+
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         public struct ServiceDescription { public string? Description; }
 
@@ -236,8 +356,16 @@ public static class ServiceRegistration
 
         [DllImport("advapi32.dll", EntryPoint = "ChangeServiceConfigW", CharSet = CharSet.Unicode, SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
-        public static extern bool ChangeServiceConfig(SafeHandle service, uint type, uint start, uint errorControl, string binaryPath,
-            string? loadOrderGroup, IntPtr tagId, string? dependencies, string? account, string? password, string display);
+        public static extern bool ChangeServiceConfig(SafeHandle service, uint type, uint start, uint errorControl, string? binaryPath,
+            string? loadOrderGroup, IntPtr tagId, string? dependencies, string? account, string? password, string? display);
+
+        [DllImport("advapi32.dll", EntryPoint = "QueryServiceConfigW", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool QueryServiceConfig(SafeHandle service, IntPtr buffer, int size, out int needed);
+
+        [DllImport("advapi32.dll", EntryPoint = "QueryServiceConfig2W", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool QueryServiceConfig2(SafeHandle service, uint level, IntPtr buffer, int size, out int needed);
 
         [DllImport("advapi32.dll", EntryPoint = "ChangeServiceConfig2W", CharSet = CharSet.Unicode, SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]

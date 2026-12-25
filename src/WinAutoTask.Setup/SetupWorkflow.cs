@@ -5,7 +5,7 @@ namespace WinAutoTask.Setup;
 /// <summary>Setup steps called by the Inno Setup script. Each step only touches WinAutoTask resources.</summary>
 public sealed class SetupWorkflow(SetupLayout layout, SetupLog log, SetupMachine? system = null, SetupObserver? state = null)
 {
-    readonly SetupMachine machine = system ?? new SetupMachine(layout);
+    readonly SetupMachine machine = system ?? new WindowsSetupMachine(layout);
     // A replaced machine must never be reported with the state of the real PC.
     readonly SetupObserver? observer = state ?? (system == null ? new SetupObserver(layout) : null);
 
@@ -68,7 +68,8 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log, SetupMachine
         var now = Read(() => observer?.Service() ??
             (!machine.ServiceIsOurs() ? "absent" : !machine.ServiceIsActive() ? "stopped" : service == "starting" ? service : "running"));
         var tasks = observer == null ? "unverified" : Read(observer.Tasks);
-        log.Write($"State: service={now} tasks={tasks} recovery={(File.Exists(layout.PendingFile) ? "pending" : "complete")}");
+        bool pending = File.Exists(layout.PendingFile) || File.Exists(ServicePolicy.PathIn(layout.DataRoot));
+        log.Write($"State: service={now} tasks={tasks} recovery={(pending ? "pending" : "complete")}");
         // Without a previous installation there was no service either.
         if (now == "absent" && (app == "not-installed" || app == "unchanged")) return;
         service = now;
@@ -125,27 +126,29 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log, SetupMachine
         Check(false);
         machine.SecureData();
         log.FileReady = true;
-        bool restart = false;
         if (SetupBackup.Pending(layout) is { } interrupted)
         {
             log.Write("A previous setup did not finish. Restoring its backup first.");
             before = interrupted.Before;
             // Leave the old service stopped. It may be the reason for this repair, and it is replaced next.
-            restart = RestorePending(interrupted);
+            RestorePending(interrupted, preparing: true);
         }
         bool hadService = machine.ServiceIsOurs();
-        restart |= hadService && machine.ServiceIsActive();
+        var policy = hadService ? SavePolicy() : null;
         touched = true;
         try
         {
+            if (hadService) machine.BlockStarts();
             machine.QuiesceTasks();
-            machine.StopService();
+            if (hadService) machine.StopService();
             machine.ClosePrograms();
             before ??= PauseState();
             WritePauseMarker();
             // Last point where the previous version is still complete.
             FileLocks.RequireFree(layout);
             var backup = SetupBackup.Create(layout, hadService, DateTime.UtcNow, before);
+            // Until the move, rollback can still find the policy beside the data folder.
+            if (hadService) File.Move(ServicePolicy.PathIn(layout.DataRoot), ServicePolicy.PathIn(backup.Directory));
             log.Write("Backup created: " + Path.GetFileName(backup.Directory));
         }
         catch
@@ -156,12 +159,11 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log, SetupMachine
             {
                 if (SetupBackup.Pending(layout) is { } backup)
                 {
-                    if (RestorePending(backup)) StartAndNote();
+                    RestorePending(backup);
                 }
-                else if (hadService)
+                else if (policy != null)
                 {
-                    try { machine.RegisterTasks(); }
-                    finally { if (restart) StartAndNote(); }
+                    RecoverRegistration(policy);
                 }
             }
             catch (Exception recovery)
@@ -173,10 +175,69 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log, SetupMachine
         }
     }
 
+    // Written before the first SCM change, even if setup is interrupted before publishing a backup.
+    ServicePolicy SavePolicy()
+    {
+        var saved = ServicePolicy.Read(layout.DataRoot);
+        if (saved is { Step: RegistrationStep.RestorePolicy }) return saved;
+        // Startup policy was already restored. A later manual disable or stop takes precedence
+        // over the previous snapshot. Only an outstanding start can carry across another repair.
+        var policy = machine.CapturePolicy();
+        if (saved is { Step: RegistrationStep.Start } && saved.Start == policy.Start && saved.ShouldStart)
+            policy = policy with { WasRunning = true };
+        policy.Save(layout.DataRoot);
+        return policy;
+    }
+
+    ServicePolicy PreviousPolicy(SetupBackup backup) =>
+        ServicePolicy.Read(backup.Directory) ?? ServicePolicy.Read(layout.DataRoot) ?? ServicePolicy.Default();
+
+    void RecoverRegistration(ServicePolicy policy)
+    {
+        var marker = ServicePolicy.PathIn(layout.DataRoot);
+        if (policy.Step == RegistrationStep.TasksOnly)
+        {
+            machine.RegisterTasks();
+            File.Delete(marker);
+            return;
+        }
+        bool ready = false;
+        try
+        {
+            machine.RegisterTasks();
+            ready = true;
+        }
+        finally
+        {
+            // Once the old files are complete, a Scheduler error must not strand the old
+            // service disabled. Leave the registration marker for a retry in that case.
+            bool start = policy.ShouldStart;
+            if (policy.Step == RegistrationStep.RestorePolicy)
+            {
+                machine.RestorePolicy(policy);
+                if (start) (policy with { Step = RegistrationStep.Start }).Save(layout.DataRoot);
+            }
+            else
+            {
+                // Never reapply the old startup type on a start-only retry.
+                var current = machine.CapturePolicy();
+                start = start && policy.Start == current.Start && !current.WasRunning;
+            }
+            if (start) StartAndNote();
+            if (service != "starting")
+            {
+                if (ready) File.Delete(marker);
+                else (policy with { Step = RegistrationStep.TasksOnly }).Save(layout.DataRoot);
+            }
+        }
+    }
+
     /// <summary>After files are copied: secure folders, register the service and tasks, and start paused.</summary>
     public void Install(SetupCommand command)
     {
         RequireInstalledHelper();
+        machine.RequireTrustedData();
+        var backup = SetupBackup.Pending(layout) ?? throw new SetupReviewException("Installation requires a prepared backup.");
         FolderSecurity.RejectLinksInside(layout.AppDirectory);
         FolderSecurity.Apply(layout.AppDirectory, FolderSecurity.ProgramFolderAcl());
         if (FolderSecurity.HasUnexpectedWriters(layout.AppDirectory)) throw new SetupReviewException("The program folder still allows other accounts to write.");
@@ -195,13 +256,45 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log, SetupMachine
         machine.ServiceIsOurs();
         machine.RegisterService();
         OperatorGroup.Ensure(ResolveOperator(command));
-        machine.RegisterTasks();
-        StartInstalledService();
-        before = SetupBackup.Pending(layout)?.Before;
-        Commit();
+        TaskRegistration.PrepareFolders();
+        FinishInstall(backup);
         app = "installed";
         log.Write("Installed. Automation is paused until an operator resumes it.");
         Report();
+    }
+
+    internal void FinishInstall(SetupBackup backup)
+    {
+        before = backup.Before;
+        var policy = backup.HadService ? PreviousPolicy(backup) : ServicePolicy.Default();
+        try
+        {
+            machine.AllowProbe();
+            StartInstalledService();
+            // The explicit installation needs a paused engine check even on a stopped installation.
+            // Return it to the operator's state before enabling either recovery path.
+            if (!policy.ShouldStart)
+            {
+                machine.BlockStarts();
+                machine.StopService();
+                service = "stopped";
+            }
+            machine.RegisterTasks();
+            if (policy.ShouldStart && !machine.ServiceIsActive()) throw new EngineStartException();
+            machine.RestorePolicy(policy);
+            Commit();
+        }
+        catch
+        {
+            // Re-close the start window immediately. Rollback runs in a different process and
+            // independently enforces the same guard, including when this process was killed.
+            if (File.Exists(layout.PendingFile))
+            {
+                try { machine.BlockStarts(); }
+                catch (Exception e) { log.Write("Could not disable service startup: " + e.Message); }
+            }
+            throw;
+        }
     }
 
     /// <summary>Keeps the data copy, drops the previous program files and clears the pending marker.</summary>
@@ -272,22 +365,29 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log, SetupMachine
         if (backup == null)
         {
             app = "unchanged";
+            if (ServicePolicy.Read(layout.DataRoot) is { } policy && machine.ServiceIsOurs())
+            {
+                touched = true;
+                RecoverRegistration(policy);
+                return;
+            }
             log.Write("Nothing to restore.");
             return;
         }
         before = backup.Before;
         // No recorded failure means the update was canceled or stopped before the install step finished.
         cause = backup.Cause ?? "stopped";
-        if (RestorePending(backup)) StartAndNote();
+        RestorePending(backup);
     }
 
-    /// <summary>Restores files, data and registration, and leaves the service stopped. Returns whether a service was installed before.</summary>
-    bool RestorePending(SetupBackup backup)
+    /// <summary>During a repair keep startup blocked across both the restore and the next backup.</summary>
+    void RestorePending(SetupBackup backup, bool preparing = false)
     {
         if (SetupLayout.IsUnder(AppContext.BaseDirectory, layout.AppDirectory)) throw new SetupReviewException("Rollback must run from the setup temporary folder.");
         app = "unverified";
         bool ours = machine.ServiceIsOurs();
         touched = true;
+        if (ours) machine.BlockStarts();
         machine.QuiesceTasks();
         if (ours) machine.StopService();
         machine.ClosePrograms();
@@ -304,15 +404,19 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log, SetupMachine
         }
         backup.Restore(layout, log);
         WritePauseMarker();
-        if (backup.HadService)
+        var policy = backup.HadService ? PreviousPolicy(backup) : null;
+        if (policy != null)
         {
             if (!ours) machine.RegisterService();
-            machine.RegisterTasks();
+            // Retain only the registration work across a failure after clearing pending.
+            // A retry must never replay restored data over later edits.
+            policy.Save(layout.DataRoot);
         }
         else
         {
             machine.UnregisterTasks();
             if (ours) machine.DeleteService();
+            File.Delete(ServicePolicy.PathIn(layout.DataRoot));
         }
         // Clear this before the service starts. If the start fails and the service runs again later,
         // the next setup must not replace newer schedules with this backup.
@@ -320,13 +424,13 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log, SetupMachine
         app = backup.HadService ? "restored" : "not-installed";
         log.Write("Previous state restored from " + Path.GetFileName(backup.Directory) + ".");
         CleanUp(() => backup.PruneChangedData(layout, log));
-        return backup.HadService;
+        if (!preparing && policy != null) RecoverRegistration(policy);
     }
 
     internal void StartInstalledService()
     {
         StartAndNote();
-        if (service != "running" || !machine.ConfirmPausedEngine()) throw new EngineStartException();
+        if (service != "running" || !machine.ConfirmPausedEngine() || !machine.ServiceIsActive()) throw new EngineStartException();
     }
 
     void StartAndNote()
@@ -340,12 +444,27 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log, SetupMachine
     {
         Check(true);
         bool ours = machine.ServiceIsOurs();
-        machine.QuiesceTasks();
-        if (ours) machine.StopService();
-        machine.ClosePrograms();
-        machine.UnregisterTasks();
-        if (ours) machine.DeleteService();
-        if (Directory.Exists(layout.DataDirectory)) WritePauseMarker();
+        var policy = ours && SetupBackup.Pending(layout) == null ? SavePolicy() : null;
+        try
+        {
+            if (ours) machine.BlockStarts();
+            machine.QuiesceTasks();
+            if (ours) machine.StopService();
+            machine.ClosePrograms();
+            machine.UnregisterTasks();
+            if (Directory.Exists(layout.DataDirectory)) WritePauseMarker();
+            if (ours) machine.DeleteService();
+        }
+        catch
+        {
+            if (policy != null)
+            {
+                try { RecoverRegistration(policy); }
+                catch (Exception e) { log.Write("Registration recovery failed: " + e.Message); }
+            }
+            throw;
+        }
+        if (Directory.Exists(layout.DataRoot)) File.Delete(ServicePolicy.PathIn(layout.DataRoot));
         log.Write("Unregistered. Data, backups and the operators group were kept.");
     }
 

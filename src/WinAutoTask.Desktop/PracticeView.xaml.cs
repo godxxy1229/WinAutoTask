@@ -80,15 +80,16 @@ public partial class PracticeView : UserControl
             PracticeOutcome.Locked => (ran ? T("PC 잠금으로 건너뜀") : T("실행하지 않고 건너뜁니다"),
                 T("이 PC가 잠긴 상태에서도 화면을 제어할 수 있는지 확인되지 않았습니다."),
                 T("PC 잠금을 꺼 보세요."), T("연습 값만 바뀝니다. 실제 PC의 잠금은 그대로입니다.")),
-            _ => (ran ? T("화면 켜기 요청 전달") : T("화면 켜기를 요청합니다"),
-                ran ? T("요청을 전달해도 화면이 실제로 켜졌는지는 알 수 없습니다. 장비에서 확인하세요.") : T("예약과 전체 자동화가 켜져 있고 PC가 잠겨 있지 않습니다."),
+            _ => (ran ? T("요청을 보냈습니다.") : T("화면 켜기를 요청합니다"),
+                ran ? T("실제 화면이 켜졌는지 확인하세요.") : T("예약과 전체 자동화가 켜져 있고 PC가 잠겨 있지 않습니다."),
                 ran ? T("연습을 마쳤습니다.") : T("‘09:00 결과 보기’를 눌러 보세요."),
                 ran ? T("실제 예약은 홈에서 만들고 ‘자동화 재개’로 시작합니다.") : T("PC 잠금을 켜면 결과가 어떻게 달라지는지도 확인할 수 있습니다."))
         };
         OutcomeText.Text = outcome; WhyText.Text = why; LessonText.Text = lesson; HintText.Text = hint;
         // The live region reads the reason together with the result.
-        AutomationProperties.SetName(OutcomeText, outcome + ". " + why);
-        RecordText.Text = State.Record is { } record ? T("실행 기록 표시 · {0} · {1}", Label(record), T(record.Reason)) : T("실행 기록에 남지 않습니다.");
+        AutomationProperties.SetName(OutcomeText, outcome + " " + why);
+        // The explanation above already says why. Show only the corresponding History label here.
+        RecordText.Text = State.Record is { } record ? T("실행 기록") + " · " + Label(record) : T("실행 기록에 남지 않습니다.");
         RecordText.Visibility = ran ? Visibility.Visible : Visibility.Collapsed;
 
         var (ink, fill, mark) = State.Outcome switch

@@ -89,6 +89,32 @@ public sealed partial class Coordinator
         if (rest.Length != recovery.Length) recovery = rest.Length == 0 ? null : rest;
     }
 
+    // The due list is processed before ProcessJobs expires old deliveries. Only a live
+    // handoff can still occupy a screen on behalf of a superseded recovery.
+    static bool BlocksSlot(Job j, DateTimeOffset now) => !j.DisplayCatchUp ||
+        (j.Sent || j.Work != null) && j.Expires >= now && j.Work?.IsCompleted != true;
+
+    int DisplayReplySeconds => Online && !active!.Locked ? TrayReplySeconds : WorkerReplySeconds;
+
+    // Calendar slots include intentional skips. Boot and observed idle deadlines are outside the queue.
+    bool DisplayDueSoon(Schedule rule, DateTimeOffset now, int seconds)
+    {
+        var through = now.AddSeconds(seconds);
+        foreach (var (slot, due) in queue.UnorderedItems)
+            if (due <= through && Planner.SameTarget(rule, slot.Rule) && DateRules.Exclusion(slot.Rule, due, zone) == null)
+                return true;
+        long? up = null;
+        foreach (var next in State.Rules)
+        {
+            if (!next.Enabled || next.Calendar || !Planner.SameTarget(rule, next)) continue;
+            if (next.Trigger == Trigger.AfterBoot && !afterBoot.Contains(next.Id) &&
+                next.Minutes * 60000L - (up ??= uptime()) <= seconds * 1000L)
+                return true;
+            if (NearIdleDeadline(next, seconds)) return true;
+        }
+        return false;
+    }
+
     void RecoverDisplay(DateTimeOffset now)
     {
         if (blocked || restricted || !State.RecoverMonitor || store.Uncertain) recovery = null;
@@ -113,8 +139,7 @@ public sealed partial class Coordinator
         bool verified = !string.IsNullOrEmpty(hardware) && State.VerifiedDisplays.Contains(hardware);
         bool off = request.Rule.Action == ActionKind.MonitorOff;
         if (!interactive && (off || !verified) && now < request.Expires.AddSeconds(-1)) return false;
-        // An imminent schedule wins over a recovery command.
-        if (queue.UnorderedItems.Any(item => item.Priority <= now.AddSeconds(5) && Reaches(item.Element.Rule))) return true;
+        if (DisplayDueSoon(request.Rule, now, DisplayReplySeconds)) return true;
         var item = new Occurrence(request.Rule, now, request.Slot);
         if (!store.Claim(item, now)) return true;
         // Never fall back to an unattended display-off when input cannot be verified.
@@ -123,7 +148,7 @@ public sealed partial class Coordinator
             store.Finish(item, Result.Skip(AgentMessages.KeepDisplay), now);
         else if (!interactive && !verified && !demo)
             store.Finish(item, Result.Skip("무인 모니터 제어 미검증"), now);
-        else Start(item, off ? request.InputBoundary : null);
+        else Start(item, off ? request.InputBoundary : null, displayCatchUp: true);
         return true;
     }
 

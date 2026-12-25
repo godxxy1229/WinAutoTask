@@ -59,6 +59,45 @@ public sealed class ResumeNotesTests
     }
 
     [Fact]
+    public void StartDelayIncludesItsBoundaryForEveryListButResumeSkipsNow()
+    {
+        var off = Rule(ActionKind.MonitorOff) with { Trigger = Trigger.Once };
+        Schedule At(int second) => off with { Id = Guid.NewGuid(), Time = off.Time.Add(TimeSpan.FromSeconds(second)) };
+        var before = At(-1);
+        var after = At(1);
+        var held = At(0) with { Display = Screen };
+        var power = At(0) with { Action = ActionKind.Shutdown };
+        var state = new State { Rules = [before, off, after, held, power], Settings = new(StartWait: 120) };
+        var boundary = Now.AddHours(1);
+        var view = new Snapshot(state, boundary.AddSeconds(-120), boundary.AddSeconds(-90), false, true, true, [], [], Device, 0, null);
+        var preview = ResumePreview.Of(view, TimeZoneInfo.Utc);
+        Assert.Equal(boundary, preview.First?.Due);
+        Assert.Equal(power.Id, Assert.Single(preview.Power).Rule.Id);
+        Assert.Equal(Ids(off, after, power), Ids(preview.SkippedWhileLocked));
+        Assert.Equal(Ids(off, after), Ids(preview.NoWayOn));
+        Assert.Equal(held.Id, Assert.Single(preview.Held).Id);
+        var resumed = ResumePreview.Of(view with { Now = boundary }, TimeZoneInfo.Utc);
+        Assert.Equal(after.Id, resumed.First?.Rule.Id);
+        Assert.Equal(after.Id, Assert.Single(resumed.NoWayOn).Id);
+        Assert.Empty(resumed.Power);
+        Assert.Empty(resumed.Held);
+    }
+
+    [Fact]
+    public void AHotkeyDoesNotClearTheWarningOrHideAChangedReturnTime()
+    {
+        var off = Rule(ActionKind.MonitorOff);
+        var on = Rule(ActionKind.MonitorOn, 8);
+        var hotkey = on with { Trigger = Trigger.Hotkey, Hotkey = "Ctrl.Alt.M" };
+        var manual = Preview([off, hotkey]);
+        Assert.Equal(off.Id, Assert.Single(manual.NoWayOn).Id);
+        Assert.True(Assert.Single(manual.DisplayOns).Plan.Hotkey);
+        Assert.False(manual.Same(Preview([off, hotkey with { Trigger = Trigger.Idle }])));
+        var scheduled = Preview([off, on]);
+        Assert.False(scheduled.Same(Preview([off, on with { Time = new(9, 0) }])));
+    }
+
+    [Fact]
     public void AChangedListAsksForAnotherConfirmation()
     {
         Schedule[] rules = [Rule(ActionKind.MonitorOff), Rule(ActionKind.MonitorOn, 8)];

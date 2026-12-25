@@ -206,7 +206,7 @@ public partial class Editor : Window
     }
     static string LockedDisplay => T("PC가 잠겨 있거나 로그인 전이면 건너뜁니다. 잠금 중에도 쓰려면 직접 시험한 뒤 설정의 ‘장비 검증 기록’에서 승인하세요.");
     /// <summary>One line per open point of the target. Whether a chosen screen can be used at all, while locked, and how the target comes back on.</summary>
-    string ScreenNotes(Schedule r, DisplayReadiness check)
+    string ScreenNotes(Schedule r, DisplayReadiness check, DateTimeOffset now)
     {
         List<string> lines = [];
         if (r.Display != null)
@@ -219,9 +219,14 @@ public partial class Editor : Window
             });
             if (check.Unattended && !demo) lines.Add(LockedDisplay);
         }
-        if (check.NoWayOn) lines.Add(check.WayOnDisabled ? T("다시 켜는 예약이 꺼져 있습니다. 예약 목록에서 켜지 않으면 화면을 직접 켜야 할 수 있습니다.") :
-            check.EveryScreen ? T("모든 화면을 다시 켜는 예약이 없습니다. ‘모니터 켜기’ 예약도 추가하세요. 없으면 화면을 직접 켜야 할 수 있습니다.") :
-            T("이 화면을 다시 켜는 예약이 없습니다. 꺼진 뒤 직접 켜야 할 수 있습니다."));
+        if (check.OnPlan is { } plan)
+        {
+            if (plan is { Automatic: null, OrderUnknown: false, Hotkey: false, AfterBoot: false, Idle: false })
+                lines.Add(plan.Disabled ? T("다시 켜는 예약이 꺼져 있습니다. 예약 목록에서 켜지 않으면 화면을 직접 켜야 할 수 있습니다.") :
+                    check.EveryScreen ? T("모든 화면을 다시 켜는 예약이 없습니다. ‘모니터 켜기’ 예약도 추가하세요. 없으면 화면을 직접 켜야 할 수 있습니다.") :
+                    T("이 화면을 다시 켜는 예약이 없습니다. 꺼진 뒤 직접 켜야 할 수 있습니다."));
+            else lines.Add(DateText.DisplayOn(plan, now));
+        }
         return string.Join("\n", lines);
     }
     /// <summary>
@@ -320,9 +325,11 @@ public partial class Editor : Window
             Warn.Visibility = V(r.Power);
             Consent.Visibility = V(r.Enabled && Risk(r));
             if (!accept) Consent.IsChecked = false;
+            var now = DateTimeOffset.Now;
             var check = DisplayReadiness.Check(r, state.Rules, state.VerifiedDisplays, [.. screens.Select(s => s.Id)],
-                displayId, DateTimeOffset.Now, TimeZoneInfo.Local);
-            ScreenHint.Text = ScreenNotes(r, check);
+                displayId, now, TimeZoneInfo.Local);
+            ScreenHint.Text = ScreenNotes(r, check, now);
+            ScreenHint.SetResourceReference(TextBlock.ForegroundProperty, check.Held || check.NoWayOn ? "Alert" : "Muted");
             ScreenHint.Visibility = V(ScreenHint.Text.Length > 0);
             Help.Text = r.Monitor ? r.Display != null ?
                 T("선택한 화면에만 모니터 제어 신호(DDC/CI)를 보냅니다. 화면을 확인할 수 없으면 실행을 보류하며 모든 화면으로 대체하지 않습니다.") :
@@ -342,7 +349,6 @@ public partial class Editor : Window
             if (r.Calendar && !ValidClock) error = T("시는 00~23, 분과 초는 00~59로 입력하세요.");
             ReviewSummary.Text = error == null ? r.Label + "   ·   " + r.When + (r.Dates.Length > 0 ? "   ·   " + DateSummary() : "") : r.Label;
             ShowReviewSummary();
-            var now = DateTimeOffset.Now;
             var next = r.Calendar && error == null ? Planner.Next(r, now, TimeZoneInfo.Local, 3).ToArray() : [];
             ShowPreview(r, now, next);
             ShowSkipped(r, now, next, error == null);
@@ -353,7 +359,7 @@ public partial class Editor : Window
             Error.Visibility = V(error != null);
             SoonNotice.Text = error == null ? SoonText(r, check, now, next) : "";
             SoonNotice.Visibility = V(SoonNotice.Text.Length > 0);
-            AutomationProperties.SetHelpText(Save, SoonNotice.Text);
+            AutomationProperties.SetHelpText(Save, (SoonNotice.Text + "\n" + ScreenHint.Text).Trim());
             Save.IsEnabled = error == null && (Consent.Visibility != Visibility.Visible || Consent.IsChecked == true);
         }
         finally { updating = false; }

@@ -11,7 +11,7 @@ Windows PC에서 모니터 전원, 프로그램 실행, 알림 등을 예약합�
 
 ## 설치 파일 선택
 
-이 소스는 **0.2.0-beta.20** 후보입니다. Windows **설정 → 시스템 → 정보 → 시스템 종류**를 확인한 뒤 [공개된 릴리스](https://github.com/godxxy1229/WinAutoTask/releases)에서 맞는 파일 하나를 선택하세요.
+이 소스는 **0.2.0-beta.23** 후보입니다. Windows **설정 → 시스템 → 정보 → 시스템 종류**를 확인한 뒤 [공개된 릴리스](https://github.com/godxxy1229/WinAutoTask/releases)에서 맞는 파일 하나를 선택하세요.
 
 | 설치 방식 | Windows x64 | Windows 11 Arm64 시험판 |
 | --- | --- | --- |
@@ -20,7 +20,7 @@ Windows PC에서 모니터 전원, 프로그램 실행, 알림 등을 예약합�
 
 일반판은 필요할 때 동의 후 같은 아키텍처의 .NET 10 Desktop Runtime을 추가합니다. .NET 8은 유지됩니다. 오프라인판은 기존 런타임을 사용하거나 앱 전용 런타임을 [압축해 설치](docs/guide.ko.md#설치-저장-공간)합니다.
 
-**beta.20 후보**에서는 [30초 연습](docs/images/practice-ko.png)으로 예약이 실행되는 조건을 확인할 수 있습니다. 편집 중에도 즉시 중지하고, PC 잠금에 따른 건너뛰기와 설치 전후 상태를 미리 확인하세요. [사용법과 복구 절차](docs/guide.ko.md#beta20-사용-팁)
+**beta.23 후보**에서는 [동시에 편집한 예약](docs/images/conflict-ko.png)을 저장하기 전에 비교하고, [업데이트 후 일시 중지 상태](docs/images/upgrade-paused-ko.png)를 홈에서 확인할 수 있습니다. 일시적인 DB 잠금이 풀리면 서비스가 다시 연결을 시도합니다. [사용법과 복구 절차](docs/guide.ko.md#beta23-사용-팁)
 
 ## 첫 예약 만들기
 

@@ -139,7 +139,7 @@ Use `-MinimumHours 720` for a 30 day run. The growth limits are starting points 
 | `Incomplete` | The recording is too short, a role or value is missing, or there is no complete pair for more than 10 minutes. |
 
 - `Measure.ps1` records the number of logical processors. For an older CSV, pass `-LogicalProcessors` with the number of the recorded PC. Without it the result cannot be `Pass`. The script never uses the number of the PC it runs on.
-- The first 60 minutes of the recording are ignored. At least 95% of the later samples need every value. Sample more often than every 10 minutes, or raise `-MaxGapMinutes`.
+- Restarts, gaps and health errors count from the first sample. Only resource costs exclude the first 60 minutes. Compare the observed intervals (`ObservedHours`) with the valid CPU intervals (`CpuMinutes`). A pass requires at least 60 minutes of CPU data. At least 95% of the later samples need every value. Sample more often than every 10 minutes, or raise `-MaxGapMinutes`.
 - A short memory peak does not count as `Over` and appears in `PeakMiB`.
 - A user who signs in or out changes the processes that are added, so the result is `Interrupted`.
 - `-HealthPath` takes a copy of `measure\health.csv`, which exists only while measurement is enabled. `HealthCpuPercent` is shown separately and is not part of the target. Without this file `Health` is `NotProvided`, and a `Pass` says nothing about whether the service answered.

@@ -46,17 +46,18 @@ public sealed record ImportView(int Line, ImportDisposition Status, string Statu
     /// <summary>Filter key. Replacement rows are grouped by change and rejected file items by their status.</summary>
     public string Group => Change?.ToString() ?? Status.ToString();
     /// <summary>The same row with what still has to be checked on this PC. A held schedule says so whether it is on or off.</summary>
-    public ImportView With(DisplayReadiness check)
+    public ImportView With(DisplayReadiness check, DateTimeOffset now)
     {
         List<string> notes = [];
         if (check.Held) notes.Add(T("지정 화면 확인 필요") + " · " + (check.Screen == ScreenCheck.Missing ? T("이 PC에 없는 화면") : T("이 PC에서 승인 전")));
-        if (check.NoWayOn) notes.Add(check.WayOnDisabled ? T("다시 켜는 예약이 꺼져 있음") :
-            check.EveryScreen ? T("모든 화면을 다시 켜는 예약 없음") : T("이 화면을 다시 켜는 예약 없음"));
+        if (check.OnPlan is { } plan)
+            notes.Add(plan == default ? check.EveryScreen ? T("모든 화면을 다시 켜는 예약 없음") : T("이 화면을 다시 켜는 예약 없음") :
+                global::WinAutoTask.Desktop.DateText.DisplayOn(plan, now));
         // Displays without unattended approval are summed up above the table, because that applies to all of them at once.
         if (check.SkippedWhileLocked && !check.Unattended) notes.Add(T("PC가 잠겨 있으면 건너뜀"));
         if (notes.Count == 0) return this;
         if (Reason.Length > 0) notes.Add(Reason);
-        return this with { Reason = string.Join("  ·  ", notes), Tone = check.Held ? "Alert" : Tone,
+        return this with { Reason = string.Join("  ·  ", notes), Tone = check.Held || check.NoWayOn ? "Alert" : Tone,
             StatusText = check.Held ? StatusText + " · " + T("실행 보류") : StatusText };
     }
     public static string Label(ImportDisposition status) => status switch
@@ -284,7 +285,7 @@ public partial class ImportReview : Window
         UnattendedNote.Text = string.Join("\n", lockNotes);
         UnattendedNote.Visibility = lockNotes.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         ImportView Marked(ImportView view, Schedule? rule) =>
-            rule != null && checks.TryGetValue(rule.Id, out var check) ? view.With(check) : view;
+            rule != null && checks.TryGetValue(rule.Id, out var check) ? view.With(check, now) : view;
         rows = MatchFile && preview.Diff != null ? ReplacementRows(preview, Marked) : preview.Rows.Select(row => Marked(ImportView.From(
             !isJson && row.Added != null && row.Reason == null ? row with { Reason = row.Source.Category } : row), row.Added)).ToArray();
         foreach (var (key, label, chip) in chips)

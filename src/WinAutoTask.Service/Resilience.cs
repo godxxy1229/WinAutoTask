@@ -4,14 +4,41 @@ using WinAutoTask.Core;
 
 namespace WinAutoTask.Service;
 
+internal static class StorageErrors
+{
+    internal static bool Sharing(IOException e) => e.HResult is unchecked((int)0x80070020) or unchecked((int)0x80070021);
+    internal static bool OpenIo(Exception? e) => e is SqliteException { SqliteErrorCode: 10 or 14 };
+    internal static bool RetryOpen(Exception e) => OpenIo(e) || e is SqliteException { SqliteErrorCode: 5 or 6 } ||
+        e is IOException io && Sharing(io);
+}
+
 // The running sentinel is removed only on a clean stop. Use one timestamp per failed instance,
 // including a hang that the external health checker managed to stop gracefully.
-internal sealed class RestartHistory(string root)
+internal sealed class RestartHistory(string root, Action<int>? delay = null)
 {
     string Running => Path.Combine(root,"running");
     string Watchdog => Path.Combine(root,"watchdog-restart");
     string History => Path.Combine(root,"failures");
-    static long Read(string path)=> File.Exists(path) && long.TryParse(File.ReadAllText(path),out var t)?t:0;
+    // Retry only the blocked operation. Restarting Begin after writing the history
+    // could count the very same running or watchdog marker twice.
+    T RetrySharing<T>(Func<T> operation)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try { return operation(); }
+            catch (IOException e) when (attempt < 3 && StorageErrors.Sharing(e))
+            {
+                int ms = 40 << attempt;
+                if (delay == null) Thread.Sleep(ms); else delay(ms);
+            }
+        }
+    }
+    void RetrySharing(Action operation) => RetrySharing(() => { operation(); return true; });
+    long Read(string path)
+    {
+        try { return long.TryParse(RetrySharing(() => File.ReadAllText(path)), out var t) ? t : 0; }
+        catch (FileNotFoundException) { return 0; }
+    }
     internal bool Unavailable { get; private set; }
     internal int BeginSafely(DateTimeOffset now,long bootMs)
     {
@@ -26,13 +53,8 @@ internal sealed class RestartHistory(string root)
     }
     string[] ReadHistory()
     {
-        for (int attempt = 0; ; attempt++)
-        {
-            try { return File.ReadAllLines(History); }
-            catch (FileNotFoundException) { return []; }
-            catch (IOException e) when (attempt < 3 && e.HResult is unchecked((int)0x80070020) or unchecked((int)0x80070021))
-            { Thread.Sleep(40 << attempt); }
-        }
+        try { return RetrySharing(() => File.ReadAllLines(History)); }
+        catch (FileNotFoundException) { return []; }
     }
     internal int Begin(DateTimeOffset now,long bootMs)
     {
@@ -40,13 +62,13 @@ internal sealed class RestartHistory(string root)
         var failures=ReadHistory().Select(x=>long.TryParse(x,out var t)?t:0)
             .Where(t=>t>=from && t<=time).TakeLast(3).ToList();
         if(new[]{Read(Running),Read(Watchdog)}.Any(t=>t>=from&&t<=time))failures.Add(time);
-        File.WriteAllLines(History,failures.TakeLast(3).Select(n=>n.ToString()));
-        File.Delete(Watchdog);
-        Beat(now);
+        RetrySharing(() => File.WriteAllLines(History,failures.TakeLast(3).Select(n=>n.ToString())));
+        RetrySharing(() => File.Delete(Watchdog));
+        RetrySharing(() => Beat(now));
         return Math.Min(failures.Count,3);
     }
     internal void Beat(DateTimeOffset now)=>File.WriteAllText(Running,now.ToUnixTimeSeconds().ToString());
-    internal void CleanStop()=>File.Delete(Running);
+    internal void CleanStop()=>RetrySharing(() => File.Delete(Running));
 }
 
 public sealed partial class Coordinator
@@ -57,6 +79,9 @@ public sealed partial class Coordinator
     bool restricted,lowDisk,transient,pauseRequested;
     DateTimeOffset? requestedUntil;
     int attempts,recentFailures;
+    static ReadOnlySpan<int> OpenRetryMs => [1_000, 5_000, 5_000, 5_000, 60_000, 120_000, 240_000, 300_000];
+    int openRetry;
+    bool persistentOpenIo;
     long nextProbe;
     readonly long initialTick=Environment.TickCount64;
     long cpuTick,privateBytes;
@@ -82,13 +107,20 @@ public sealed partial class Coordinator
             _ => "자동 재개 보류"
         } :
         registration.Errors.Length > 0 && registration.Errors[0] != "Windows 예약 대조 중" ? "Windows 예약 상태 확인 실패" : null;
+    // Keep the short startup retries, then probe an existing store at most
+    // once per minute. Count from the end of each probe, even after a slow open.
+    void ScheduleOpenRetry()
+    {
+        nextProbe = awake() + OpenRetryMs[openRetry];
+        openRetry = Math.Min(openRetry + 1, OpenRetryMs.Length - 1);
+    }
     internal void StartRecovery(int failures,bool spaceLow)
     {
         recentFailures=historyReadFailed ? 0 : failures;
         if (store.RetryOpen)
         {
             transient=true;
-            nextProbe=awake()+1000;
+            ScheduleOpenRetry();
         }
         if(failures>=3 || store.DiskFull || spaceLow)
         {
@@ -134,7 +166,7 @@ public sealed partial class Coordinator
     {
         lock (gate)
         {
-            if (error.HResult is unchecked((int)0x80070020) or unchecked((int)0x80070021)) RequestReopen();
+            if (StorageErrors.Sharing(error)) RequestReopen();
             else Protect(false);
         }
     }
@@ -142,7 +174,7 @@ public sealed partial class Coordinator
     {
         lock(gate)
         {
-            if (e.SqliteErrorCode is 10 or 14 && !store.Unavailable) { RequestReopen(); return; }
+            if (StorageErrors.OpenIo(e) && !store.Unavailable) { RequestReopen(); return; }
             if (e.SqliteErrorCode is 5 or 6 && !store.Unavailable &&
                 (pauseRequested || File.Exists(Path.Combine(store.Root,"paused")) == State.Paused))
             {
@@ -184,6 +216,21 @@ public sealed partial class Coordinator
         Audit.Log("Protected stop");
         Reconcile();
     }
+    // Planner.Range only covers calendar slots. Retire already observed boot and
+    // idle deadlines before the first runnable tick, even inside its two-second
+    // delivery window. Use the same durable keys as Tick.
+    IEnumerable<Occurrence> MissedAtOpen(DateTimeOffset now, long up)
+    {
+        foreach (var rule in State.Rules)
+        {
+            if (!rule.Enabled || rule.Monitor) continue;
+            long limit = rule.Minutes * 60L;
+            if (rule.Trigger == Trigger.AfterBoot && up >= limit * 1000)
+                yield return new(rule, now.AddMilliseconds(limit * 1000 - up), "boot/" + store.Boot + "/" + rule.Minutes);
+            if (rule.Trigger == Trigger.Idle && Online && active is { IdleSeconds: long idle } s && idle >= limit)
+                yield return new(rule, now.AddSeconds(limit - idle), "idle/" + store.Boot + "/" + s.Id + "/" + s.InputEpoch + "/" + limit);
+        }
+    }
     bool TryRecover()
     {
         if(!transient || lowDisk || awake()<nextProbe)return false;
@@ -210,19 +257,29 @@ public sealed partial class Coordinator
         if (restricted && !store.Limited)
         {
             try { store.Restrict(); }
-            catch (IOException) { return false; }
+            catch (IOException)
+            {
+                if (store.RetryOpen) ScheduleOpenRetry();
+                return false;
+            }
         }
         if (store.Unavailable)
         {
             if (!store.RetryOpen) { transient=false; return false; }
-            store.OpenOrDiagnose(Now,uptime());
+            var error = store.OpenOrDiagnose(Now,uptime());
+            // Once the file can be opened but SQLite keeps failing, leave a
+            // manual restore path while slow probes continue. A sharing lock,
+            // busy writer or full disk does not qualify. Both paths hold gate.
+            persistentOpenIo = OpenRetryMs[openRetry] >= 60_000 && StorageErrors.OpenIo(error);
             newBoot |= store.NewBoot;
             if (store.Unavailable)
             {
                 restricted |= store.DiskFull;
                 transient=store.RetryOpen;
+                if (transient) ScheduleOpenRetry();
                 return false;
             }
+            restricted |= store.Limited;
             if (store.Checkpoint is { } previous)
             {
                 if (previous > Now.AddSeconds(2)) highWater=previous;
@@ -255,6 +312,8 @@ public sealed partial class Coordinator
         ObserveRollback(time, recovering: true);
         var (waited, ready) = AfterWait(time, run, up);
         if(highWater==null && time>cursor)Missed(cursor,time,waited,held:ready);
+        if (fault && !restricted && highWater == null)
+            store.SkipBatch(MissedAtOpen(time, up), time, State.Paused ? "전체 일시 중지" : waited);
         // The same test as the scheduling loop, which could not finish its own check when a write failed right after a wake.
         // clockSample and lastAwake are always taken together, and a failed pass changes neither.
         bool gap = Math.Abs((time - clockSample).TotalMilliseconds - (run - lastAwake)) > 1200;
@@ -288,13 +347,14 @@ public sealed partial class Coordinator
         {
             lock(gate)
             {
-                if(fault||transient)return 500;
-                if(highWater!=null)return 1000;
-                if(pending.Count>0)return 250;
+                // Follow the store's awake-time backoff, including the first 200 ms retry.
+                // Keep the normal heartbeat during longer holds and while waiting for disk space.
+                if (transient && !lowDisk) return (int)Math.Clamp(nextProbe - awake(), 1, 1000);
+                if (fault || lowDisk || highWater != null) return 1000;
                 // Wake for real deadlines even while paused so the boundary between
                 // skipped and runnable slots stays precise. Don't poll inactive inputs.
                 var now = Now;
-                double delay = 1000;
+                double delay = NeedsFastPolling(now) ? 250 : 1000;
                 if (queue.TryPeek(out _, out var due)) delay = Math.Min(delay, (due - now).TotalMilliseconds);
                 if (State.Paused && State.Until is { } resume && resume > now)
                     delay = Math.Min(delay, (resume - now).TotalMilliseconds);
@@ -367,7 +427,8 @@ public sealed partial class Coordinator
         }
         var (mode,detail,_)=Condition();
         return new(mode,detail,(tick-initialTick)/1000,uptime()/1000,cpuPercent,privateBytes,handles,threads,lastBackup,
-            op?snapshots:[],recentFailures,op && (State.Paused||fault) && !lowDisk && !transient && pending.Count==0 && !backupReserved && backup is not {IsCompleted:false},
+            op?snapshots:[],recentFailures,op && (State.Paused||fault) && !lowDisk && (!transient || store.Unavailable && persistentOpenIo) &&
+                pending.Count==0 && !backupReserved && backup is not {IsCompleted:false},
             store.LastRecovery, store.LastDisplayRecovery, op && store.Unavailable ? backupRuleCount : null);
     }
     // Shared by diagnostics, --check --strict and the event log. Reason is a fixed token.
@@ -388,13 +449,16 @@ public sealed partial class Coordinator
         if(!Metrics(true).CanRestore || request.Version!=State.Version || request.BackupName==null)return new("중지 후 백업을 다시 선택하세요.");
         try
         {
-            store.Restore(request.BackupName,Now,uptime());
+            var now = Now;
+            long run = awake(), up = uptime();
+            ObserveRollback(now);
+            store.Restore(request.BackupName, now, up, highWater != null || fault);
             restricted=fault=transient=maintenanceFailed=pauseRequested=false;
             requestedUntil=null;
             nextMaintenance=Now.AddMinutes(5);
             zoneCheck=default;
-            highWater=null;
-            Anchor(Now);DropRecovery();
+            highWater = store.ClockReview ? now : null;
+            Anchor(now, run, up);DropRecovery();
             reopen=false;reopenAttempts=0;
             replies.Clear();replyOrder.Clear();afterBoot.Clear();idleEpoch.Clear();notices.Clear();announced.Clear();
             Rebuild();Reconcile();
@@ -404,8 +468,19 @@ public sealed partial class Coordinator
         catch(Exception e)
         {
             Audit.Log("Restore failed "+e.GetType().Name);
-            if(store.Unavailable)StopOnFault();
-            return new("백업 복원 실패 · 원본 보관");
+            if (store.Unavailable)
+            {
+                if (!store.RetryOpen || !transient) StopOnFault();
+                if (store.RetryOpen && !transient)
+                {
+                    reopen = false;
+                    transient = true;
+                    ScheduleOpenRetry();
+                }
+                if (e is IOException io && StorageErrors.Sharing(io)) persistentOpenIo = false;
+                return new("복원 결과를 확인할 수 없습니다. 저장소와 백업을 확인하세요.");
+            }
+            return new("백업 복원 실패 · 저장소와 백업을 확인하세요.");
         }
     }
 }

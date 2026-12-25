@@ -1,5 +1,6 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
@@ -93,6 +94,10 @@ partial class Program
         Expect(new(true, false), PracticeOutcome.Requested, "resumed");
         Click(view.RunButton);
         Expect(new(true, false, false, true), PracticeOutcome.Requested, "result");
+        if (view.OutcomeText.Text != I18n.T("요청을 보냈습니다.") || view.WhyText.Text != I18n.T("실제 화면이 켜졌는지 확인하세요.") ||
+            view.RecordText.Text != I18n.T("실행 기록") + " · " + I18n.T("화면 상태 미확인") ||
+            AutomationProperties.GetName(view.OutcomeText) != view.OutcomeText.Text + " " + view.WhyText.Text)
+            throw new Exception("Practice must distinguish the request from the single unconfirmed panel status");
         CheckLanguage(dialog, "practice result");
         Capture(dialog, "practice-result");
         Toggle(view.LockSwitch);

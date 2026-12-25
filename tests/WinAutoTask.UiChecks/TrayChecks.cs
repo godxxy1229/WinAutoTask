@@ -10,6 +10,34 @@ namespace WinAutoTask.UiChecks;
 
 partial class Program
 {
+    // Injected replies only. Lock throttling must not hold up an explicit request from the tray.
+    static async Task CheckTimedTray(MainWindow w, Snapshot installed, Action<Snapshot> supply, List<Request> sent)
+    {
+        var timed = installed with { BeforeInstall = null, Data = installed.Data with { Until = installed.Now.AddHours(1) } };
+        supply(timed);
+        sent.Clear();
+        await w.SetSessionLocked(true);
+        int asked = 0;
+        string message = "";
+        Dialogs.Present = dialog =>
+        {
+            if (dialog.Title != T("자동 재개 취소") || dialog.CancelButton?.IsCancel != true ||
+                System.Windows.Automation.AutomationProperties.GetName(dialog.PrimaryButton) != T("직접 재개할 때까지 중지"))
+                throw new Exception("The timed pause has no safe way to keep or cancel the timer");
+            message = MessageOf(dialog);
+            return ++asked == 2;
+        };
+        w.NavigateTo(4);
+        await Until(() => asked == 1, 3000, "Timed pause was treated as an open-ended pause");
+        if (!message.Contains(T("오늘 {0}", "18:30")) || !korean && Hangul(message) || sent.Count != 0 || !w.KeepPaused.IsVisible)
+            throw new Exception("Cancelling must keep the existing deadline: " + message);
+        w.NavigateTo(4);
+        await Until(() => asked == 2 && !w.KeepPaused.IsVisible, 3000, "The timer was not cancelled");
+        if (sent is not [{ Op: Operation.Pause, Until: null }]) throw new Exception("Tray pause must never resume");
+        var overdue = timed with { Now = timed.Now.AddHours(2), ResumeHoldReason = Readiness.SchedulerHold };
+        if (new Dashboard(overdue).TimedPauseNotice.Contains("18:30")) throw new Exception("An expired pause promises a past time");
+    }
+
     /// <summary>Interruptions seen by the window, the first-time duplicate warning and the split between an unknown panel and a fault.</summary>
     static void CheckLinkAndLegacy()
     {
@@ -147,7 +175,7 @@ partial class Program
             await Shown(true);
             w.NavigateTo(4);
             await Until(() => w.EventNote.IsVisible, 5000, "No answer for a pause that is already in place");
-            if (asked.Count != 0 || w.EventNoteText.Text != T("자동화가 이미 일시 중지되어 있습니다.")) throw new Exception("A pause request offered a resume");
+            if (asked.Count != 0 || w.EventNoteText.Text != T("중지 중 · 직접 재개할 때까지")) throw new Exception("A pause request offered a resume");
             CheckLanguage(w, "tray note");
 
             // Resume asks once, then the latest of two different requests wins.

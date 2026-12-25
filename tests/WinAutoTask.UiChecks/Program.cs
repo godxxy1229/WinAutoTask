@@ -562,6 +562,7 @@ partial class Program
         CheckLanguage(w, "home (empty)");
         CheckFirstRun(w);
         CheckHealthNotice(w);
+        await CheckUpgradeHome(w);
         await CheckPractice(w);
         await CheckResume(w, true);
         await CheckEditor();

@@ -14,7 +14,13 @@ Windows 11 x64와 Windows 11 Arm64 시험판(빌드 22000 이상)에 맞는 설�
 
 안전하게 살펴보려면 설치 폴더에서 `WinAutoTask.Desktop.exe --demo`를 실행하고 창을 열어 두세요. 아래 예시는 별도 설정을 사용한 모의 모드입니다. 모의 모드에서는 장치나 입력, 전원을 실제로 조작하지 않습니다.
 
-## beta.20 사용 팁
+## beta.23 사용 팁
+
+- [편집 중 다른 사용자가 예약을 바꾼 경우](images/conflict-ko.png) 편집 시작 시점과 현재 값, 저장 결과를 비교하세요. 내가 이름만 고쳤다면 다른 사용자가 바꾼 시각과 꺼짐 상태를 유지할 수 있습니다. 같은 항목을 서로 다르게 수정했다면 값을 선택해야 합니다. 삭제된 예약은 확인 후 꺼진 새 예약으로만 추가합니다.
+- [설치 후 일시 중지 안내](images/upgrade-paused-ko.png)는 서비스 재시작과 복구 설치 후에도 남습니다. 켜진 예약 수와 재개 시 첫 실행을 확인하세요. 트레이에서 시간제 중지를 무기한으로 바꾸려면 **직접 재개할 때까지 중지**를 선택하세요.
+- 모니터를 끈 뒤 자동으로 켤 시각이 있는지 확인하세요. 단축키는 직접 눌러야 하며 유휴·부팅 조건도 정해진 시각에 켜는 것을 보장하지 않습니다.
+- 가져온 목록과 기존 예약을 합쳐 저장 한도를 넘으면 미리보기에 초과량이 표시됩니다. 예약 수나 예외 날짜를 줄여 다시 시도하세요.
+- 시작할 때 저장소가 잠기면 서비스가 간격을 늘려 다시 시도합니다. 복원 중 중단되면 원본 DB와 관련 파일 또는 검증한 복원본의 일치 여부를 먼저 확인합니다. 확인할 수 없는 경우 파일을 따로 옮기지 말고 데이터 폴더 전체를 보존하세요. 복원해도 시스템 시각 확인은 생략되지 않습니다.
 
 - 홈의 **[30초 연습](images/practice-ko.png)**에서 예약 스위치, 전체 자동화, PC 잠금을 바꿔 보세요. **설정 → 도움말**에서 언제든 다시 열 수 있습니다. 연습 내용은 저장되지 않으며 실제 장비를 제어하지 않습니다.
 - 설치 직후에는 자동화가 일시 중지됩니다. 기존 예약이 있다면 홈에서 설치 전 상태와 켜진 예약 수를 확인하세요. 재개하면 다른 켜진 예약도 실행 대상이 됩니다. 설치 전 시간제 중지도 직접 재개하기 전까지 유지됩니다.
@@ -216,10 +222,10 @@ $arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().
 ./scripts/Test-RuntimeCheck.ps1 -Arch $arch
 ./scripts/Build.ps1 -Arch $arch
 ./scripts/Test-Package.ps1 -Arch $arch
-./scripts/Test-Transport.ps1 -AppDirectory "artifacts/beta20/$arch/Offline/app" -Schedules 9 -Requests 100000 -TraceGc
+./scripts/Test-Transport.ps1 -AppDirectory "artifacts/beta23/$arch/Offline/app" -Schedules 9 -Requests 100000 -TraceGc
 ```
 
-결과는 `artifacts/beta20/<arch>/release`에 저장합니다. 재실행 시 빌드와 패키지 시험에 동일한 새 폴더를 `-Output artifacts/trial2`처럼 지정하세요.
+결과는 `artifacts/beta23/<arch>/release`에 저장합니다. 재실행 시 빌드와 패키지 시험에 동일한 새 폴더를 `-Output artifacts/trial2`처럼 지정하세요.
 
 - **데이터 이전**은 이전 버전의 서비스 빌드가 있으면 `./scripts/Test-SandboxUpgrade.ps1 -PreviousApp artifacts/beta8/Offline/app`으로 확인합니다. 두 버전이 임시 DB를 번갈아 열며 운영 데이터를 사용하지 않습니다.
 - **저부하 관찰**은 위 통신 시험의 `-Requests 100000 -TraceGc`를 `-Requests 1 -ObserveSeconds 360`으로 바꿉니다. 일시 중지한 모의 서비스를 6초 간격으로 조회하며 첫 자동 백업도 확인합니다.

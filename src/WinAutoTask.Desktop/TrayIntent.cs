@@ -36,10 +36,17 @@ public partial class MainWindow
 
     internal TrayIntent? Waiting => waiting;
     static TrayIntent? IntentOf(int command) => command switch { 4 => TrayIntent.Pause, 6 => TrayIntent.Resume, _ => null };
-    string WaitingText(TrayIntent wanted) => wanted == TrayIntent.Pause
-        ? pauseReport?.Text ?? (connected ? T("아직 중지되지 않았습니다. 열린 창을 닫거나 저장이 끝나면 중지 확인을 표시합니다.")
-            : T("중지 여부를 확인할 수 없습니다. 열린 창을 닫거나 저장이 끝나면 중지 확인을 표시합니다."))
-        : T("아직 재개하지 않았습니다. 열린 창을 닫거나 저장이 끝나면 재개 확인을 표시합니다.");
+    string WaitingText(TrayIntent wanted)
+    {
+        if (wanted == TrayIntent.Resume) return T("아직 재개하지 않았습니다. 열린 창을 닫거나 저장이 끝나면 재개 확인을 표시합니다.");
+        if (pauseReport != null) return pauseReport.Text;
+        if (!connected) return T("중지 여부를 확인할 수 없습니다. 열린 창을 닫거나 저장이 끝나면 중지 확인을 표시합니다.");
+        if (vm?.TimedPauseNotice is { Length: > 0 } notice) return notice + " · " + T("자동 재개 취소 대기 중");
+        return T("아직 중지되지 않았습니다. 열린 창을 닫거나 저장이 끝나면 중지 확인을 표시합니다.");
+    }
+    // A timer can still restart automation, even if a pause is in effect right now.
+    static bool Settled(TrayIntent wanted, State data) => wanted == TrayIntent.Pause
+        ? data is { Paused: true, Until: null } : !data.Paused;
     /// <summary>First line of a message about a pause that was not sent. Without a connection the state is unknown.</summary>
     string NotYet => !connected || model == null ? T("중지 여부를 확인할 수 없습니다.") + "\n" :
         model.Data.Paused ? "" : T("아직 중지되지 않았습니다.") + "\n";
@@ -109,7 +116,7 @@ public partial class MainWindow
         if (waiting != null) DismissPractice();
         if (!CanRefresh || waiting == null && pauseReport == null) { ShowWaiting(); intentTimer.Stop(); return; }
         if (stopping || waiting is not { } wanted) { ShowWaiting(); return; }
-        if (connected && model != null && reads > askedAt && model.Data.Paused == (wanted == TrayIntent.Pause))
+        if (connected && model != null && reads > askedAt && Settled(wanted, model.Data))
         {
             // Another operator, a schedule or this window already did it.
             waiting = null;
@@ -155,14 +162,15 @@ public partial class MainWindow
         bool pause = wanted == TrayIntent.Pause;
         string notYet = pause ? NotYet : "";
         if (!connected || model is not { } view) Info(notYet + T("서비스에 연결된 후 다시 시도하세요."));
-        else if (view.Data.Paused == pause) ShowAlready(wanted);
-        else if (!CanEdit) Info(notYet + T("현재 작업 상태와 운영자 권한을 확인하세요."));
+        else if (Settled(wanted, view.Data)) ShowAlready(wanted);
+        else if (!CanEdit) Info((pause && view.Data.Paused ? vm!.TimedPauseNotice + "\n" : notYet) + T("현재 작업 상태와 운영자 권한을 확인하세요."));
+        else if (pause && view.Data.Paused) await ConfirmStayPaused(vm!.TimedPauseNotice);
         else if (pause) await PauseWithPicker();
         else await ResumeWithPreview();
     }
 
     void ShowAlready(TrayIntent wanted) => ShowNote(wanted == TrayIntent.Pause
-        ? T("자동화가 이미 일시 중지되어 있습니다.") : T("자동화가 일시 중지되어 있지 않습니다."));
+        ? T("중지 중 · 직접 재개할 때까지") : T("자동화가 일시 중지되어 있지 않습니다."));
 
     void ShowWaiting()
     {
@@ -170,11 +178,12 @@ public partial class MainWindow
         string? text = pauseReport?.Text ?? (waiting is { } wanted ? WaitingText(wanted) : null);
         // The service checks the permission again. A user known to be read-only gets no action that can only fail.
         bool offer = !stopping && (pauseReport?.CanRetry ?? waiting == TrayIntent.Pause) && model?.CanEdit != false;
+        string action = connected && model?.Data is { Paused: true, Until: not null } ? T("자동 재개 취소") : T("지금 모두 중지");
         var top = TopDialog();
         for (Window? at = this; at != null; at = at.OwnedWindows.OfType<Window>().LastOrDefault(w => w.IsVisible))
             if (at == this) continue;
             else if (at != top || IsPractice(at)) WaitingStrip.Set(at, null);
-            else WaitingStrip.Set(at, text, offer ? T("지금 모두 중지") : null,
+            else WaitingStrip.Set(at, text, offer ? action : null,
                 T("직접 재개할 때까지 모두 중지합니다. 열린 창의 입력은 그대로 둡니다."), PauseNow, pauseReport?.InPlace == true);
     }
 
@@ -295,6 +304,26 @@ public partial class MainWindow
         }
         Info(NotYet + T("설정이 계속 바뀌고 있습니다. 잠시 후 다시 시도하세요."));
     }
+    async void StayPausedClick(object sender, RoutedEventArgs e)
+    {
+        if (CanEdit && vm?.InstallReview == true) await ConfirmStayPaused(null);
+    }
+
+    // Both decisions explicitly ask for an open-ended pause. Cancelling the dialog sends nothing.
+    async Task ConfirmStayPaused(string? timed)
+    {
+        if (pausing) return;
+        pausing = true;
+        try
+        {
+            string title = timed == null ? T("중지 유지") : T("자동 재개 취소");
+            string body = (timed == null ? "" : timed + "\n") + T("직접 재개할 때까지 모든 예약을 중지합니다.");
+            if (Confirm(title, body, T("직접 재개할 때까지 중지"), DialogTone.Question, T("돌아가기")) && await ReadyToPause())
+                await FinishPause(null);
+        }
+        finally { pausing = false; }
+    }
+
     /// <summary>Removes the end of a timed pause after its own confirmation.</summary>
     async Task KeepPausing()
     {

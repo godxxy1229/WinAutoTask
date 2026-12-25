@@ -52,14 +52,13 @@ partial class Program
             EditDrafts.SameBasis(running, paused with { VerifiedDisplays = ["z"] }) ||
             EditDrafts.SameBasis(running, paused with { Settings = new(StartWait: 9) })) throw new Exception("Wrong decision about an edit after a change");
         var elsewhere = running with { Version = 8, Rules = [rule with { Revision = 4, SkipUntil = now.AddDays(2), Value = "other" }] };
-        var carried = EditDrafts.Carry(rule with { Name = "mine", Revision = 3 }, elsewhere);
-        // A skip set elsewhere is kept. Losing it would run a schedule someone chose to leave out.
-        if (carried.Name != "mine" || carried.Revision != 4 || carried.SkipUntil != now.AddDays(2) ||
-            EditDrafts.Carry(rule with { Revision = 3 }, running with { Rules = [] }).Revision != 0)
-            throw new Exception("The draft was not carried over to the current schedule");
-        string[] conflicts = [EditDrafts.Conflict(rule.Id, running, elsewhere), EditDrafts.Conflict(rule.Id, running, running with { Rules = [] }),
-            EditDrafts.Conflict(Guid.NewGuid(), running, elsewhere)];
-        if (conflicts.Distinct().Count() != 3 || !korean && conflicts.Any(Hangul)) throw new Exception("Conflicts are not told apart: " + string.Join(" | ", conflicts));
+        var sooner = timed with { Until = now.AddMinutes(5) };
+        if (EditDrafts.SameBasis(timed, sooner) || EditDrafts.SameBasis(timed, sooner with { Version = 9 }) ||
+            !EditDrafts.SameBasis(sooner, timed) || EditDrafts.SameBasis(View(sooner), View(sooner) with { Now = now.AddMinutes(5) }))
+            throw new Exception("A shorter or elapsed pause did not invalidate the preview");
+        Expect(accepted, View(sooner), PauseStep.NotDone, Ui.Local(sooner.Until!.Value, "MM.dd HH:mm"), timed.Until);
+        Expect(accepted, View(sooner), PauseStep.Done, Ui.Local(sooner.Until!.Value, "MM.dd HH:mm"), sooner.Until);
+        CheckEditConflicts(View(running));
         if (!EditDrafts.Stored(rule, elsewhere with { Rules = [rule with { Revision = 9 }] }) || EditDrafts.Stored(rule, elsewhere)) throw new Exception("Wrong stored check");
 
         // A changed timed pause keeps the chosen length, but never starts on one that newly brings the resume forward.
@@ -258,6 +257,35 @@ partial class Program
             await Stored("Draft kept");
             if (opened != 2 || asked.Count != 1 || (await Read()).Data.Rules.All(r => r.Name != "Outside"))
                 throw new Exception("Expected one conflict and both schedules: " + string.Join(" | ", asked));
+
+            // A second writer also changes the time during the comparison. The first approval must send nothing.
+            await Until(() => w.Pause.IsEnabled, 5000, "Still saving a new schedule");
+            w.TableMode.IsChecked = true;
+            var row = w.List.Items.OfType<RuleRow>().First(r => r.Rule.Enabled && r.Rule.Action == ActionKind.Notice);
+            var id = row.Rule.Id;
+            w.List.SelectedItems.Clear();
+            w.List.SelectedItem = row;
+            w.UpdateLayout();
+            int comparisons = 0, saves = 0;
+            opened = 0;
+            void Reschedule(int hour) => Outside(s => new(Operation.Save) { Rules = s.Rules.Select(r =>
+                r.Id == id ? r with { Time = new(hour, 0), Enabled = false } : r).ToArray() });
+            Host(editor =>
+            {
+                if (opened == 1) { editor.RuleName.Text = "Shared rename"; Reschedule(22); }
+                else if (!editor.Unsaved || editor.RuleName.Text != "Shared rename") throw new Exception("Lost the reviewed draft");
+            });
+            Dialogs.Present = dialog =>
+            {
+                if (dialog.Input is EditReview && ++comparisons == 1) Reschedule(23);
+                return true;
+            };
+            w.SendService = request => { if (request.Op == Operation.Save) saves++; return send(request); };
+            Press(w, "EditButton");
+            await Stored("Shared rename");
+            if (opened != 2 || comparisons != 2 || saves != 1 ||
+                (await Read()).Data.Rules.Single(r => r.Id == id) is not { Enabled: false, Time.Hour: 23 })
+                throw new Exception("A stale review was applied or an outside edit was lost");
             Console.WriteLine("PASS pause from an open editor: one request, pending, done and unknown, retry kept, edits saved or reopened");
         }
         finally

@@ -339,7 +339,8 @@
      <!-- One next step at most: tray needed by a schedule, permission, every schedule off, paused with schedules on, screen approval or a locked PC. -->
      <Border x:Name="NextStepCard" Style="{StaticResource Panel}" Margin="0,0,0,16" Visibility="Collapsed" AutomationProperties.Name="{l:T '다음 단계'}">
       <DockPanel>
-       <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center" Margin="14,0,0,0">
+       <WrapPanel x:Name="NextButtons" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="14,0,0,0">
+        <Button x:Name="StayPaused" Content="{l:T '중지 유지'}" Click="StayPausedClick" Margin="0,4,8,4" Visibility="Collapsed"/>
         <Button x:Name="NextSecondary" Content="{l:T '예약 보기'}" Click="GoRules" Margin="0,4,8,4" Visibility="Collapsed"/>
         <Button x:Name="NextAction" Click="NextStepClick" Style="{DynamicResource AccentButtonStyle}" MinHeight="36" Padding="16,6" Margin="0,4"/>
        </WrapPanel>
@@ -375,7 +376,7 @@
       <Border Style="{StaticResource Panel}" Margin="5,0">
        <StackPanel>
         <TextBlock Style="{StaticResource Sub}" Text="{l:T 서비스}"/>
-        <TextBlock x:Name="ServiceStatus" Text="{l:T '연결 중'}" FontSize="21" FontWeight="SemiBold" Margin="0,7,0,4"/>
+        <TextBlock x:Name="ServiceStatus" Text="{l:T '연결 중'}" FontSize="21" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,7,0,4"/>
         <TextBlock x:Name="Runtime" Style="{StaticResource Sub}"/>
         <TextBlock x:Name="LinkInfo" Style="{StaticResource Sub}" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
        </StackPanel>
@@ -383,7 +384,7 @@
       <Border Style="{StaticResource Panel}" Margin="5,0">
        <StackPanel>
         <TextBlock Style="{StaticResource Sub}" Text="{l:T 자동화}"/>
-        <TextBlock x:Name="AutoStatus" Text="{l:T '확인 중'}" FontSize="21" FontWeight="SemiBold" Margin="0,7,0,4"/>
+        <TextBlock x:Name="AutoStatus" Text="{l:T '확인 중'}" FontSize="21" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,7,0,4"/>
         <TextBlock x:Name="CountInfo" Style="{StaticResource Sub}"/>
         <!-- Changes the end of a timed pause without resuming. Follows the visibility and enabled state of KeepPaused. -->
         <Button x:Name="ChangePause" Visibility="{Binding Visibility, ElementName=KeepPaused}" IsEnabled="{Binding IsEnabled, ElementName=KeepPaused}"
