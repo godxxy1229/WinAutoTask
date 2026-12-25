@@ -69,7 +69,7 @@ if([IO.DriveInfo]::new([IO.Path]::GetPathRoot($samples)).DriveFormat -eq 'NTFS')
 [IO.File]::WriteAllText((Join-Path $samples 'note-other'),'Other')
 $test=@'
 #define RuntimeVersion "10.0.16"
-#define AppVersion "0.2.0-beta.23"
+#define AppVersion "@current@"
 #define RuntimeHost "builds.dotnet.microsoft.com"
 #define MinSharedPatch 16
 [Setup]
@@ -206,9 +206,9 @@ begin
   Fixture := 'empty';
   TestVersion := '0.2.0-beta.9';
   Require(DowngradeText = '', 'numeric beta upgrade');
-  TestVersion := '0.2.0-beta.23';
+  TestVersion := '@current@';
   Require(DowngradeText = '', 'reinstall');
-  TestVersion := '0.2.0-beta.21';
+  TestVersion := '@newer@';
   Require(DowngradeText <> '', 'newer beta');
   TestVersion := '0.2.0';
   Require(DowngradeText <> '', 'stable to beta');
@@ -237,6 +237,11 @@ begin
   Abort;
 end;
 '@
+# Keep the downgrade fixture ahead of the product on every beta bump.
+$version=([xml](Get-Content (Join-Path $root 'Directory.Build.props') -Raw)).Project.PropertyGroup.Version
+if($version -notmatch '^(\d+\.\d+\.\d+-beta\.)(\d+)$'){throw 'Update the beta comparison fixtures for this version.'}
+$newer=$Matches[1]+([int]$Matches[2]+1)
+$test=$test.Replace('@current@',$version).Replace('@newer@',$newer)
 $script=Join-Path $out 'page.iss'
 Set-Content -LiteralPath $script -Value $test -Encoding utf8BOM
 foreach($flavor in 'Lite','Offline'){
