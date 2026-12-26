@@ -11,7 +11,8 @@ public readonly record struct DisplayOnPlan(DateTimeOffset? Automatic, bool Hotk
 
     // For a conditional off, the search starts at the preview boundary only to exclude expired on slots.
     // It cannot establish that any of the remaining slots follow the off event.
-    public static DisplayOnPlan After(Schedule off, DateTimeOffset after, IEnumerable<Schedule> rules, TimeZoneInfo zone)
+    public static DisplayOnPlan After(Schedule off, DateTimeOffset after, IEnumerable<Schedule> rules, TimeZoneInfo zone,
+        Snapshot? view = null)
     {
         DateTimeOffset? next = null;
         bool hotkey = false, boot = false, idle = false, disabled = false;
@@ -21,7 +22,7 @@ public readonly record struct DisplayOnPlan(DateTimeOffset? Automatic, bool Hotk
             if (on.Id == off.Id || on.Action != ActionKind.MonitorOn || on.Display != off.Display) continue;
             if (on.Calendar)
             {
-                var slot = Planner.Next(on, after, zone).FirstOrDefault();
+                var slot = Planner.Available(view, on, after, zone).FirstOrDefault();
                 if (slot.Rule == null) continue;
                 if (!on.Enabled) disabled = true;
                 else if (next == null || slot.Due < next) next = slot.Due;
@@ -61,7 +62,7 @@ public sealed record DisplayReadiness(ScreenCheck Screen, bool Unattended, bool 
     /// <param name="connected">IDs of the screens that can be told apart now.</param>
     /// <param name="topology">Snapshot.DisplayId, or null when the caller does not have it.</param>
     public static DisplayReadiness Check(Schedule rule, IEnumerable<Schedule> all, string[] approvals,
-        IReadOnlyCollection<string> connected, string? topology, DateTimeOffset now, TimeZoneInfo zone)
+        IReadOnlyCollection<string> connected, string? topology, DateTimeOffset now, TimeZoneInfo zone, Snapshot? view = null)
     {
         bool locked = SkipsWhileLocked(rule, approvals, topology);
         if (!rule.Monitor) return new(ScreenCheck.Ready, false, false) { SkippedWhileLocked = locked };
@@ -73,20 +74,20 @@ public sealed record DisplayReadiness(ScreenCheck Screen, bool Unattended, bool 
         DisplayOnPlan? plan = null;
         if (rule.Enabled && rule.Action == ActionKind.MonitorOff)
         {
-            if (!rule.Calendar) plan = DisplayOnPlan.After(rule, now, all, zone);
-            else if (Planner.Next(rule, now, zone).Cast<Occurrence?>().FirstOrDefault() is { } off)
-                plan = DisplayOnPlan.After(rule, off.Due, all, zone);
+            if (!rule.Calendar) plan = DisplayOnPlan.After(rule, now, all, zone, view);
+            else if (Planner.Available(view, rule, now, zone).Cast<Occurrence?>().FirstOrDefault() is { } off)
+                plan = DisplayOnPlan.After(rule, off.Due, all, zone, view);
         }
         return new(screen, unattended, plan is { Automatic: null })
             { EveryScreen = rule.Display == null, OnPlan = plan, SkippedWhileLocked = locked };
     }
 
     /// <summary>
-    /// True when the service skips a run because the PC is locked. This covers power actions with a warning, actions in the
-    /// signed-in session and displays without unattended approval. A hotkey is left out because it cannot be pressed then.
+    /// A lock blocks idle sampling, power warnings, session actions and displays without unattended approval.
+    /// A hotkey is left out because it cannot be pressed then.
     /// </summary>
     public static bool SkipsWhileLocked(Schedule rule, string[] approvals, string? topology) => rule.Trigger != Trigger.Hotkey &&
-        (Readiness.UsesUnlockedTray(rule) || rule.Monitor && !UnattendedVerified(approvals, topology));
+        (Readiness.UsesTray(rule) || rule.Monitor && !UnattendedVerified(approvals, topology));
 
     /// <summary>Approval of the whole display setup. An approved single screen does not include it.</summary>
     static bool UnattendedVerified(string[] approvals, string? topology) => topology == null

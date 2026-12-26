@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Globalization;
 
 namespace WinAutoTask.Setup;
@@ -7,6 +8,8 @@ public sealed record SetupBackup(string Directory, bool HadService)
 {
     internal const string UnknownVersion = "unknown";
     const string PreviousFile = "previous";
+    const string CheckPrefix = "check-version-";
+    const string RestoredFile = "restored";
     const string SourceFile = "source";
 
     public string DataCopy => Path.Combine(Directory, "Data");
@@ -24,8 +27,13 @@ public sealed record SetupBackup(string Directory, bool HadService)
 
     public void RecordCause(string cause) => File.WriteAllText(CauseFile, cause);
 
-    /// <summary>Marks the data of a completed update for <see cref="KeepPreviousData"/>. The mark stays until that copy exists.</summary>
-    internal void RecordPrevious(string version) => WriteThrough(Path.Combine(Directory, PreviousFile), version);
+    // Moving pending ends file recovery and records the outcome in one rename. A later repair
+    // must compare against the package that actually committed, even if setup has since changed.
+    internal void MarkCommitted(SetupLayout layout, SetupVersion? package) =>
+        File.Move(layout.PendingFile, Path.Combine(Directory, CheckPrefix + (package?.ToString() ?? UnknownVersion)));
+
+    internal void MarkRestored(SetupLayout layout) =>
+        File.Move(layout.PendingFile, Path.Combine(Directory, RestoredFile));
 
     public static SetupBackup Create(SetupLayout layout, bool hadService, DateTime utcNow, string before = "unknown")
     {
@@ -38,7 +46,7 @@ public sealed record SetupBackup(string Directory, bool HadService)
         bool hasPrograms = System.IO.Directory.Exists(layout.AppDirectory);
         try
         {
-            File.WriteAllText(backup.StateFile, hadService ? "service=1" : "service=0");
+            WriteThrough(backup.StateFile, hadService ? "service=1" : "service=0");
             File.WriteAllText(backup.BeforeFile, before);
             if (System.IO.Directory.Exists(layout.DataDirectory)) CopyTree(layout.DataDirectory, backup.DataCopy);
             // Keep the old programs intact until every file has been copied. Moving them
@@ -64,13 +72,21 @@ public sealed record SetupBackup(string Directory, bool HadService)
     public static SetupBackup? Pending(SetupLayout layout)
     {
         if (!File.Exists(layout.PendingFile)) return null;
-        var name = File.ReadAllText(layout.PendingFile).Trim();
-        if (!SetupLayout.IsBackupName(name)) throw new SetupReviewException("The pending backup marker is not valid.");
+        var name = ReadMarker(layout.PendingFile);
+        if (name == null || !SetupLayout.IsBackupName(name)) throw new SetupReviewException("The pending backup marker is not valid.");
         var directory = Path.Combine(layout.BackupRoot, name);
         if (!System.IO.Directory.Exists(directory)) throw new SetupReviewException("The pending backup folder is missing.");
-        var state = Path.Combine(directory, "state");
-        return new SetupBackup(directory, File.Exists(state) && File.ReadAllText(state).Trim() == "service=1");
+        return OpenBackup(directory) ?? throw new SetupReviewException("The pending backup has no valid service state. Check the backup before retrying.");
     }
+
+    // Only an explicit first-install record permits rollback to remove a registration.
+    static SetupBackup? OpenBackup(string directory) =>
+        ReadMarker(Path.Combine(directory, "state")) switch
+        {
+            "service=1" => new(directory, true),
+            "service=0" when !File.Exists(ServicePolicy.PathIn(directory)) => new(directory, false),
+            _ => null
+        };
 
     /// <summary>
     /// Puts the previous program files and data back. Files that already match are left alone, so a program that
@@ -262,13 +278,21 @@ public sealed record SetupBackup(string Directory, bool HadService)
         using var a = Open(left);
         using var b = Open(right);
         if (a.Length != b.Length) return false;
-        byte[] x = new byte[81920], y = new byte[81920];
-        while (true)
+        // Reuse one buffer across the many binaries of a bundled runtime.
+        const int chunk = 32 * 1024;
+        var buffer = ArrayPool<byte>.Shared.Rent(2 * chunk);
+        try
         {
-            int read = a.ReadAtLeast(x, x.Length, false);
-            if (read != b.ReadAtLeast(y, y.Length, false) || !x.AsSpan(0, read).SequenceEqual(y.AsSpan(0, read))) return false;
-            if (read < x.Length) return true;
+            var x = buffer.AsSpan(0, chunk);
+            var y = buffer.AsSpan(chunk, chunk);
+            while (true)
+            {
+                int read = a.ReadAtLeast(x, chunk, false);
+                if (read != b.ReadAtLeast(y, chunk, false) || !x[..read].SequenceEqual(y[..read])) return false;
+                if (read < chunk) return true;
+            }
         }
+        finally { ArrayPool<byte>.Shared.Return(buffer); }
     }
 
     /// <summary>Writes a small marker that must survive a power loss right after this call.</summary>
@@ -279,21 +303,57 @@ public sealed record SetupBackup(string Directory, bool HadService)
         file.Flush(true);
     }
 
-    static string? ReadWord(string path)
+    static string? ReadMarker(string path)
     {
-        if (!File.Exists(path) || new FileInfo(path).Length > 64) return null;
-        var word = File.ReadAllText(path).Trim();
-        return System.Text.RegularExpressions.Regex.IsMatch(word, "^[a-z0-9-]+$") ? word : null;
+        try
+        {
+            var file = new FileInfo(path);
+            return file.Exists && file.Length <= 64 ? File.ReadAllText(path).Trim() : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
 
-    /// <summary>Keeps the newest backups and deletes older backup folders created by setup.</summary>
+    static string? ReadWord(string path) => ReadMarker(path) is { } word &&
+        System.Text.RegularExpressions.Regex.IsMatch(word, "^[a-z0-9-]+$") ? word : null;
+
+    /// <summary>Keep the actual rollback source, regardless of clock order. Only older restored
+    /// program trees with the same paths and bytes are redundant. Never remove their data here.</summary>
+    internal void PruneDuplicatePrograms(SetupLayout layout)
+    {
+        if (File.Exists(layout.PendingFile) || File.Exists(ServicePolicy.PathIn(layout.DataRoot))
+            || !System.IO.Directory.Exists(AppCopy)) return;
+        HashSet<string>? files = null;
+        foreach (var folder in new DirectoryInfo(layout.BackupRoot).EnumerateDirectories())
+        {
+            if (!SetupLayout.IsBackupName(folder.Name) || folder.Attributes.HasFlag(FileAttributes.ReparsePoint)
+                || SetupLayout.SamePath(folder.FullName, Directory)) continue;
+            var other = new DirectoryInfo(Path.Combine(folder.FullName, "App"));
+            if (!other.Exists || other.Attributes.HasFlag(FileAttributes.ReparsePoint)
+                || ReadMarker(Path.Combine(folder.FullName, RestoredFile)) != folder.Name
+                || OpenBackup(folder.FullName) == null || HasVersionWork(folder)) continue;
+            FolderSecurity.RejectLinksInside(other.FullName);
+            files ??= Files(AppCopy).ToHashSet(StringComparer.Ordinal);
+            if (files.SetEquals(Files(other.FullName)) &&
+                files.All(n => Same(Path.Combine(AppCopy, n), Path.Combine(other.FullName, n))))
+                DeleteOwned(other);
+        }
+    }
+
+    // A locked marker can still be listed. Never start recursive deletion to discover the
+    // lock, as that can remove the database before failing on the marker.
+    static bool HasVersionWork(DirectoryInfo folder) => folder.EnumerateFileSystemInfos().Any(entry =>
+        entry.Name.Equals(PreviousFile, StringComparison.OrdinalIgnoreCase) ||
+        entry.Name.StartsWith(CheckPrefix, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Limit ordinary backups separately from the sources of unfinished version copies.</summary>
     public static void Prune(SetupLayout layout, int keep, string committedDirectory)
     {
         if (!System.IO.Directory.Exists(layout.BackupRoot)) return;
-        if (keep < 1 || Pending(layout) != null || !File.Exists(Path.Combine(committedDirectory, "state"))) return;
+        if (keep < 1 || Pending(layout) != null || OpenBackup(committedDirectory) == null) return;
         var old = new DirectoryInfo(layout.BackupRoot).GetDirectories()
             .Where(d => SetupLayout.IsBackupName(d.Name) && !d.Attributes.HasFlag(FileAttributes.ReparsePoint)
-                && File.Exists(Path.Combine(d.FullName, "state")) && !SetupLayout.SamePath(d.FullName, committedDirectory))
+                && !SetupLayout.SamePath(d.FullName, committedDirectory) && OpenBackup(d.FullName) != null
+                && !HasVersionWork(d))
             .OrderByDescending(d => d.Name, StringComparer.Ordinal).Skip(keep - 1);
         foreach (var directory in old)
         {
@@ -305,28 +365,48 @@ public sealed record SetupBackup(string Directory, bool HadService)
     /// Keeps one copy of the data from before the last version change, apart from the backup that every setup replaces.
     /// Returns the new folder name, or null when there was nothing to keep.
     /// </summary>
-    internal static string? KeepPreviousData(SetupLayout layout, string committedDirectory)
+    internal static string? KeepPreviousData(SetupLayout layout, string committedDirectory, SetupMachine machine, SetupLog? log = null)
     {
         var root = new DirectoryInfo(layout.BackupRoot);
         var folders = root.GetDirectories().Where(d => !d.Attributes.HasFlag(FileAttributes.ReparsePoint)).ToArray();
-        // A copy that failed last time is retried from its own backup.
-        var source = folders.Where(d => SetupLayout.IsBackupName(d.Name) && File.Exists(Path.Combine(d.FullName, PreviousFile)))
-            .OrderByDescending(d => SetupLayout.SamePath(d.FullName, committedDirectory))
-            .ThenByDescending(d => d.Name, StringComparer.Ordinal).FirstOrDefault();
-        if (source == null) return null;
+        var sources = new List<(DirectoryInfo Folder, SetupVersion? Version, bool Current)>();
+        foreach (var folder in folders.Where(d => SetupLayout.IsBackupName(d.Name)))
+        {
+            try
+            {
+                if (PreviousVersion(folder, machine) is { } version)
+                    sources.Add((folder, SetupVersion.Parse(version), SetupLayout.SamePath(folder.FullName, committedDirectory)));
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or SetupReviewException)
+            {
+                log?.Write($"Backup version check deferred for {folder.Name} ({e.GetType().Name}).");
+            }
+        }
+        if (sources.Count == 0) return null;
+        // A confirmed change in this commit includes data restored and edited by hand.
+        // On repair only the release order is reliable. Never break a tie by the clock.
+        var ranked = sources.OrderByDescending(s => s.Current && s.Version != null)
+            .ThenByDescending(s => s.Version).Take(2).ToArray();
+        var (source, release, current) = ranked[0];
+        if (ranked.Length > 1 && (release == null || (!current && release.CompareTo(ranked[1].Version) == 0)))
+            throw new SetupReviewException("More than one backup could contain the previous data.");
+
         var mark = Path.Combine(source.FullName, PreviousFile);
         var older = folders.Where(d => SetupLayout.IsPreviousDataName(d.Name)).ToArray();
-        var version = SetupVersion.Parse(File.ReadAllText(mark))?.ToString() ?? UnknownVersion;
+        // A late retry must not undo an already published upgrade. Keep the source when
+        // the order is uncertain, including different profiles from the same release.
+        if (!current && older.Any(d => SetupVersion.Parse(SetupLayout.PreviousDataVersion(d.Name))?.CompareTo(release) >= 0))
+            return null;
         string? name = null;
         // Data of an unknown version never replaces a copy with a known one.
-        if (version != UnknownVersion || older.Length == 0)
+        if (release != null || older.Length == 0)
         {
             var stage = new DirectoryInfo(Path.Combine(root.FullName, "previous.tmp"));
             if (stage.Exists) DeleteOwned(stage);
             // Optional measurement logs can be large and are not needed to go back.
             CopyTree(Path.Combine(source.FullName, "Data"), Path.Combine(stage.FullName, "Data"),
                 IsMeasurement);
-            var full = $"previous-{version}-{source.Name}";
+            var full = $"previous-{release?.ToString() ?? UnknownVersion}-{source.Name}";
             name = full;
             for (int i = 1; System.IO.Directory.Exists(Path.Combine(root.FullName, name)); i++) name = full + "-" + i.ToString(CultureInfo.InvariantCulture);
             System.IO.Directory.Move(stage.FullName, Path.Combine(root.FullName, name));
@@ -335,6 +415,54 @@ public sealed record SetupBackup(string Directory, bool HadService)
         }
         File.Delete(mark);
         return name;
+    }
+
+    // Resolve a check before trusting any 'previous' marker in the same folder. On failure
+    // both the check and the old programs (possibly the only version evidence) survive.
+    static string? PreviousVersion(DirectoryInfo folder, SetupMachine machine)
+    {
+        var checks = folder.GetFileSystemInfos(CheckPrefix + "*");
+        var mark = Path.Combine(folder.FullName, PreviousFile);
+        if (checks.Length == 0 && !File.Exists(mark)) return null;
+        var backup = OpenBackup(folder.FullName) ?? throw new SetupReviewException("Invalid backup service state.");
+        if (checks.Length == 0)
+        {
+            // Older setups can leave just this marker after a failed copy.
+            var text = ReadMarker(mark);
+            var version = SetupVersion.ParseMarker(text);
+            if ((version == null && text != UnknownVersion) || !backup.HasDatabase()
+                || SetupVersion.OfData(backup.DataCopy)?.CompareTo(version) > 0)
+                throw new SetupReviewException("Invalid previous data version.");
+            return text;
+        }
+        if (checks.Length != 1 || ReadMarker(checks[0].FullName) != folder.Name)
+            throw new SetupReviewException("Invalid backup version check.");
+        var target = checks[0].Name[CheckPrefix.Length..];
+        var package = SetupVersion.ParseMarker(target);
+        if (package == null && target != UnknownVersion) throw new SetupReviewException("Invalid backup package version.");
+        var previous = backup.ReplacedVersion(machine, package);
+        if (previous != null) WriteThrough(mark, previous);
+        else if (File.Exists(mark)) throw new SetupReviewException("Conflicting backup version markers.");
+        checks[0].Delete();
+        if (System.IO.Directory.Exists(backup.AppCopy)) DeleteOwned(new DirectoryInfo(backup.AppCopy));
+        return previous;
+    }
+
+    bool HasDatabase()
+    {
+        var database = new FileInfo(Path.Combine(DataCopy, "state.db"));
+        return database.Exists && database.Length > 0;
+    }
+
+    string? ReplacedVersion(SetupMachine machine, SetupVersion? package)
+    {
+        if (!HasDatabase()) return null;
+        // An older setup can run over newer data without converting it, so the newer of the two wrote the data.
+        var program = machine.ProgramVersion(AppCopy);
+        var data = SetupVersion.OfData(DataCopy);
+        var previous = data?.CompareTo(program) > 0 ? data : program;
+        if (previous == null) return UnknownVersion;
+        return previous.CompareTo(package) < 0 ? previous.ToString() : null;
     }
 
     static void DeleteOwned(DirectoryInfo directory)

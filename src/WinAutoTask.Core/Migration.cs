@@ -11,6 +11,15 @@ public sealed record ImportLine(int Line, string Item, string Category, string M
 public sealed record ImportPlan(ImportLine[] Lines, Preferences Settings)
 {
     public Schedule[] Rules => Lines.Where(l => l.Rule != null).Select(l => l.Rule!).ToArray();
+
+    // TXT is already overlaid on the current preferences. A format-1 JSON file may
+    // omit any setting, even one whose explicit value is the constructor default.
+    internal string[]? SettingNames { get; init; }
+    public Preferences SettingsFor(Preferences current) => SettingNames is not { } keys ? Settings : new(
+        keys.Contains(nameof(Preferences.StartWait)) ? Settings.StartWait : current.StartWait,
+        keys.Contains(nameof(Preferences.DoubleClick)) ? Settings.DoubleClick : current.DoubleClick,
+        keys.Contains(nameof(Preferences.EarlyNotice)) ? Settings.EarlyNotice : current.EarlyNotice,
+        keys.Contains(nameof(Preferences.IgnoreKana)) ? Settings.IgnoreKana : current.IgnoreKana);
 }
 public static class Migration
 {

@@ -128,7 +128,8 @@ public static class Validation
         readonly HashSet<string> hotkeys = [];
 
         // Callers supply validated schedules. Only successful candidates take precedence over later ones.
-        public string? TryAdd(Schedule rule, DateOnly[]? dates = null, (DateTimeOffset Now, TimeZoneInfo Zone)? future = null)
+        public string? TryAdd(Schedule rule, DateOnly[]? dates = null, (DateTimeOffset Now, TimeZoneInfo Zone)? future = null,
+            Snapshot? basis = null)
         {
             string Conflict() => I18n.T("‘{0}’ 예약이 같은 대상의 다른 예약과 겹칩니다.", rule.Name);
             if (rule.Trigger == Trigger.Hotkey)
@@ -150,7 +151,7 @@ public static class Validation
                     if (Planner.Overlap(prior.Rule, rule, prior.Dates, dates)) return Conflict();
                 }
             }
-            if (future is { } at && rule.Calendar && !Planner.Next(rule, at.Now, at.Zone).Any())
+            if (future is { } at && rule.Calendar && !Planner.Available(basis, rule, at.Now, at.Zone).Any())
                 return I18n.T("미래의 시각을 선택하세요.");
             candidates?.Add((rule, dates!));
             return null;

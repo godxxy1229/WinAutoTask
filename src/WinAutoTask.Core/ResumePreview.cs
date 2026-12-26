@@ -18,20 +18,34 @@ public sealed record ResumePreview(Occurrence? First, Occurrence[] Power, int Co
     /// <summary>Power actions due this soon after resuming are listed separately from the first run.</summary>
     public static readonly TimeSpan PowerWindow = TimeSpan.FromMinutes(10);
 
+    // Earliest instant when the displayed first run or a power warning can change.
+    // The service checks this again inside the same transaction as the resume.
+    public DateTimeOffset? ValidUntil { get; init; }
+
     // Planner.Next excludes its lower bound. Resume skips the current instant, but a future start boundary is inclusive.
     public static DateTimeOffset After(DateTimeOffset now, DateTimeOffset? notBefore) =>
         notBefore is { } ready && ready > now ? ready.AddTicks(-1) : now;
 
     /// <param name="notBefore">Start of execution after a service start delay. Slots before it are skipped by the service.</param>
-    public static ResumePreview Create(IEnumerable<Schedule> rules, DateTimeOffset now, TimeZoneInfo zone, DateTimeOffset? notBefore = null)
+    public static ResumePreview Create(IEnumerable<Schedule> rules, DateTimeOffset now, TimeZoneInfo zone,
+        DateTimeOffset? notBefore = null, Snapshot? view = null)
     {
         var active = rules.Where(r => r.Enabled).ToArray();
         var after = After(now, notBefore);
-        var first = active.SelectMany(r => Planner.Next(r, after, zone)).OrderBy(o => o.Due).ThenBy(o => o.Rule.Id)
-            .Cast<Occurrence?>().FirstOrDefault();
-        var power = Planner.Range(active.Where(r => r.Power), after, now + PowerWindow, zone, 20).ToArray();
-        return new(first, power, active.Count(r => !r.Calendar));
+        // Each rule has at most one occurrence per local date. Look at the first
+        // available one for both the run list and the next warning boundary.
+        var upcoming = active.Where(r => r.Calendar).SelectMany(r => Planner.Available(view, r, after, zone))
+            .OrderBy(o => o.Due).ThenBy(o => o.Rule.Id).ToArray();
+        var power = upcoming.Where(o => o.Rule.Power && o.Due <= now + PowerWindow).ToArray();
+        return new(upcoming.Length == 0 ? null : upcoming[0], power, active.Count(r => !r.Calendar))
+        {
+            ValidUntil = upcoming.Select(o => (DateTimeOffset?)ReviewBoundary(o, now)).Min(),
+            Incomplete = view?.ClaimedSlots?.Any(c => c.Incomplete && active.Any(r => r.Id == c.Id && r.Calendar)) == true
+        };
     }
+
+    static DateTimeOffset ReviewBoundary(Occurrence next, DateTimeOffset now) =>
+        next.Rule.Power && next.Due > now + PowerWindow ? next.Due - PowerWindow : next.Due;
 
     /// <summary>The same preview with what would still stop a run. Only enabled schedules that can run again are listed.</summary>
     public static ResumePreview Of(Snapshot view, TimeZoneInfo zone)
@@ -39,29 +53,93 @@ public sealed record ResumePreview(Occurrence? First, Occurrence[] Power, int Co
         var ready = view.Started.AddSeconds(view.Data.Settings.StartWait);
         var after = After(view.Now, ready);
         string[] approvals = view.Data.VerifiedDisplays;
+        var candidates = new Dictionary<string, OnTimes>(StringComparer.Ordinal);
+        OnTimes Target(Schedule rule)
+        {
+            string key = rule.Display ?? "";
+            if (!candidates.TryGetValue(key, out var target)) candidates.Add(key, target = new());
+            return target;
+        }
+
         List<Schedule> held = [], locked = [];
-        List<(Schedule, DisplayOnPlan)> displayOns = [];
+        List<(Schedule Rule, DateTimeOffset After)> offs = [];
+        List<Occurrence> power = [];
+        Occurrence? first = null;
+        DateTimeOffset? deadline = null;
+        int conditional = 0;
         foreach (var rule in view.Data.Rules)
         {
-            if (!rule.Enabled) continue;
-            var next = rule.Calendar ? Planner.Next(rule, after, zone).Cast<Occurrence?>().FirstOrDefault() : null;
-            if (rule.Calendar && next == null) continue;
+            if (!rule.Enabled && !(rule.Calendar && rule.Action == ActionKind.MonitorOn)) continue;
+            var next = rule.Calendar ? Planner.Available(view, rule, after, zone).FirstOrDefault() : default;
+            if (rule.Calendar && next.Rule == null) continue;
+            if (!rule.Enabled) { Target(rule).Disabled.Enqueue(rule, next.Due); continue; }
             if (Readiness.Of(rule, view) == RunBlock.Screen) { held.Add(rule); continue; }
+            if (!rule.Calendar) conditional++;
+            else
+            {
+                if (first is not { } prior || next.Due < prior.Due ||
+                    next.Due == prior.Due && rule.Id.CompareTo(prior.Rule.Id) < 0) first = next;
+                if (rule.Power && next.Due <= view.Now + PowerWindow) power.Add(next);
+                var change = ReviewBoundary(next, view.Now);
+                if (deadline == null || change < deadline) deadline = change;
+            }
             // Simulation controls no device and is never locked. A read-only view hides the approvals.
             if (!view.Demo && view.CanEdit && DisplayReadiness.SkipsWhileLocked(rule, approvals, view.DisplayId)) locked.Add(rule);
             if (rule.Action == ActionKind.MonitorOff)
-                displayOns.Add((rule, DisplayOnPlan.After(rule, next?.Due ?? after, view.Data.Rules, zone)));
+                offs.Add((rule, rule.Calendar ? next.Due : after));
+            if (rule.Action == ActionKind.MonitorOn)
+            {
+                var target = Target(rule);
+                if (rule.Calendar) target.Enabled.Enqueue(rule, next.Due);
+                else if (rule.Trigger == Trigger.Hotkey) target.Hotkey = true;
+                else if (rule.Trigger == Trigger.Idle) target.Idle = true;
+                else if (rule.Trigger == Trigger.AfterBoot) target.Boot = true;
+            }
         }
-        return Create(view.Data.Rules, view.Now, zone, ready) with
-            { Held = [.. held], SkippedWhileLocked = [.. locked], DisplayOns = [.. displayOns] };
+
+        // Sweep the off events in time order. Advance only the on schedules that have
+        // passed, preserving the original display order in the result. No long-lived cache.
+        var plans = new (Schedule Rule, DisplayOnPlan Plan)[offs.Count];
+        foreach (int index in Enumerable.Range(0, offs.Count).OrderBy(i => offs[i].After))
+        {
+            var (off, boundary) = offs[index];
+            if (!candidates.TryGetValue(off.Display ?? "", out var target)) { plans[index] = (off, default); continue; }
+            DateTimeOffset? NextOn(PriorityQueue<Schedule, DateTimeOffset> queue)
+            {
+                while (queue.TryPeek(out var rule, out var due))
+                {
+                    if (due > boundary) return due;
+                    queue.Dequeue();
+                    var next = Planner.Available(view, rule, boundary, zone).FirstOrDefault();
+                    if (next.Rule != null) queue.Enqueue(rule, next.Due);
+                }
+                return null;
+            }
+            var on = NextOn(target.Enabled);
+            plans[index] = (off, new DisplayOnPlan(off.Calendar ? on : null, target.Hotkey, target.Boot, target.Idle,
+                on == null && NextOn(target.Disabled) != null) { OrderUnknown = !off.Calendar && on != null });
+        }
+        return new(first, power.OrderBy(o => o.Due).ThenBy(o => o.Rule.Id).ToArray(), conditional)
+        {
+            Held = [.. held], SkippedWhileLocked = [.. locked], DisplayOns = plans, ValidUntil = deadline,
+            Incomplete = view.ClaimedSlots?.Any(c => c.Incomplete) == true
+        };
     }
+
+    sealed class OnTimes
+    {
+        internal readonly PriorityQueue<Schedule, DateTimeOffset> Enabled = new(), Disabled = new();
+        internal bool Hotkey, Boot, Idle;
+    }
+
+    public bool Incomplete { get; init; }
 
     static (Guid, string, DateTimeOffset) Slot(Occurrence o) => (o.Rule.Id, o.Key, o.Due);
     static bool SameRules(Schedule[] a, Schedule[] b) => a.Select(r => r.Id).SequenceEqual(b.Select(r => r.Id));
 
     /// <summary>True when the next run and every list are unchanged. A change means the user must confirm again.</summary>
     public bool Same(ResumePreview other) =>
-        Conditional == other.Conditional &&
+        Incomplete == other.Incomplete && Conditional == other.Conditional &&
         (First is { } a ? other.First is { } b && Slot(a) == Slot(b) && a.Rule == b.Rule : other.First == null) &&
         Power.Select(Slot).SequenceEqual(other.Power.Select(Slot)) &&
         SameRules(Held, other.Held) && SameRules(SkippedWhileLocked, other.SkippedWhileLocked) && DisplayOns.SequenceEqual(other.DisplayOns);

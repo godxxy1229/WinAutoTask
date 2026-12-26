@@ -12,15 +12,7 @@ namespace WinAutoTask.Desktop;
 /// </summary>
 public partial class MainWindow
 {
-    internal static ResumePreview PreviewOf(Snapshot view)
-    {
-        var preview = ResumePreview.Of(view, TimeZoneInfo.Local);
-        if (preview.Held.Length == 0) return preview;
-        // Retain the approval warning, but show and recheck the first run that approval allows.
-        var ready = ResumePreview.Create(view.Data.Rules.Where(r => Readiness.Of(r, view) != RunBlock.Screen),
-            view.Now, TimeZoneInfo.Local, view.Started.AddSeconds(view.Data.Settings.StartWait));
-        return preview with { First = ready.First, Conditional = ready.Conditional };
-    }
+    internal static ResumePreview PreviewOf(Snapshot view) => ResumePreview.Of(view, TimeZoneInfo.Local);
 
     internal static string ResumeMessage(Snapshot view, ResumePreview preview, bool recalculated)
     {
@@ -36,6 +28,8 @@ public partial class MainWindow
             return string.Join("\n", lines);
         }
         lines.Add(T("켜진 예약 {0}건의 실행을 다시 허용합니다.\n지나간 예약은 실행하지 않습니다.", on));
+        if (preview.Incomplete)
+            lines.Add(T("이전 실행 기록이 많아 일부 예약의 다음 시각과 전원 작업을 확인할 수 없습니다."));
         lines.Add("");
         lines.Add(preview.First is { } first ? T("다음 {0}  {1}", When(first), What(first)) : T("시각이 정해진 다음 실행이 없습니다."));
         if (preview.First is { Rule.Action: ActionKind.MonitorOff } off)
@@ -96,22 +90,37 @@ public partial class MainWindow
             var preview = PreviewOf(view);
             bool risky = view.Data.Rules.Any(r => r.Enabled);
             var message = ResumeMessage(view, preview, round > 0) + (risky ? LegacyWarning : "");
+            string? summary = FluentDialog.ResumeSummary(preview);
             if (view.Diagnostics?.Mode == "MonitorOnly")
             {
                 var ok = new CheckBox { Content = new TextBlock
                     { Text = T("원인을 확인했으며 모든 켜진 예약의 실행을 다시 허용합니다."), TextWrapping = TextWrapping.Wrap } };
-                if (!Dialogs.Confirm(this, T("정상 실행으로 복귀"), message, ok, T("복귀"))) return;
+                if (!Dialogs.Confirm(this, T("정상 실행으로 복귀"), message, ok, T("복귀"), summary: summary)) return;
             }
-            else if (!Confirm(T("자동화 재개"), message, T("재개"), risky ? DialogTone.Warning : DialogTone.Info)) return;
+            else if (!Dialogs.Confirm(this, T("자동화 재개"), message, null, T("재개"), 480,
+                risky ? DialogTone.Warning : DialogTone.Info, summary: summary)) return;
             if (!CanEdit) return;
             await Refresh();
             if (!CanRefresh || !CanEdit || model is not { } fresh ||
                 !fresh.Data.Paused && fresh.Diagnostics?.Mode != "MonitorOnly") return;
-            if (fresh.Data.Version == view.Data.Version && fresh.Diagnostics?.Mode == view.Diagnostics?.Mode &&
-                fresh.Data.Paused == view.Data.Paused && PreviewOf(fresh).Same(preview))
+            bool SameReview(Snapshot latest) =>
+                latest.Data.Version == view.Data.Version && latest.Diagnostics?.Mode == view.Diagnostics?.Mode &&
+                latest.Data.Paused == view.Data.Paused && latest.Started == view.Started &&
+                (preview.ValidUntil == null || latest.Now < preview.ValidUntil) && PreviewOf(latest).Same(preview);
+            if (SameReview(fresh))
             {
-                await Change(new(Operation.Resume) { Version = fresh.Data.Version });
-                return;
+                // A queued display read can finish while Change waits to submit.
+                // Compare inside the serialized write path, not just after Refresh.
+                bool stale = false;
+                await Change(new(Operation.Resume) { Version = fresh.Data.Version, Until = preview.ValidUntil },
+                    stillReviewed: latest =>
+                    {
+                        stale = !SameReview(latest);
+                        return !stale;
+                    });
+                if (!stale || !CanRefresh || !CanEdit || model is not { } current ||
+                    !current.Data.Paused && current.Diagnostics?.Mode != "MonitorOnly") return;
+                fresh = current;
             }
             view = fresh;
         }

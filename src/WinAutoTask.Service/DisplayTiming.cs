@@ -17,17 +17,61 @@ public sealed partial class Coordinator
     internal static string? DescribeSlowDisplay(long wait, long reply, long queued, long save) =>
         wait + reply + queued + save < SlowDisplayMs ? null : $"Display command slow wait={wait}ms reply={reply}ms lock={queued}ms save={save}ms";
 
-    // arrived is taken before the scheduler lock.
+    // Enter directly from HandleCore, before its lock. Record lock/input
+    // transitions immediately, even when a console query is already underway.
     Response TimedSession(Request req, Peer peer, long arrived)
+    {
+        if (!peer.Agent || demo) return new("권한 없음");
+        Guid token;
+        long sequence;
+        lock (gate)
+        {
+            var now = Now;
+            ObserveRollback(now);
+            if (req.Op == Operation.Pulse)
+            {
+                if (req.Version is < -1 or > int.MaxValue || req.Session is not { } s || s.Id != peer.SessionId ||
+                    s.InputEpoch is not { Length: <= 64 } || s.IdleSeconds is < 0 or > 315360000 ||
+                    s.HotkeyError?.Length > 100) return new("잘못된 세션");
+                if (pending.Count != 0) ObserveJobPulse(peer, s, req.Version);
+                active = s;
+                activeTray = peer;
+                lastAgent = now;
+                agentGeneration = (int)req.Version;
+                pulseSequence++;
+            }
+            if (ConsoleToken(req, peer, now) is not { } id) return FinishSession(req, peer, arrived, default);
+            token = id;
+            sequence = pulseSequence;
+        }
+        var sample = new ConsoleSample(token, ProbeConsole(peer).GetAwaiter().GetResult());
+        lock (gate)
+        {
+            // An older pulse must never overwrite a newer observation or
+            // collect that tray's work. Confirm rechecks its original token.
+            if (req.Op == Operation.Pulse && pulseSequence != sequence) return new("회차 만료");
+            ObserveRollback(Now);
+            return FinishSession(req, peer, arrived, sample);
+        }
+    }
+
+    Response FinishSession(Request req, Peer peer, long arrived, ConsoleSample sample)
     {
         long entered = awake();
         try
         {
-            if (req.Op == Operation.Pulse && pending.Count != 0) GuardPowerDispatch(Now, entered);
+            if (req.Op == Operation.Pulse)
+            {
+                CheckHeld(Now, req.Session);
+                if (pending.Count != 0) GuardPowerDispatch(Now, entered);
+            }
             bool powerReport = req.Op != Operation.Pulse && req.Result != null && req.Token is { } token &&
                 pending.TryGetValue(token, out var job) && job.Sent && !job.Prompt && job.O.Rule.Power;
-            var response = SessionRequest(req, peer);
+            var response = SessionRequest(req, peer, sample);
             if (powerReport && response.Error == null) reportedPowerThrough = Now;
+            if (req.Op == Operation.Pulse && response.Error == null && State is { Paused: true, Until: not null } &&
+                !fault && !transient && !pauseRequested)
+                store.ObserveTray(req.Version);
             return response;
         }
         finally { TimeDisplays(arrived, entered); }

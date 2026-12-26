@@ -207,6 +207,8 @@ internal sealed class PipeHost(Coordinator coordinator, bool demo)
                 else coordinator.StopOnFault();
                 result = new("저장소 오류 · 복구 상태를 확인하세요.");
             }
+            if (req.Op == Operation.Read && req.Version != Request.ReadRevision && result.View is { } view)
+                result = result with { View = view.Legacy() };
             await Transport.WriteAsync(pipe, result, deadline.Token);
             Measurement.Served();
         }

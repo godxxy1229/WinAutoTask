@@ -5,7 +5,7 @@ using Xunit;
 namespace WinAutoTask.Tests;
 
 /// <summary>Failed, canceled and interrupted updates, with the Windows service and tasks replaced by a recorder.</summary>
-public sealed class SetupRecoveryTests : IDisposable
+public sealed partial class SetupRecoveryTests : IDisposable
 {
     sealed class FakeMachine(SetupLayout layout) : SetupMachine(layout)
     {

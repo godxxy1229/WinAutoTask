@@ -5,7 +5,7 @@ using Xunit;
 
 namespace WinAutoTask.Tests;
 
-public sealed class SetupServiceTests : IDisposable
+public sealed partial class SetupServiceTests : IDisposable
 {
     sealed class Machine(SetupLayout layout) : SetupMachine(layout)
     {

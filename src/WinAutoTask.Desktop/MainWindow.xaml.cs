@@ -20,7 +20,7 @@ public partial class MainWindow : Window
     readonly DispatcherTimer timer = new();
     Snapshot? model;
     Dashboard? vm;
-    bool connected, working, refreshing, ready, reopening;
+    bool connected, working, ready, reopening;
     bool sessionLocked;
     int page, index, initial;
     Guid? stepRule;
@@ -28,7 +28,6 @@ public partial class MainWindow : Window
     long configVersion = -1, viewVersion = -1;
     readonly System.Collections.ObjectModel.ObservableCollection<RuleRow> schedules = [];
     bool updatingRows;
-    readonly SemaphoreSlim refreshGate = new(1);
     static readonly string Version = typeof(MainWindow).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "";
     /// <summary>True after the latest service read succeeded. Used by the hidden UI checks.</summary>
     public bool Connected => connected && model != null;
@@ -51,6 +50,7 @@ public partial class MainWindow : Window
         Closed += (_, _) =>
         {
             ready = false;
+            RunReads();
             if (!Testing) SystemEvents.SessionSwitch -= SessionChanged;
             timer.Stop(); undoTimer.Stop(); intentTimer.Stop(); undo = null;
         };
@@ -59,12 +59,12 @@ public partial class MainWindow : Window
         timer.Tick += async (_, _) =>
         {
             if (working || refreshing) return;
-            await Refresh();
+            await RefreshDisplay();
         };
         StateChanged += async (_, _) =>
         {
             timer.Interval = RefreshInterval;
-            if (ready && model != null && !sessionLocked && WindowState != WindowState.Minimized && !working && !refreshing) await Refresh();
+            if (ready && model != null && !sessionLocked && WindowState != WindowState.Minimized && !working && !openingIntent) await RefreshDisplay();
         };
         SetConnected(false, T("연결 중"), true);
     }
@@ -80,7 +80,7 @@ public partial class MainWindow : Window
         sessionLocked = locked;
         timer.Interval = RefreshInterval;
         // A read already in flight may still show the lock. Refresh serializes the follow-up behind it.
-        if (!locked && !working) await Refresh();
+        if (!locked) await RefreshDisplay();
     }
     static Visibility VisibleIf(bool yes) => yes ? Visibility.Visible : Visibility.Collapsed;
     static void Bind<TRow>(ItemsControl control, TRow[] rows)
@@ -105,6 +105,7 @@ public partial class MainWindow : Window
         Metrics.Columns = ActualWidth < 790 ? 2 : 4;
         DockPanel.SetDock(NextButtons, small ? Dock.Bottom : Dock.Right);
         NextButtons.Margin = small ? new Thickness(0, 10, 0, 0) : new Thickness(14, 0, 0, 0);
+        ShowStayPaused();
     }
     static int PageOf(int command) => command switch { 1 => 2, 2 => 1, 3 => 3, 5 => 4, _ => 0 };
     async void LoadedUi(object sender, RoutedEventArgs e)
@@ -112,7 +113,7 @@ public partial class MainWindow : Window
         ready = true; Layout(); SelectPage(PageOf(initial));
         if (!Testing) SystemEvents.SessionSwitch += SessionChanged;
         timer.Interval = RefreshInterval;
-        if (demo) await StartSandbox();
+        if (demo && !(Testing && ReadService != null)) await StartSandbox();
         await Refresh(true);
         if (!CanRefresh) return;
         timer.Start();
@@ -144,6 +145,7 @@ public partial class MainWindow : Window
         if (DialogOpen) { TopDialog()?.Activate(); return; }
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Activate();
+        if (command == 1) { OpenHistory(0); return; }
         SelectPage(PageOf(command));
         if (command == 2 && !CanEdit)
         {
@@ -153,7 +155,7 @@ public partial class MainWindow : Window
         if (command == 2 && CanEdit) AddClick(this, new());
     }
     void SelectPage(int i) => ((RadioButton)NavBar.Children[i]).IsChecked = true;
-    async void ChangePage(object sender, RoutedEventArgs e)
+    void ChangePage(object sender, RoutedEventArgs e)
     {
         int previous = index;
         index = NavBar.Children.IndexOf((RadioButton)sender);
@@ -163,13 +165,13 @@ public partial class MainWindow : Window
         HeaderButtons(); Scroll.ScrollToTop();
         if (previous != index && model != null)
             Motion.Navigate(panels[index], (RadioButton)NavBar.Children[previous], (RadioButton)sender);
-        if (index != 2) page = 0;
+        if (index == 2) LoadingHistory();
         if (previous != index) HideNote();
         if (index == 3) ShowInstallation();
         else ResetLanguageChoice();
         if (index != 1) { Note(""); MoreActions.IsChecked = false; RuleCards.ItemsSource = null; }
         else ShowList(); // Display the last snapshot while waiting for a fresh service response.
-        if (model != null) await Refresh();
+        if (!openingIntent && (model != null || refreshing)) _ = RefreshDisplay();
     }
     void GoRules(object sender, RoutedEventArgs e)
     {
@@ -186,32 +188,43 @@ public partial class MainWindow : Window
         Timeline.IsChecked = true;
         Timeline.Focus();
     }
-    void GoHistory(object sender, RoutedEventArgs e)
+    void GoHistory(object sender, RoutedEventArgs e) => OpenHistory(0);
+    void OpenIncidents(object sender, RoutedEventArgs e) => OpenHistory(5);
+    void OpenHistory(int filter)
     {
-        if (HistoryFilter.SelectedIndex == 5) HistoryFilter.SelectedIndex = 0;
+        if (index == 2 && HistoryFilter.SelectedIndex == filter) { LoadPage(0); return; }
+        page = 0;
+        HistoryFilter.SelectedIndex = filter;
         SelectPage(2);
     }
-    void OpenIncidents(object sender, RoutedEventArgs e)
-    {
-        HistoryFilter.SelectedIndex = 5;
-        SelectPage(2);
-    }
-    internal void ShowIncidents(Incidents? totals)
+    internal void ShowIncidents(Incidents? totals, bool limited = false)
     {
         List<string> counts = [];
         if (totals is { Failed: > 0 }) counts.Add(T("실패 {0}건", totals.Failed));
         if (totals is { Skipped: > 0 }) counts.Add(T("예기치 않은 건너뜀 {0}건", totals.Skipped));
         if (totals is { Unknown: > 0 }) counts.Add(T("결과 미확인 {0}건", totals.Unknown));
         IncidentLink.Visibility = VisibleIf(counts.Count > 0);
-        IncidentText.Text = counts.Count == 0 ? "" : T("최근 24시간 · {0}   ›", string.Join("  ·  ", counts));
+        IncidentText.Text = counts.Count == 0 ? "" : limited
+            ? T("최근 24시간 중 최대 500건 · {0}   ›", string.Join("  ·  ", counts))
+            : T("최근 24시간 · {0}   ›", string.Join("  ·  ", counts));
         // No fault is a different statement from an unknown screen state, so each has its own line.
+        IncidentClear.Text = limited ? T("최근 24시간 중 최대 500건 안에 확인할 오류 없음") : T("최근 24시간 · 확인할 오류 없음");
         IncidentClear.Visibility = VisibleIf(totals != null && counts.Count == 0);
     }
-    bool CanAct => connected && model != null && !working;
+    bool CanAct => connected && model != null && !working && !stopping;
     bool HasData => connected && vm is { Unavailable: false };
-    bool CanPause => HasData && model?.CanEdit == true && !working;
+    bool CanPause => HasData && model?.CanEdit == true && !working && !stopping && vm?.SavePending == false;
+    bool CanOverridePending => CanAct && vm?.MayOverridePending == true;
     bool CanEdit => CanAct && vm is { Writable: true } && model?.ClockHold == false;
     bool CanRestore => CanAct && model is { CanEdit: true, Diagnostics.CanRestore: true } && BackupList.SelectedItem is string;
+    // The narrow rail shows only an icon. Keep the named override beside the
+    // read-only status check so a touch user can distinguish the two actions.
+    void ShowStayPaused()
+    {
+        bool replace = StatusDot.Visibility == Visibility.Visible && vm?.MayOverridePending == true;
+        StayPaused.Visibility = VisibleIf(HasData && (replace || vm?.InstallReview == true));
+        StayPaused.Content = replace ? T("직접 재개할 때까지 중지") : T("중지 유지");
+    }
     /// <summary>With no schedules the first-schedule card owns the create action, so Home hides the header copy of it.
     /// Pause stays available whenever schedules exist or the service reports a problem.</summary>
     void HeaderButtons()
@@ -220,27 +233,35 @@ public partial class MainWindow : Window
         Rules.Visibility = ScheduleTools.Visibility = VisibleIf(index == 1 && !missing);
         History.Visibility = VisibleIf(index == 2 && !missing);
         Prefs.Visibility = VisibleIf(!missing);
-        KeepPaused.Visibility = VisibleIf(HasData && model is { CanEdit: true, Data: { Paused: true, Until: not null } });
+        KeepPaused.Visibility = VisibleIf(HasData && model is { CanEdit: true, PauseSavePending: false, Data: { Paused: true, Until: not null } });
         bool none = HasData && model?.Data.Rules.Length == 0;
         NewRule.Visibility = VisibleIf(!missing && (index == 1 || index == 0 && !none));
         bool homeStep = index == 0 && NextStepCard.Visibility == Visibility.Visible;
         Retry.Visibility = VisibleIf(!homeStep || NextAction.Tag as string != "access");
         bool resumeOnCard = homeStep && NextAction.Tag as string == "resume";
         Pause.Visibility = VisibleIf(!missing && !resumeOnCard && (!none || model is { } s &&
-            (!s.Data.Paused || s.Data.Until != null || s.Issues.Any(i => i != T("Windows 예약 대조 중")) || s.ClockHold || s.Diagnostics is { Mode: not "Normal" })));
+            (!s.Data.Paused || s.Data.Until != null || s.PauseSavePending || s.AutoMonitorOnRecovery ||
+             s.Issues.Any(i => i != T("Windows 예약 대조 중")) || s.ClockHold || s.Diagnostics is { Mode: not "Normal" })));
     }
     void Controls()
     {
         UpdateUndo();
-        StayPaused.IsEnabled = KeepPaused.IsEnabled = CanPause;
-        Pause.IsEnabled = model?.Data.Paused == true ? CanEdit : CanPause;
+        StayPaused.IsEnabled = CanPause || CanOverridePending;
+        KeepPaused.IsEnabled = CanPause;
+        ChangePause.IsEnabled = CanPause && vm?.LimitedResume != true;
+        SetPauseAction();
         NewRule.IsEnabled = Actions.IsEnabled = Prefs.IsEnabled = DataActions.IsEnabled = EmptyActions.IsEnabled = CanEdit;
         // Row switches share the toolbar guard: connected, editor rights and no change in flight.
         Upcoming.Tag = List.Tag = CanEdit;
         RuleCards.Tag = CanEdit;
         BulkButtons();
         // Starting the tray, checking permissions again and opening the list do not need editor rights.
-        NextAction.IsEnabled = NextAction.Tag is "resume" or "enable" or "screen" ? CanEdit : CanAct;
+        NextAction.IsEnabled = NextAction.Tag switch
+        {
+            "resume" or "enable" or "screen" => CanEdit,
+            "protect" => CanPause,
+            _ => CanAct
+        };
         NextSecondary.IsEnabled = HasData && !working;
         Retry.IsEnabled = !working;
         Verify.IsEnabled = CanEdit && !demo && model?.DisplayId.Length > 0;
@@ -250,9 +271,10 @@ public partial class MainWindow : Window
         RestoreButton.IsEnabled = CanRestore;
         BackupList.IsEnabled = CanAct && model is { CanEdit: true, Diagnostics.Backups.Length: > 0 };
         LanguageBox.IsEnabled = ApplyLanguage.IsEnabled = !working && !editing;
-        // Modal ownership already guards the editor itself. Keep the main controls
-        // guarded between closing the editor, rechecking the version and saving.
-        if (Content is UIElement page) page.IsEnabled = !editing;
+        // Guard the draft between closing the editor and finishing its save.
+        // An in-flight save can still enable the rail's indefinite stop.
+        NavBar.IsEnabled = Scroll.IsEnabled = DemoBar.IsEnabled = !editing;
+        if (editing && !working) Pause.IsEnabled = false;
         ShowDraftState();
     }
     void SetConnected(bool online, string? text = null, bool connecting = false)
@@ -262,8 +284,10 @@ public partial class MainWindow : Window
         string message = text ?? "";
         if (!online)
         {
+            HideNote();
             if (last.HasValue) message += " · " + T("마지막 응답 {0}", last.Value.ToString("HH:mm:ss", Ui.Culture));
             AutoStatus.Text = NextName.Text = T("확인할 수 없음"); CountInfo.Text = Runtime.Text = ""; NextTime.Text = "—";
+            NextHeading.Text = T("다음 예약");
             LinkInfo.Visibility = Visibility.Collapsed;
             ServiceStatus.Text = RailStatus.Text = last == null && connecting ? T("연결 중") : T("연결 끊김");
             RailStatus.ToolTip = StatusDot.ToolTip = RailStatus.Text;
@@ -273,9 +297,19 @@ public partial class MainWindow : Window
             Summary.Visibility = Visibility.Visible;
             TodayCard.Visibility = RecentCard.Visibility = Visibility.Collapsed;
             Upcoming.ItemsSource = null; Recent.ItemsSource = null;
+            ClearHistory();
             List.IsEnabled = Log.IsEnabled = false;
             ModeText.Text = T("연결 끊김"); ModeBadge.SetResourceReference(Border.BackgroundProperty, "Hint");
             ModeText.SetResourceReference(TextBlock.ForegroundProperty, "Alert");
+            // Retain only dated measurements. A previous restore target or recovery
+            // instruction is no longer authoritative, even if the version is unchanged.
+            RecoveryCard.Visibility = LeaveMonitor.Visibility = ClockButton.Visibility = Visibility.Collapsed;
+            RecoveryInfo.Text = "";
+            BackupList.ItemsSource = null;
+            BackupInfo.Text = T("백업 목록을 확인할 수 없습니다.");
+            BackupPolicy.Visibility = RestoreAdvice.Visibility = Visibility.Collapsed;
+            LastDiagnostics.Text = last is { } stamp ? T("마지막 진단 응답 {0}", stamp.ToString("yyyy-MM-dd HH:mm:ss", Ui.Culture)) : "";
+            LastDiagnostics.Visibility = Metrics.Visibility = UptimeInfo.Visibility = VisibleIf(last != null && model?.Diagnostics != null);
             UpdateResumeHold(null);
             message = WithHealth(message);
         }
@@ -288,21 +322,20 @@ public partial class MainWindow : Window
         UpdateStateLine();
     }
     bool CanRefresh => ready && !reopening && !Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished;
-    async Task Refresh(bool force = false)
+    async Task ReadSnapshot(ReadBatch batch, long number)
     {
-        if (!CanRefresh) return;
-        await refreshGate.WaitAsync(); refreshing = true;
         bool answered = false;
         try
         {
-            if (!CanRefresh) return;
-            int resultFilter = index == 2 ? HistoryFilter.SelectedIndex : 0;
-            var read = new Request(Operation.Read) { Page = page, AttentionOnly = resultFilter == 5,
+            int tab = index, resultFilter = tab == 2 ? HistoryFilter.SelectedIndex : 0;
+            var read = new Request(Operation.Read) { Page = tab == 2 ? page : 0, AttentionOnly = resultFilter == 5,
                 Filter = resultFilter is > 0 and <= 4 ? (Outcome)(resultFilter - 1) : null };
-            var reply = (await (Testing && ReadService is { } hook ? hook(read) : Transport.Call(read, demo))).Localized();
+            var response = await (Testing && ReadService is { } hook ? hook(read) : Transport.Call(read, demo));
             if (!CanRefresh) return;
             answered = true;
             link.Answered();
+            if (batch.Purpose == ReadPurpose.Display && number != requestedReads && !changing) return;
+            var reply = response.Localized();
             ShowLink();
             if (reply.Error == T("권한 없음"))
             {
@@ -314,7 +347,7 @@ public partial class MainWindow : Window
             if (reply.Error is { } reason) { SetConnected(false, reason); return; }
             if (reply.View is not { } s) throw new IOException();
             bool changed = model?.Data.Version != s.Data.Version || vm?.Unavailable != Dashboard.MissingData(s);
-            model = s; vm = new(s); last = DateTime.Now; reads++;
+            model = s; vm = new(s); last = DateTime.Now; reads = number;
             var d = s.Diagnostics;
             // The banner carries real faults only. Tray and permission states become the Home next step.
             var step = vm.Next;
@@ -337,35 +370,39 @@ public partial class MainWindow : Window
             CheckLegacy();
             ExpireNote();
             bool monitorOnly = d?.Mode == "MonitorOnly", needsOperator = d?.Mode is "NeedsOperator" or "Protected" or "Recovering";
-            AutoStatus.Text = vm.Unavailable ? T("확인할 수 없음") : s.ClockHold ? T("시각 확인 필요") : needsOperator ? ModeName(d!.Mode) : s.Data.Paused ? (s.Issues.Any(i => i != T("Windows 예약 대조 중")) ? T("중지 확인 필요") :
+            AutoStatus.Text = vm.SavePending ? T("중지 저장 확인 필요") : vm.Unavailable ? T("확인할 수 없음") : s.ClockHold ? T("시각 확인 필요") :
+                vm.ProtectiveStop ? T("저장소 보호") : needsOperator ? ModeName(d!.Mode) : s.Data.Paused ? (s.Issues.Any(i => i != T("Windows 예약 대조 중")) ? T("중지 확인 필요") :
                 vm.CheckingWindows ? T("Windows 예약 대조 중") : T("일시 중지")) :
                 monitorOnly ? T("모니터 전용") : T("사용 중");
             int enabled = vm.Enabled;
             bool none = s.Data.Rules.Length == 0;
             // A clean install is paused with nothing to run. That is shown as a calm status.
-            AutoStatus.SetResourceReference(ForegroundProperty, s.Data.Paused && enabled > 0 || s.ClockHold || monitorOnly || needsOperator ? "Alert" : "Ink");
-            Pause.Tag = s.Data.Paused ? "\uE768" : "\uE769";
-            Pause.Content = s.Data.Paused ? T("자동화 재개") : T("모두 일시 중지");
-            CountInfo.Text = vm.Unavailable ? "" : vm.Timed ? vm.ResumeLabel : s.Data.Paused ? vm.Hold != null ? vm.HoldLabel :
+            AutoStatus.SetResourceReference(ForegroundProperty, s.Data.Paused && enabled > 0 || vm.Held || monitorOnly ? "Alert" : "Ink");
+            CountInfo.Text = vm.Unavailable ? "" : vm.SavePending || vm.ProtectiveStop ?
+                step?.Key is "protect" or "check-pause" ? vm.ProtectionSummary : vm.ProtectionDetail :
+                vm.Timed ? vm.ResumeLabel : s.Data.Paused ? vm.Hold != null ? vm.HoldLabel :
                 s.Data.Until is { } end ? T("{0}까지", Ui.Local(end, "MM.dd HH:mm")) : T("직접 재개할 때까지") :
                 monitorOnly ? T("모니터 예약만 실행합니다.") : T("예약 {0}건 중 {1}건 켜짐", s.Data.Rules.Length, enabled);
             var first = needsOperator ? null : vm.First;
-            NextHeading.Text = vm.Timed ? T("재개 후 첫 예약") : T("다음 예약");
+            NextHeading.Text = vm.ForecastIncomplete && first != null ? T("확인된 다음 예약") :
+                vm.Timed ? T("재개 후 첫 예약") : T("다음 예약");
             NextTime.Text = !first.HasValue ? "—" : Ui.Local(first.Value.Due, first.Value.Due.Second == 0 ? "HH:mm" : "HH:mm:ss");
-            NextName.Text = vm.Unavailable ? T("확인할 수 없음") : s.ClockHold ? T("시각 변경으로 실행 차단 중") : s.Data.Paused && !vm.Timed ? T("중지 중에는 실행하지 않습니다.") :
+            NextName.Text = vm.Unavailable || vm.SavePending || vm.ProtectiveStop ? T("확인할 수 없음") : s.ClockHold ? T("시각 변경으로 실행 차단 중") : s.Data.Paused && !vm.Timed ? T("중지 중에는 실행하지 않습니다.") :
                 needsOperator ? ModeName(d!.Mode) : first is { } o ? DateText.Local(o.Due, vm.Now.Year, "MM.dd (ddd)") + " · " + o.Rule.Name + vm.DisplayOnNote(o) :
-                step?.Key == "screen" ? T("화면 승인 필요") : enabled > 0 ? T("조건 대기 또는 일정 만료") : T("실행 예정 없음");
+                vm.ForecastIncomplete ? T("다음 시각 미확인") : step?.Key == "screen" ? T("화면 승인 필요") :
+                enabled > 0 ? T("조건 대기 또는 일정 만료") : T("실행 예정 없음");
             stepRule = step?.Rule;
             NextStepCard.Visibility = VisibleIf(step != null);
             NextAction.Tag = step?.Key;
-            StayPaused.Visibility = VisibleIf(vm.InstallReview);
+            ShowStayPaused();
             NextSecondary.Visibility = VisibleIf(step?.Key == "resume" && !vm.InstallReview);
             if (step != null)
             {
                 NextTitle.Text = step.Title; NextDetail.Text = step.Detail;
                 NextAction.Content = step.Action;
                 AutomationProperties.SetHelpText(NextAction, step.Detail);
-                NextGlyph.Text = step.Key switch { "tray" or "screen" => "\uE7F4", "access" or "locked" => "\uE72E", "resume" => "\uE768", _ => "\uE8FD" };
+                NextGlyph.Text = step.Key switch { "tray" or "screen" => "\uE7F4", "access" or "locked" or "check-pause" => "\uE72E",
+                    "protect" => "\uE769", "resume" => "\uE768", _ => "\uE8FD" };
             }
             // No schedules: one first-schedule card replaces the empty summary and today cards.
             bool onboarding = none && s.CanEdit && !vm.Held && !vm.InstallReview;
@@ -373,28 +410,31 @@ public partial class MainWindow : Window
             FirstPause.Visibility = VisibleIf(onboarding && s.Data.Paused && s.Data.Until == null);
             Summary.Visibility = VisibleIf(!vm.Unavailable && (!none || vm.Held || s.Data.Paused && s.Data.Until != null));
             TodayCard.Visibility = VisibleIf(!vm.Unavailable && !none);
-            RecentCard.Visibility = VisibleIf(!vm.Unavailable && s.History.Length > 0);
-            ShowIncidents(vm.Unavailable ? null : s.Attention);
             HeaderButtons();
             var today = vm.Today;
             HomeEmpty.Visibility = VisibleIf(!vm.Unavailable && today.Length == 0);
+            EmptyTitle.Text = vm.ForecastIncomplete ? T("오늘 남은 일정을 확인할 수 없습니다.") : T("오늘 남은 일정이 없습니다");
+            EmptySub.Visibility = VisibleIf(!vm.ForecastIncomplete);
             Bind(Upcoming, today);
             MoreToday.Visibility = VisibleIf(vm.MoreToday > 0);
             MoreToday.Content = vm.MoreToday > 0 ? T("외 {0}건 보기", vm.MoreToday) : "";
-            Bind(Recent, vm.Recent);
-            // Only the unfiltered first page holds the latest runs.
-            if (resultFilter == 0 && page == 0)
+            // A command still needs its fresh state if the user navigated during the
+            // read. Its history, even after a filter A → B → A, belongs to the old query.
+            if (tab == index && number == requestedReads)
             {
-                ScreenInfo.Text = vm.ScreenNote;
-                ScreenInfo.Visibility = VisibleIf(ScreenInfo.Text.Length > 0);
+                if (tab == 2 && read.Page == page && resultFilter == HistoryFilter.SelectedIndex)
+                    ShowHistory(s, resultFilter);
+                if (tab == 0)
+                {
+                    RecentCard.Visibility = VisibleIf(!vm.Unavailable && s.History.Length > 0);
+                    ShowIncidents(vm.Unavailable ? null : s.Attention, s.HistoryTruncated || s.HasMoreHistory == null);
+                    Bind(Recent, vm.Recent);
+                    ScreenInfo.Text = vm.ScreenNote;
+                    ScreenInfo.Visibility = VisibleIf(ScreenInfo.Text.Length > 0);
+                }
             }
-            LogScreens.Visibility = VisibleIf(s.History.Any(Dashboard.ScreenUnknown));
-            if (force || changed || Log.ItemsSource is not Entry[] old || !old.SequenceEqual(s.History)) Log.ItemsSource = s.History;
-            NoIncidents.Visibility = VisibleIf(!vm.Unavailable && resultFilter == 5 && page == 0 && s.History.Length == 0);
-            // The service keeps at most 500 entries, 50 per page, so page 10 is the last one.
-            NextPage.IsEnabled = s.History.Length >= 50 && page < 9; PageNumber.Text = T("{0} 페이지", page + 1);
-            if (index == 1 || force || changed) ShowList();
-            ConfigInfo.Text = (demo ? T("모의 모드  ·  실제 서비스는 변경하지 않음") : T("Windows 서비스 자동 시작  ·  트레이 {0}", s.AgentOnline ? T("연결됨") : T("연결 없음"))) +
+            if (index == 1 || batch.Force || changed) ShowList();
+            ConfigInfo.Text = (demo ? T("모의 모드  ·  실제 서비스는 변경하지 않음") : T("Windows 서비스 연결됨  ·  트레이 {0}", s.AgentOnline ? T("연결됨") : T("연결 없음"))) +
                 (Version.Length > 0 ? "  ·  v" + Version : "");
             bool verified = s.Data.VerifiedDisplays.Contains(s.DisplayId);
             Verify.Content = verified ? T("검증 해제") : T("장비 검증 기록");
@@ -403,7 +443,8 @@ public partial class MainWindow : Window
             ClearScreens.Content = T("화면별 승인 해제 ({0}대)", approved);
             DisplayInfo.Text = vm.Unavailable ? T("확인할 수 없음") : T("Windows 활성 예약   {0}", s.ExternalCount < 0 ? T("확인 실패") : T("{0}개", s.ExternalCount)) + "\n" +
                 T("로그인 후   화면 전원 요청 지원 · 실제 패널 상태는 별도 확인") + "\n" +
-                T("로그인 전 · 잠금   {0}", demo ? T("모의 모드에서 사용 안 함") : verified ? T("현장 왕복 시험 확인됨") :
+                T("로그인 전 · 잠금   {0}", demo ? T("모의 모드에서 사용 안 함") :
+                    !s.CanEdit ? T("운영자만 장비 승인 상태를 확인할 수 있음") : verified ? T("현장 왕복 시험 확인됨") :
                     s.DisplayId.Length == 0 ? T("서비스에서 장비를 찾지 못함") : T("확인 안 됨 · 무인 실행 차단"));
             // A clean settings page follows the service. A draft survives page changes, refreshes and failed saves.
             if (!vm.Unavailable) SyncSettings(s);
@@ -417,10 +458,10 @@ public partial class MainWindow : Window
             if (!CanRefresh) return;
             // A problem while showing a received answer is not an interruption.
             if (!answered) link.Failed();
+            if (!answered && batch.Purpose == ReadPurpose.Display && number != requestedReads && !changing) return;
             ShowLink();
             SetConnected(false, Unreachable());
         }
-        finally { refreshing = false; refreshGate.Release(); }
     }
     LinkHistory link = new();
     void ShowLink() => LinkDetail.Text = link.Details;
@@ -447,7 +488,13 @@ public partial class MainWindow : Window
     {
         var d = s.Diagnostics;
         bool missing = vm?.Unavailable == true;
-        RecoveryCard.Visibility = VisibleIf(missing || s.ClockHold || d is { Mode: not "Normal" });
+        bool limited = vm?.LimitedResume == true;
+        bool pending = s.PauseSavePending;
+        bool restorable = s.CanEdit && d is { CanRestore: true, Backups.Length: > 0 };
+        LastDiagnostics.Visibility = Visibility.Collapsed;
+        BackupPolicy.Visibility = VisibleIf(d != null);
+        RestoreAdvice.Visibility = VisibleIf(restorable);
+        RecoveryCard.Visibility = VisibleIf(missing || s.ClockHold || limited || pending || d is { Mode: not "Normal" });
         Metrics.Visibility = UptimeInfo.Visibility = VisibleIf(d != null);
         LeaveMonitor.Visibility = VisibleIf(!missing && d?.Mode == "MonitorOnly");
         ClockButton.Visibility = VisibleIf(!missing && s.ClockHold);
@@ -455,14 +502,16 @@ public partial class MainWindow : Window
         {
             ModeText.Text = T("정보 없음");
             ModeDetail.Text = T("이 서비스 버전은 진단 정보를 제공하지 않습니다.");
-            RecoveryInfo.Text = missing ? T("저장소에 다시 연결되면 예약과 설정을 표시합니다.") :
-                s.ClockHold ? T("시스템 시각이 크게 바뀌어 실행을 보류했습니다. 현재 시각이 올바른 경우에만 수락하세요.") : T("복구가 필요한 문제가 없습니다.");
-            BackupInfo.Text = T("백업 목록을 확인할 수 없습니다.");
+            RecoveryInfo.Text = pending ? vm!.ProtectionDetail : missing ? T("저장소에 다시 연결되면 예약과 설정을 표시합니다.") :
+                s.ClockHold ? T("시스템 시각이 크게 바뀌어 실행을 보류했습니다. 현재 시각이 올바른 경우에만 수락하세요.") :
+                limited ? vm!.RestrictionDetail : T("복구가 필요한 문제가 없습니다.");
+            BackupInfo.Text = T("백업 목록을 확인할 수 없습니다.") + StorageLine(s);
             BackupList.ItemsSource = null;
             return;
         }
-        bool normal = d.Mode == "Normal" && !s.ClockHold && !missing;
-        ModeText.Text = missing && d.Mode == "Normal" ? T("운영자 확인 필요") : ModeName(d.Mode);
+        bool normal = d.Mode == "Normal" && !s.ClockHold && !missing && !limited && !pending;
+        ModeText.Text = pending ? T("중지 저장 확인 필요") : missing && d.Mode == "Normal" ? T("운영자 확인 필요") :
+            limited && d.Mode == "Normal" ? T("재개 후 모니터 전용") : ModeName(d.Mode);
         ModeBadge.SetResourceReference(Border.BackgroundProperty, normal ? "Tint" : "Hint");
         ModeText.SetResourceReference(TextBlock.ForegroundProperty, normal ? "Good" : "Alert");
         ModeDetail.Text = normal ? "" : d.Detail;
@@ -474,27 +523,41 @@ public partial class MainWindow : Window
             T("최근 비정상 종료   {0}건", d.RecentFailures) +
             (d.LastRecovery is { } service ? "\n" + T("마지막 자동 복구   {0}", Ui.Local(service, "yyyy-MM-dd HH:mm")) : "") +
             (d.LastDisplayRecovery is { } display ? "\n" + T("마지막 모니터 복구 요청   {0}", Ui.Local(display, "yyyy-MM-dd HH:mm")) : "");
-        RecoveryInfo.Text = missing ? T("저장소에 다시 연결되면 예약과 설정을 표시합니다.") :
-            s.ClockHold ? T("시스템 시각이 크게 바뀌어 실행을 보류했습니다. 현재 시각이 올바른 경우에만 수락하세요.") : d.Mode switch
+        RecoveryInfo.Text = pending ? vm!.ProtectionDetail : missing ? T("저장소에 다시 연결되면 예약과 설정을 표시합니다.") :
+            s.ClockHold ? T("시스템 시각이 크게 바뀌어 실행을 보류했습니다. 현재 시각이 올바른 경우에만 수락하세요.") :
+            limited && d.Mode == "Normal" ? vm!.RestrictionDetail : d.Mode switch
         {
             "Recovering" => T("서비스가 자동으로 복구하는 중입니다. 잠시 후 다시 확인하세요."),
             "MonitorOnly" => T("복구 후 모니터 예약만 실행하고 있습니다. 원인을 확인한 뒤 정상 실행으로 복귀하세요. 일시 중지는 별도로 사용할 수 있습니다."),
-            "Protected" => T("데이터를 보호하기 위해 변경을 제한하고 있습니다. 아래 백업에서 복원할 수 있습니다."),
+            "Protected" when restorable => T("데이터를 보호하기 위해 변경을 제한하고 있습니다. 아래 백업에서 복원할 수 있습니다."),
+            "Protected" => T("데이터를 보호하기 위해 변경을 제한하고 있습니다.") + " " + T("지금은 복원할 수 없습니다."),
             "NeedsOperator" => T("운영자 확인이 필요합니다. 기록과 위 안내를 확인한 뒤 조치하세요."),
             _ => T("복구가 필요한 문제가 없습니다.")
         };
         // Read-only users receive no backup list, so the count is shown to operators only.
         BackupInfo.Text = (d.LastBackup is { } b ? T("마지막 백업 {0}", Ui.Local(b, "yyyy-MM-dd HH:mm")) +
             (s.CanEdit ? "  ·  " + T("보관 중 {0}개", d.Backups.Length) : "") :
-            (s.CanEdit ? T("보관 중 {0}개", d.Backups.Length) : T("아직 백업이 없습니다.")) + (missing ? "" : "  ·  " + T("서비스 시작 약 5분 뒤에 첫 백업을 만듭니다."))) +
-            (missing || !s.CanEdit || d.CanRestore || d.Backups.Length == 0 ? "" : "  ·  " + (s.Data.Paused ? T("진행 중인 작업이 끝나면 복원할 수 있습니다.") : T("복원하려면 먼저 자동화를 일시 중지하세요.")));
+            (s.CanEdit ? T("보관 중 {0}개", d.Backups.Length) : T("아직 백업이 없습니다.")) + (!normal || d.Backups.Length > 0 ? "" : "  ·  " + T("서비스 시작 약 5분 뒤에 첫 백업을 만듭니다."))) +
+            (!s.CanEdit || d.CanRestore || d.Backups.Length == 0 ? "" : "  ·  " +
+                (normal && !s.Data.Paused ? T("복원하려면 먼저 자동화를 일시 중지하세요.") : T("지금은 복원할 수 없습니다.")));
         if (s.CanEdit && d.BackupRuleCount is int count) BackupInfo.Text += "  ·  " + T("백업에 예약 {0}건", count);
-        if (BackupList.ItemsSource is not string[] old || !old.SequenceEqual(d.Backups))
+        BackupInfo.Text += StorageLine(s);
+        if (!s.CanEdit) BackupList.ItemsSource = null;
+        else if (BackupList.ItemsSource is not string[] old || !old.SequenceEqual(d.Backups))
         {
             var keep = BackupList.SelectedItem as string;
             BackupList.ItemsSource = d.Backups;
             BackupList.SelectedItem = keep != null && d.Backups.Contains(keep) ? keep : d.Backups.FirstOrDefault();
         }
+    }
+    static string StorageLine(Snapshot s)
+    {
+        if (!s.CanEdit || s.Storage is not { } storage) return "";
+        List<string> sizes = [];
+        if (storage.DatabaseBytes is long db && db >= 0) sizes.Add(T("데이터베이스 {0:N1} MiB", db / 1048576.0));
+        if (storage.BackupBytes is long backup && backup >= 0) sizes.Add(T("백업 {0:N1} MiB", backup / 1048576.0));
+        if (storage.BackupMilliseconds is long ms && ms >= 0) sizes.Add(T("마지막 성공한 백업 {0:N0}ms 소요", ms));
+        return sizes.Count > 0 ? "\n" + string.Join("  ·  ", sizes) : "";
     }
     HashSet<Guid>? beforeTimeline;
     void ShowList()
@@ -543,6 +606,7 @@ public partial class MainWindow : Window
         }
         finally { updatingRows = false; }
         UpdateViews(rows.Length);
+        if (timeline && vm.ForecastIncomplete && rows.Length == 0) CardEmpty.Text = T("다음 시각 미확인");
         BulkButtons();
         ListHelp.Visibility = VisibleIf(!timeline && rows.Length > 0);
         if (timeline || rows.Length == 0) ListHelp.Text = "";
@@ -588,7 +652,7 @@ public partial class MainWindow : Window
         AutomationProperties.SetHelpText(BulkOn, T("표시된 예약 중 꺼진 {0}건이 대상입니다.", shown.Length - on));
         AutomationProperties.SetHelpText(BulkOff, T("표시된 예약 중 켜진 {0}건이 대상입니다.", on));
         var picked = Selected;
-        SkipButton.Visibility = VisibleIf(picked is [{ Calendar: true, Enabled: true }]);
+        ShowSkipButton(picked);
         LastChangeLabel.Text = picked.Length == 1 && List.SelectedItem is RuleRow row
             ? string.Join("  ·  ", new[] { row.Detail, row.LastChange }.Where(s => s.Length > 0)) : "";
         LastChangeLabel.Visibility = VisibleIf(TableMode.IsChecked == true && LastChangeLabel.Text.Length > 0);
@@ -618,10 +682,10 @@ public partial class MainWindow : Window
         var from = vm.Now;
         // Keep keyboard focus and open tooltips across the three-second snapshot refresh.
         long minute = from.UtcTicks / TimeSpan.TicksPerMinute;
+        TrackTitle.Text = vm.ForecastIncomplete ? T("다음 24시간 · 확인된 일정 {0}건", rows.Length) : T("다음 24시간   ·   {0}건", rows.Length);
         if (rows == drawnTimeline && width == drawnWidth && minute == drawnMinute) return;
         (drawnTimeline, drawnWidth, drawnMinute) = (rows, width, minute);
         Track.Children.Clear();
-        TrackTitle.Text = T("다음 24시간   ·   {0}건", rows.Length);
         void Place(FrameworkElement el, double x, double y)
         {
             Canvas.SetLeft(el, 26 + x); Canvas.SetTop(el, y); Track.Children.Add(el);
@@ -714,9 +778,55 @@ public partial class MainWindow : Window
         ShowList();
         if (previous != CardEmpty.Text) Announce(CardEmpty.IsVisible ? CardEmpty : Timeline.IsChecked == true ? TrackTitle : ListHelp);
     }
-    async void HistoryFilterChanged(object sender, SelectionChangedEventArgs e) { if (ready) { page = 0; if (index == 2) await Refresh(true); } }
-    async void More(object sender, RoutedEventArgs e) { page++; await Refresh(true); }
-    async void Previous(object sender, RoutedEventArgs e) { page = Math.Max(0, page - 1); await Refresh(true); }
+    void ClearHistory()
+    {
+        Log.ItemsSource = null;
+        LogScreens.Visibility = NoIncidents.Visibility = ClearHistoryFilter.Visibility = Visibility.Collapsed;
+        PreviousPage.IsEnabled = NextPage.IsEnabled = false;
+        PageNumber.Text = "";
+    }
+    void LoadingHistory()
+    {
+        ClearHistory();
+        PreviousPage.IsEnabled = page > 0;
+        PageNumber.Text = T("확인 중");
+        Retention.Text = HistoryFilter.SelectedIndex == 5 ? T("최근 24시간 · 최대 500건") : T("최근 7일 · 최대 500건");
+    }
+    void ShowHistory(Snapshot s, int filter)
+    {
+        bool review = filter == 5;
+        bool unavailable = Dashboard.MissingData(s) || s.Attention == null && s.Diagnostics?.Mode is "Protected" or "Recovering";
+        bool limited = s.HistoryTruncated || s.HasMoreHistory == null;
+        Retention.Text = !review ? T("최근 7일 · 최대 500건") : limited
+            ? T("최근 24시간 중 최대 500건만 확인합니다. 이전 기록은 포함되지 않을 수 있습니다.") : T("최근 24시간 · 최대 500건");
+        Bind(Log, s.History);
+        LogScreens.Visibility = VisibleIf(s.History.Any(Dashboard.ScreenUnknown));
+        bool empty = s.History.Length == 0;
+        NoIncidents.Visibility = VisibleIf(empty);
+        NoIncidents.Text = unavailable ? T("기록을 확인할 수 없습니다.") : review && page == 0
+            ? limited ? T("최근 24시간 중 최대 500건 안에 확인이 필요한 기록이 없습니다.") : T("최근 24시간 동안 확인이 필요한 기록이 없습니다.")
+            : page > 0 ? T("이 페이지에 기록이 없습니다. 이전 페이지를 확인하세요.") : T("표시할 기록이 없습니다.");
+        ClearHistoryFilter.Visibility = VisibleIf(empty && filter > 0 && !unavailable);
+        PreviousPage.IsEnabled = page > 0;
+        // Older services do not report the existence of a 51st row.
+        NextPage.IsEnabled = page < 9 && (s.HasMoreHistory ?? s.History.Length >= 50);
+        PageNumber.Text = T("{0} 페이지", page + 1);
+    }
+    void LoadPage(int target)
+    {
+        page = target;
+        if (index != 2) return;
+        LoadingHistory();
+        _ = RefreshDisplay();
+    }
+    void HistoryFilterChanged(object sender, SelectionChangedEventArgs e) { if (ready) LoadPage(0); }
+    void ClearHistoryClick(object sender, RoutedEventArgs e)
+    {
+        HistoryFilter.SelectedIndex = 0;
+        HistoryFilter.Focus();
+    }
+    void More(object sender, RoutedEventArgs e) { if (NextPage.IsEnabled && page < 9) LoadPage(page + 1); }
+    void Previous(object sender, RoutedEventArgs e) { if (page > 0) LoadPage(page - 1); }
     async void RetryClick(object sender, RoutedEventArgs e)
     {
         if (!connected && demo) await StartSandbox();
@@ -729,6 +839,8 @@ public partial class MainWindow : Window
     {
         switch (NextAction.Tag as string)
         {
+            case "check-pause": if (CanAct) await Refresh(); break;
+            case "protect": if (CanPause && vm?.ProtectiveStop == true) await ConfirmStayPaused(vm.ProtectionDetail); break;
             case "diagnostics": SelectPage(4); break;
             case "tray": await StartTray(); break;
             case "tray-rights": SelectPage(4); break;

@@ -29,12 +29,18 @@ public partial class MainWindow
     internal Func<Request, Task<Response>>? SendService { get; set; }
     async Task<Response> Send(Request request) =>
         (await (Testing && SendService is { } hook ? hook(request) : Transport.Call(request, demo, 12000))).Localized();
+
+    // Once an edit has been handed off, the operator can still request a stop
+    // during the write or its read-back. Never expose Resume in this path.
+    bool savingConfiguration;
+    bool CanStopWhileSaving => savingConfiguration && working && !stopping && !sendingPause && !pausing &&
+        HasData && model is { CanEdit: true, Data.Paused: false, PauseSavePending: false };
     /// <summary>
     /// Recovery has its own service permissions, even if there are no readable schedules.
     /// A pause sent from an open dialog raises the version of the settings. When it was the only change, an edit confirmed
     /// in that dialog moves along with it. The service still refuses the edit after any other change. A resume never moves along.
     /// </summary>
-    async Task<bool> Change(Request request, bool exactVersion = false)
+    async Task<bool> Change(Request request, bool exactVersion = false, Func<Snapshot, bool>? stillReviewed = null)
     {
         bool Allowed() => connected && model?.CanEdit == true && (request.Op switch
         {
@@ -44,28 +50,46 @@ public partial class MainWindow
             _ => vm is { Writable: true } && !model.ClockHold
         });
         if (working || !Allowed()) return false;
+        long version = request.Version < 0 ? viewVersion : request.Version;
         working = true; Controls();
         bool ok = false;
-        string? restored = null;
+        string? message = null;
         try
         {
             await stopTask;
-            if (!CanRefresh || !Allowed()) return false;
-            long version = request.Version < 0 ? viewVersion : request.Version;
+            // Drain the current read before sending. Navigation during the write
+            // joins the post-write read and cannot put the old version back.
+            changing = true;
+            if (activeRead is { } active) await active.Done.Task;
+            if (!CanRefresh || !Allowed() || stopping) return false;
+            if (stillReviewed != null && (model == null || !stillReviewed(model))) return false;
             if (!exactVersion && pauseStep is { } step && step.From == version &&
                 request.Op is Operation.Save or Operation.Settings or Operation.Replace or Operation.VerifyDisplay or Operation.RevokeDisplay) version = step.To;
+            if (request.Op != Operation.Reconcile && version != viewVersion)
+            {
+                message = T("설정이 변경됐습니다. 새로 고친 뒤 다시 시도하세요.");
+                return false;
+            }
+            savingConfiguration = request.Op is Operation.Save or Operation.Settings or Operation.Replace;
+            if (savingConfiguration) SetPauseAction();
             var reply = await Send(request with { Version = version });
-            if (reply.Error != null) Info(reply.Error);
+            if (reply.Error != null) message = reply.Error;
             else
             {
                 ok = true;
                 if (request.Op == Operation.Restore)
-                    restored = reply.Alert ?? T("백업을 복원했습니다. 예약을 검토한 뒤 필요한 예약을 켜세요.");
+                    message = reply.Alert ?? T("백업을 복원했습니다. 예약을 검토한 뒤 필요한 예약을 켜세요.");
             }
         }
-        catch (Exception) { Info(T("처리 결과를 확인하지 못했습니다. 현재 상태를 다시 확인하세요.")); }
-        finally { working = false; await Refresh(true); Controls(); }
-        if (restored != null && CanRefresh) Info(restored);
+        catch (Exception) { message = T("처리 결과를 확인하지 못했습니다. 현재 상태를 다시 확인하세요."); }
+        finally
+        {
+            changing = false;
+            await Refresh(true);
+            savingConfiguration = false;
+            working = false; Controls();
+            if (message != null && CanRefresh) Info(message);
+        }
         return ok;
     }
     void InstallHelp(object sender, RoutedEventArgs e) => Info(
@@ -81,17 +105,26 @@ public partial class MainWindow
     /// </summary>
     async void ChangePauseClick(object sender, RoutedEventArgs e)
     {
-        if (pausing || !CanPause || model is not { Data: { Paused: true, Until: not null } } s) return;
+        if (pausing || !CanPause || vm?.LimitedResume == true || model is not { Data: { Paused: true, Until: not null } } s) return;
         pausing = true;
         try { await ChoosePause(s); }
         finally { pausing = false; }
     }
     async void PauseClick(object sender, RoutedEventArgs e)
     {
+        if (CanStopWhileSaving)
+        {
+            if (Confirm(T("모두 일시 중지"), T("저장 결과를 기다리는 중입니다. 직접 재개할 때까지 모든 예약을 중지합니다."),
+                T("직접 재개할 때까지 중지"), DialogTone.Question, T("돌아가기"))) PauseNow();
+            return;
+        }
+        if (CanOverridePending) { await ConfirmStayPaused(vm!.ProtectionDetail); return; }
+        if (vm?.SavePending == true && CanAct) { await Refresh(); return; }
         if (!CanPause || model == null) return;
         // The button does what its label says. The tray never comes here because it names pause or resume itself.
         // Resuming with no schedule turned on is allowed. The preview says exactly what will happen next.
-        if (!model.Data.Paused) await PauseWithPicker();
+        if (vm!.ProtectiveStop) await ConfirmStayPaused(vm.ProtectionDetail);
+        else if (!model.Data.Paused) await PauseWithPicker();
         else if (CanEdit) await ResumeWithPreview();
     }
     async void LeaveMonitorClick(object sender, RoutedEventArgs e)
@@ -137,6 +170,9 @@ public partial class MainWindow
     {
         if (List.SelectedItem is RuleRow row && Selected.Length == 1) Edit(row.Rule, true); else Info(T("복제할 예약 한 건을 선택하세요."));
     }
+    // Deterministic modal boundary checks in the offscreen application.
+    internal Func<DateTimeOffset>? EditClock { get; set; }
+    DateTimeOffset EditNow => Testing && EditClock is { } clock ? clock() : DateTimeOffset.Now;
     /// <summary>Opens the editor. With enabling set, the schedule is opened turned on and the editor asks for explicit confirmation.</summary>
     async void Edit(Schedule? rule, bool copy, bool enabling = false)
     {
@@ -164,7 +200,8 @@ public partial class MainWindow
         Schedule? pendingCopy = null;
         while (true)
         {
-            var dialog = new Editor(rule, view.Data, demo, enabling, view.DisplayId) { Owner = this, Unsaved = draft };
+            var dialog = new Editor(rule, view.Data, demo, enabling, view.DisplayId, view.Started, Testing ? EditClock : null, view)
+                { Owner = this, Unsaved = draft };
             var initial = dialog.Read();
             bool? shown;
             try
@@ -249,7 +286,7 @@ public partial class MainWindow
                     continue;
                 }
             }
-            var deadline = preview?.Deadline ?? EditPreview.Next(edited, latest.Now);
+            var deadline = preview?.Deadline ?? EditPreview.Next(edited, latest.Now, latest);
             if (edited.Enabled && edited.Calendar && (preview?.Expired == true || deadline == null))
             {
                 Info(T("미래의 시각을 선택하세요."));
@@ -314,24 +351,28 @@ public partial class MainWindow
         bool focused = box.IsKeyboardFocused;
         bool keyboard = InputManager.Current.MostRecentInputDevice is KeyboardDevice;
         int position = CardsActive ? schedules.IndexOf(row) : List.Items.IndexOf(row);
-        Schedule[] next;
+        Request request;
         if (want)
         {
-            var plan = ScheduleChanges.Enable(s, [id], DateTimeOffset.Now, TimeZoneInfo.Local);
+            var now = EditNow;
+            var plan = ScheduleChanges.Enable(s, [id], now, TimeZoneInfo.Local, model);
             if (plan.Changed == 0)
             {
                 Settle();
                 if (plan.Conflicts > 0 && plan.Review == 0)
                 {
-                    if (Confirm(T("예약 겹침"), T("{0}\n편집 화면에서 예약을 수정할까요?", plan.FirstConflict!), T("편집 열기"), DialogTone.Question)) Edit(rule, false, true);
+                    bool noRun = EditPreview.NoRun(rule, now, model) &&
+                        !s.Rules.Any(r => r.Enabled && Planner.SameTarget(rule, r) && Planner.Overlap(rule, r));
+                    if (noRun && EditPreview.SkipHidesLastRun(rule, now, model)) { ClearSkip(rule); return; }
+                    if (Confirm(noRun ? T("다음 실행 없음") : T("예약 겹침"), T("{0}\n편집 화면에서 예약을 수정할까요?", plan.FirstConflict!), T("편집 열기"), DialogTone.Question)) Edit(rule, false, true);
                 }
                 else Edit(rule, false, true);
                 return;
             }
-            next = plan.Rules;
+            request = EditPreview.EnableRequest(s, plan, now, model);
         }
-        else next = s.Rules.Select(r => r.Id == id ? r with { Enabled = false } : r).ToArray();
-        bool ok = await Change(new(Operation.Save) { Rules = next, Version = s.Version });
+        else request = new(Operation.Save) { Rules = s.Rules.Select(r => r.Id == id ? r with { Enabled = false } : r).ToArray(), Version = s.Version };
+        bool ok = await Change(request);
         if (!ok || !connected) Settle();
         // A slow reply must not take focus from another control the user has since moved to.
         if (focused && (keyboard || List.Items.Contains(row)) && index == 1 && CanEdit && Timeline.IsChecked != true &&
@@ -398,32 +439,62 @@ public partial class MainWindow
     {
         if (!CanEdit || model == null || Timeline.IsChecked == true) return;
         var s = model.Data;
+        // Keep the original selection and version. A changed first run requires a fresh
+        // decision even if the same number of schedules can still be enabled.
+        for (int round = 0; round < 3; round++)
+        {
+            if (ReviewBulk(s, scope, enable, title, EditNow, round > 0) is not { } review) return;
+            if (review.Request.Until is not { } due || due > EditNow)
+            {
+                if (await Change(review.Request)) { Note(review.Done, s); return; }
+                // The deadline may have passed in transit. Never replay a failed request.
+                if (review.Request.Until is not { } limit || limit > EditNow) return;
+            }
+            if (!CanEdit || model?.Data.Version != s.Version) { Info(T("설정이 변경됐습니다. 새로 고친 뒤 다시 시도하세요.")); return; }
+        }
+        Info(T("예정 시각이 지났습니다. 일정을 다시 확인하세요."));
+    }
+
+    (Request Request, string Done)? ReviewBulk(State s, Schedule[] scope, bool enable, string title, DateTimeOffset now, bool recalculated)
+    {
         var saved = s.Rules.ToDictionary(r => r.Id);
         var targets = scope.Select(r => saved.GetValueOrDefault(r.Id)).OfType<Schedule>().Where(r => r.Enabled != enable).ToArray();
-        if (targets.Length == 0) { Note(enable ? T("대상 예약이 이미 모두 켜져 있습니다.") : T("대상 예약이 이미 모두 꺼져 있습니다.")); return; }
-        Schedule[] next, changed;
+        if (targets.Length == 0) { Note(enable ? T("대상 예약이 이미 모두 켜져 있습니다.") : T("대상 예약이 이미 모두 꺼져 있습니다.")); return null; }
+        Request request;
+        Schedule[] changed;
+        string notice = recalculated ? T("확인하는 동안 시각이나 설정이 바뀌어 다시 계산했습니다.") + "\n\n" : "";
         string skipped = "", caution = "";
-        int review = 0, conflicts = 0;
+        int review = 0, conflicts = 0, noRun = 0;
         if (enable)
         {
-            var plan = ScheduleChanges.Enable(s, targets.Select(r => r.Id), DateTimeOffset.Now, TimeZoneInfo.Local);
+            var plan = ScheduleChanges.Enable(s, targets.Select(r => r.Id), now, TimeZoneInfo.Local, model);
             var after = plan.Rules.ToDictionary(r => r.Id);
             changed = targets.Where(r => after.GetValueOrDefault(r.Id)?.Enabled == true).ToArray();
-            var left = targets.Where(r => !changed.Contains(r)).ToArray();
-            var needsReview = left.Where(r => !ScheduleChanges.CanQuickEnable(r)).ToArray();
-            review = plan.Review; conflicts = plan.Conflicts;
+            List<Schedule> needsReview = [], expired = [], held = [], blocked = [];
+            foreach (var rule in targets)
+            {
+                if (after[rule.Id].Enabled) continue;
+                if (!ScheduleChanges.CanQuickEnable(rule)) needsReview.Add(rule);
+                else if (EditPreview.SkipHidesLastRun(rule, now, model)) held.Add(rule);
+                else if (EditPreview.NoRun(rule, now, model)) expired.Add(rule);
+                else blocked.Add(rule);
+            }
+            noRun = expired.Count + held.Count;
+            review = needsReview.Count; conflicts = blocked.Count;
             List<string> lines = [];
-            if (review > 0) lines.Add(T("개별 확인이 필요해 건너뜀 {0}건 · 편집 화면에서 확인한 뒤 켜세요.", review) + (needsReview.Length > 0 ? "\n" + Names(needsReview, 5) : ""));
-            if (conflicts > 0) lines.Add(T("충돌 또는 설정 문제로 건너뜀 {0}건", conflicts) + (left.Length > needsReview.Length ? "\n" + Names(left.Except(needsReview), 5) : ""));
+            if (expired.Count > 0) lines.Add(T("다음 실행 없음 · {0}건", expired.Count) + "\n" + Names(expired, 5));
+            if (held.Count > 0) lines.Add(T("건너뛰기로 남은 실행이 없습니다. 예약 목록에서 ‘건너뛰기 취소’를 선택하세요.") + "\n" + Names(held, 5));
+            if (review > 0) lines.Add(T("개별 확인이 필요해 건너뜀 {0}건 · 편집 화면에서 확인한 뒤 켜세요.", review) + "\n" + Names(needsReview, 5));
+            if (conflicts > 0) lines.Add(T("충돌 또는 설정 문제로 건너뜀 {0}건", conflicts) + "\n" + Names(blocked, 5));
             skipped = string.Join("\n\n", lines);
-            if (plan.Changed == 0 || changed.Length == 0) { Info(T("바로 켤 수 있는 예약이 없습니다.") + (skipped.Length > 0 ? "\n\n" + skipped : "")); return; }
-            next = plan.Rules;
+            if (changed.Length == 0) { Info(notice + T("바로 켤 수 있는 예약이 없습니다.") + (skipped.Length > 0 ? "\n\n" + skipped : "")); return null; }
+            request = EditPreview.EnableRequest(s, plan, now, model);
         }
         else
         {
             changed = targets;
             var ids = targets.Select(r => r.Id).ToHashSet();
-            next = s.Rules.Select(r => ids.Contains(r.Id) ? r with { Enabled = false } : r).ToArray();
+            request = new(Operation.Save) { Rules = s.Rules.Select(r => ids.Contains(r.Id) ? r with { Enabled = false } : r).ToArray(), Version = s.Version };
             // One schedule is restored by its own switch. The "in use" filter hides schedules that are already off, and
             // turning everything back on needs that filter cleared, so they count when the whole filtered list is turned off.
             bool hidden = RuleFilter.SelectedIndex == 1 && targets.Length == schedules.Count && vm != null;
@@ -440,7 +511,32 @@ public partial class MainWindow
                 caution = string.Join("\n", lines);
             }
         }
-        string body = (enable ? T("예약 {0}건을 켭니다.", changed.Length) : T("예약 {0}건을 끕니다.", changed.Length)) + "\n" + Names(changed) +
+        string timing = "";
+        if (enable && request.Until is { } first)
+        {
+            var ready = model?.Started.AddSeconds(s.Settings.StartWait) ?? now;
+            if (first < ready)
+            {
+                // Keep the earlier review deadline. It is not the first executable run.
+                var ids = changed.Select(r => r.Id).ToHashSet();
+                var affected = request.Rules!.Where(r => ids.Contains(r.Id)).ToArray();
+                var missed = affected.Where(r => EditPreview.Next(r, now, model) == first).ToArray();
+                var next = ResumePreview.Create(affected, now, TimeZoneInfo.Local, ready, model).First;
+                timing = "\n" + T("시작 대기로 {0} 실행을 건너뜁니다.", DateText.Upcoming(first, now)) +
+                    " · " + string.Join(", ", missed.Select(r => r.Label).Distinct().Take(3));
+                if (next is { } run)
+                {
+                    timing += "\n" + T("첫 실행 가능 시각 · {0}", DateText.Upcoming(run.Due, now)) + " · " + run.Rule.Label;
+                    if (run.Rule.Action == ActionKind.MonitorOff)
+                        timing += "\n" + DateText.DisplayOn(DisplayOnPlan.After(run.Rule, run.Due, request.Rules!,
+                            TimeZoneInfo.Local, model), now);
+                }
+                else timing += "\n" + T("다음 실행 없음");
+            }
+            else timing = "\n" + T("첫 예정 시각 · {0}", DateText.Upcoming(first, now));
+        }
+        string body = notice + (enable ? T("예약 {0}건을 켭니다.", changed.Length) : T("예약 {0}건을 끕니다.", changed.Length)) +
+            timing + "\n" + Names(changed) +
             (skipped.Length > 0 ? "\n\n" + skipped : "");
         bool running = !s.Paused;
         var note = new TextBlock
@@ -451,12 +547,10 @@ public partial class MainWindow
                 (caution.Length > 0 ? caution + "\n" : "") + T("이미 전달된 요청은 취소하지 못할 수 있습니다.")
         };
         note.SetResourceReference(TextBlock.ForegroundProperty, enable && running || caution.Length > 0 ? "Alert" : "Muted");
-        if (!Dialogs.Confirm(this, title, body, note, enable ? T("켜기") : T("끄기"), 560, enable && running ? DialogTone.Warning : DialogTone.Question)) return;
-        if (await Change(new(Operation.Save) { Rules = next, Version = s.Version }))
-        {
-            string done = enable ? T("예약 {0}건을 켰습니다.", changed.Length) : T("예약 {0}건을 껐습니다.", changed.Length);
-            Note(done + (review + conflicts > 0 ? "  ·  " + T("건너뜀 · 개별 확인 {0}건 · 충돌 등 {1}건", review, conflicts) : ""), s);
-        }
+        if (!Dialogs.Confirm(this, title, body, note, enable ? T("켜기") : T("끄기"), 560, enable && running ? DialogTone.Warning : DialogTone.Question)) return null;
+        string done = enable ? T("예약 {0}건을 켰습니다.", changed.Length) : T("예약 {0}건을 껐습니다.", changed.Length);
+        if (noRun > 0) done += "  ·  " + T("다음 실행 없음 · {0}건", noRun);
+        return (request, done + (review + conflicts > 0 ? "  ·  " + T("건너뜀 · 개별 확인 {0}건 · 충돌 등 {1}건", review, conflicts) : ""));
     }
     void DeleteClick(object sender, RoutedEventArgs e) => DeleteSchedules(Selected);
     async void DeleteSchedules(Schedule[] selected)
@@ -566,8 +660,8 @@ public partial class MainWindow
     async void ImportClick(object sender, RoutedEventArgs e)
     {
         if (!CanEdit || model == null) return;
-        var state = model.Data;
-        var topology = model.DisplayId;
+        var basis = model;
+        var state = basis.Data;
         var picker = Testing ? PickImportFile : null;
         string? path = picker?.Invoke();
         if (picker == null)
@@ -594,37 +688,37 @@ public partial class MainWindow
                 if (CanRefresh) Info(T("설정이 변경됐습니다. 새로 고친 뒤 다시 시도하세요."));
                 return;
             }
-            var review = new ImportReview(state, plan, isJson, Path.GetFileName(path), demo, topology) { Owner = this };
+            var review = new ImportReview(state, plan, isJson, Path.GetFileName(path), demo, basis.DisplayId, basis: basis) { Owner = this };
             bool? shown = Testing && ShowImport is { } hook ? hook(review) : review.ShowDialog();
             if (shown != true || review.Result is not { Error: null } preview) return;
             var check = await ReadImport(path);
             if (!data.AsSpan().SequenceEqual(check)) { Info(T("파일이 변경되었습니다. 다시 선택하세요.")); return; }
-            bool settings = review.ApplySettings;
-            if (preview.Replacement is { } replacement)
+            if (preview.Request is not { } request) { Info(T("선택된 변경 사항이 없습니다.")); return; }
+            if (!await Change(request, exactVersion: true)) return;
+            if (request.Op == Operation.Settings)
             {
-                if (await Change(new(Operation.Replace) { Version = state.Version, Until = review.Deadline, Rules = replacement, Settings = settings ? plan.Settings : null }))
-                {
-                    ResetScheduleFilters();
-                    SelectPage(1); ShowList();
-                    Note(T("교체 전 백업을 저장했습니다. 예약 {0}건을 확인한 뒤 자동화를 재개하세요.", replacement.Length));
-                }
+                ShowNote(T("설정 {0}건 변경", review.SettingDifferences.Count) + "  ·  " + T("예약 순서와 기존 백업을 유지합니다."));
                 return;
             }
-            if (preview.Added.Length == 0 && !settings) { Info(T("선택된 변경 사항이 없습니다.")); return; }
-            if (await Change(new(Operation.Save) { Version = state.Version, Until = review.Deadline, Rules = [.. state.Rules, .. preview.Added], Settings = settings ? plan.Settings : null }))
+            ResetScheduleFilters();
+            if (preview.Replacement is { } replacement)
             {
-                int on = preview.Added.Count(r => r.Enabled);
-                ResetScheduleFilters();
-                if (preview.Added.Length > 0) TableMode.IsChecked = true;
                 SelectPage(1); ShowList();
-                // Select the new rows so they can be reviewed, switched or removed together.
-                var ids = preview.Added.Select(r => r.Id).ToHashSet();
-                List.SelectedItems.Clear();
-                foreach (var row in List.Items.OfType<RuleRow>().Where(r => ids.Contains(r.Rule.Id))) List.SelectedItems.Add(row);
-                if (List.SelectedItem != null) List.ScrollIntoView(List.SelectedItem);
-                Note(T("가져오기를 마쳤습니다. 예약 {0}건 추가 · 켜짐 {1}건 · 꺼짐 {2}건", preview.Added.Length, on, preview.Added.Length - on) +
-                    (settings ? "  ·  " + T("설정 {0}건 변경", review.SettingDifferences.Count) : ""));
+                Note(T("교체 전 백업을 저장했습니다. 예약 {0}건을 확인한 뒤 자동화를 재개하세요.", replacement.Length));
+                return;
             }
+            int on = preview.Added.Count(r => r.Enabled);
+            TableMode.IsChecked = true;
+            SelectPage(1); ShowList();
+            // Keep existing schedules out of the selection for bulk actions on new rows.
+            var ids = preview.Added.Select(r => r.Id).ToHashSet();
+            List.SelectedItems.Clear();
+            foreach (var row in List.Items.OfType<RuleRow>().Where(r => ids.Contains(r.Rule.Id))) List.SelectedItems.Add(row);
+            if (List.SelectedItem != null) List.ScrollIntoView(List.SelectedItem);
+            int adjusted = preview.Starts.Count(s => s.Selected);
+            Note(T("가져오기를 마쳤습니다. 예약 {0}건 추가 · 켜짐 {1}건 · 꺼짐 {2}건", preview.Added.Length, on, preview.Added.Length - on) +
+                (adjusted > 0 ? "  ·  " + T("기존 켜기 시작일 {0}건 변경", adjusted) : "") +
+                (request.Settings != null ? "  ·  " + T("설정 {0}건 변경", review.SettingDifferences.Count) : ""));
         }
         catch (Exception ex) { Info(ImportProblem(ex)); }
     }
@@ -666,10 +760,10 @@ static class Dialogs
     }
     /// <summary>Modal confirmation with an input. A CheckBox input must be ticked before the action button is enabled.</summary>
     public static bool Confirm(Window owner, string title, string message, FrameworkElement? input, string action, double width = 510,
-        DialogTone tone = DialogTone.Warning, string? cancel = null)
+        DialogTone tone = DialogTone.Warning, string? cancel = null, string? summary = null)
     {
         if (Answer is { } answer) return answer(title + "\n" + message);
-        return Create(owner, title, message, action, cancel ?? T("취소"), tone, input, width).Ask();
+        return Create(owner, title, message, action, cancel ?? T("취소"), tone, input, width).WithSummary(summary).Ask();
     }
     /// <summary>Renames a dialog button when the choice in the dialog changes what it does.</summary>
     internal static void Rename(Button button, string label)

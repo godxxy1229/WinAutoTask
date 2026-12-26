@@ -27,6 +27,27 @@ public static class Planner
     // skips so the timeline and ledger can explain why a scheduled time did nothing.
     public static IEnumerable<Occurrence> Next(Schedule rule, DateTimeOffset after, TimeZoneInfo zone, int count = 1) =>
         Enumerate(rule, after, zone, count, false);
+    public static bool Incomplete(Snapshot? view, Schedule rule) =>
+        rule.Calendar && view?.ClaimedSlots?.Any(x => x.Id == rule.Id && x.Incomplete) == true;
+
+    // Keep the exact local date and time when an editor or import reuses an identity.
+    public static IEnumerable<Occurrence> Available(Snapshot? view, Schedule rule, DateTimeOffset after, TimeZoneInfo zone, int count = 1)
+    {
+        if (view?.ClaimedSlots == null) return Next(rule, after, zone, count);
+        var claim = view.ClaimedSlots.FirstOrDefault(x => x.Id == rule.Id);
+        if (claim == null) return Next(rule, after, zone, count);
+        if (claim.Incomplete || count <= 0) return [];
+        var current = (claim.Time ?? view.Data.Rules.FirstOrDefault(r => r.Id == rule.Id)?.Time) == rule.Time;
+        int extra = current ? claim.Days.Length : claim.Other?.Length ?? 0;
+        if (extra == 0) return Next(rule, after, zone, count);
+        int expanded = (int)Math.Min(int.MaxValue, (long)count + extra);
+        return Next(rule, after, zone, expanded).Where(o =>
+        {
+            int day = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(o.Due, zone).Date).DayNumber;
+            return current ? Array.BinarySearch(claim.Days, day) < 0 :
+                Array.BinarySearch(claim.Other!, CalendarClaims.Slot(day, rule.Time)) < 0;
+        }).Take(count);
+    }
     public static IEnumerable<Occurrence> Slots(Schedule rule, DateTimeOffset after, TimeZoneInfo zone, int count = 1) =>
         Enumerate(rule, after, zone, count, true);
     static IEnumerable<Occurrence> Enumerate(Schedule rule, DateTimeOffset after, TimeZoneInfo zone, int count, bool includeSkips)
@@ -35,7 +56,8 @@ public static class Planner
         if (!includeSkips && rule.SkipUntil is { } until && until > after) after = until;
         if (rule.OnlyDates)
         {
-            foreach (var day in DateRules.Listed(rule.Dates))
+            var first = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(after, zone).Date);
+            foreach (var day in DateRules.Listed(rule.Dates, first))
             {
                 if (!Matches(rule, day) || Resolve(day, rule.Time, zone) is not { } occurrence || occurrence <= after) continue;
                 yield return new(rule, occurrence, FormattableString.Invariant($"{day:yyyyMMdd}/{rule.Time:HHmmss}"));

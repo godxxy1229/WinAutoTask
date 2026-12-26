@@ -47,7 +47,14 @@ public partial class PracticeView : UserControl
     void ResumeClick(object sender, RoutedEventArgs e) => Show(State with { Paused = !State.Paused, Ran = false });
     void RunClick(object sender, RoutedEventArgs e)
     {
-        Show(State.Ran ? new() : State with { Ran = true });
+        if (State.Ran)
+        {
+            Show(new());
+            ResumeButton.Focus();
+            SetupCard.BringIntoView();
+            return;
+        }
+        Show(State with { Ran = true });
         ResultCard.BringIntoView();
     }
     internal void Show(Practice next)
@@ -75,7 +82,7 @@ public partial class PracticeView : UserControl
                 T("예약이 꺼져 있습니다. 전체 자동화를 재개해도 꺼진 예약은 실행되지 않습니다."),
                 T("예약 스위치를 켜 보세요."), T("이 스위치는 예약 한 건에만 적용됩니다.")),
             PracticeOutcome.Paused => (ran ? T("일시 중지로 건너뜀") : T("실행하지 않고 건너뜁니다"),
-                T("예약은 켜져 있지만 전체 자동화가 일시 중지되어 있습니다."),
+                T("전체 자동화가 중지되어 있습니다. 09:00 전에 재개하면 이 예약도 실행 대상이 됩니다."),
                 T("‘자동화 재개’를 눌러 보세요."), T("중지 중에 지나간 예약은 다시 실행하지 않습니다. 실제로 재개하면 켜진 예약이 모두 실행 대상이 됩니다.")),
             PracticeOutcome.Locked => (ran ? T("PC 잠금으로 건너뜀") : T("실행하지 않고 건너뜁니다"),
                 T("이 PC가 잠긴 상태에서도 화면을 제어할 수 있는지 확인되지 않았습니다."),
@@ -86,6 +93,8 @@ public partial class PracticeView : UserControl
                 ran ? T("실제 예약은 홈에서 만들고 ‘자동화 재개’로 시작합니다.") : T("PC 잠금을 켜면 결과가 어떻게 달라지는지도 확인할 수 있습니다."))
         };
         OutcomeText.Text = outcome; WhyText.Text = why; LessonText.Text = lesson; HintText.Text = hint;
+        AutomationProperties.SetHelpText(ResumeButton, T("연습 값만 바뀝니다. 실제 예약은 바뀌지 않습니다."));
+        AutomationProperties.SetHelpText(RunButton, ran ? T("연습을 처음부터 다시 시작합니다.") : outcome + " " + why);
         // The live region reads the reason together with the result.
         AutomationProperties.SetName(OutcomeText, (ran && !finished ? ResultTitle.Text + " · " : "") + outcome + " " + why);
         // The explanation above already says why. Show only the corresponding History label here.

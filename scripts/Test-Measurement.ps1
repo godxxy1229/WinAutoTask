@@ -16,7 +16,7 @@ foreach($name in 'Measure.ps1','Measure-Idle.ps1','Measure-Report.ps1','Measure-
 }
 
 # Measure-Idle.ps1 needs elevation and an installed service. Load only its pure functions.
-$wanted='Get-WatObservedCpu','Get-WatPercentile','ConvertTo-WatUtc','Join-WatRuns','Get-WatMatchedStarts','Get-WatRunSummary','Get-WatResidentSummary'
+$wanted='Get-WatObservedCpu','Get-WatPercentile','ConvertTo-WatUtc','Join-WatRuns','Get-WatMatchedStarts','Get-WatRunSummary','Get-WatResidentSummary','Get-WatHealthCheck'
 $found=@($idle.FindAll({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $wanted -contains $node.Name},$true))
 Assert-WatEqual $wanted.Count $found.Count 'functions in Measure-Idle.ps1'
 foreach($function in $found){. ([scriptblock]::Create($function.Extent.Text))}
@@ -58,6 +58,26 @@ Assert-WatEqual '1/1/0/50/1' (@($display.Runs,$display.SelfReported,$display.Obs
 Assert-WatEqual 0 @($runs | Where-Object Role -eq 'ServiceChild').Count 'self-report labels an unlabeled child'
 Assert-WatEqual 0 @(Join-WatRuns @() @()).Count 'no runs'
 Assert-WatEqual '0/0/' (@((Get-WatRunSummary @() 'Display' 10).Runs,(Get-WatRunSummary @() 'Display' 10).CpuMsTotal,(Get-WatRunSummary @() 'Display' 10).CpuMsP50) -join '/') 'empty role'
+
+# The third run may crash before writing its row. A matched start is counted only once.
+$settled=$base.AddSeconds(5)
+$logged=@((New-WatReported Health 301 25 100),(New-WatReported Health 302 85 100))
+$watched=@((New-WatObserved Health 301 25 105),(New-WatObserved Health 302 85 105))
+foreach($case in @('mixed',0,120,0),@('mixed',2,120,1),@('mixed',0,4500,1),@('mixed',2,4500,2),
+                 @('process watch',2,4500,2),@('self-report',2,4500,2)){
+    $source,$code,$cost,$issues=$case
+    $reports=@($logged)
+    if($source -eq 'process watch'){$reports=@()}
+    if($source -eq 'self-report'){$reports+=New-WatReported Health 303 145 $cost $code}
+    $events=$watched+@(New-WatObserved Health 303 145 $cost $code)
+    $check=Get-WatHealthCheck @(Join-WatRuns $reports $events) $settled 3 3 3000
+    Assert-WatEqual "$source/3/$cost/$([int]($code -ne 0))/$issues" (@($check.Source,$check.ByRole.Runs,
+        $check.ByRole.CpuMsP95,$check.NonZeroExits,$check.Failures.Count) -join '/') "health smoke $source, exit $code, CPU $cost"
+}
+$overlap=@((New-WatObserved Health 304 4.9 120 2),(New-WatObserved Probe 305 15 4500 2))
+$check=Get-WatHealthCheck @(Join-WatRuns $logged $overlap) $settled 3 3 3000
+Assert-WatEqual '3/1/0/0' (@($check.ByRole.Runs,$check.ByRole.NonZeroExits,$check.NonZeroExits,$check.Failures.Count) -join '/') 'only restart-overlap exits are exempt'
+Assert-WatEqual 1 (Get-WatHealthCheck @() $settled 3 3 3000).Failures.Count 'no health run observed'
 
 # Agent and settings window samples. The last GUI reading failed and must not look like a drop to zero.
 $resident=@(foreach($minute in 0..4){
@@ -330,6 +350,77 @@ try{
                 }
             }
         }
+
+        # Three-minute pairs, with 1,440 post-warm-up samples for exact coverage boundaries.
+        # Vary cadence without changing which GUI readings were lost.
+        function Test-WatCheckpoint([string]$case,[string]$expected){
+            $lines=[Collections.Generic.List[string]]::new()
+            $lines.Add($series[0])
+            $seconds=0
+            $last=if($case -in 'shortTail','trailingHour'){1422}elseif($case -eq 'justBelow90'){1438}else{1439}
+            for($i=-20;$i -le $last;$i++){
+                $step=180
+                if($case -eq 'delayed92' -and $i -gt 0){$step=if($i%10 -lt 8){168}else{228}}
+                if($case -like 'gap*' -and $i -in 500,501){$step=[int]$case.Substring(3)/2}
+                if($i -gt -20){$seconds+=$step}
+                $at=$base.AddSeconds($seconds).ToString('O')
+                $missing=switch($case){
+                    'exact90' {$i%10 -eq 0}
+                    'justBelow90' {$i%10 -eq 0}
+                    'below90' {$i%10 -eq 0 -or $i -in 5,15,25,35}
+                    'regular92' {$i%12 -eq 0}
+                    'delayed92' {$i%12 -eq 0}
+                    default {$case -like 'gap*' -and $i -eq 500}
+                }
+                $gui=if($missing){','}else{'20,22'}
+                $cpu=[math]::Floor(450*$seconds/60)
+                if($case -eq 'warmCpu'){$cpu+=50*[math]::Min(3600,$seconds)}
+                if($case -eq 'afterCpu'){$cpu+=50*[math]::Max(0,[math]::Min(3600,$seconds-3600))}
+                $id=if($case -eq 'restart' -and $i -ge -10){121}else{120}
+                $high=($case -eq 'shortTail' -and $i -ge 1421) -or ($case -eq 'trailingHour' -and $i -ge 1412) -or
+                      ($case -eq 'splitHour' -and $i -ge 1390 -and $i -lt 1410)
+                $ws=if($high){84}else{40}
+                $lines.Add("$at,Running,Service,$id,$ws,90,250,15,,,$cpu,4,$start")
+                $lines.Add("$at,Running,Agent,234,30,42,201,16,$gui,$([math]::Floor($seconds/3)),4,$start")
+            }
+            [IO.File]::WriteAllLines($sample,$lines)
+            $report=$null
+            $threw=$false
+            try{& $soak -Path $sample -Hours 72 -RequirePass | ForEach-Object {$report=$_}}
+            catch{
+                if($_.Exception.Message -ne "Resource continuity is $expected at the 72 hour checkpoint."){throw}
+                $threw=$true
+            }
+            Assert-WatEqual $expected $report.ResourceContinuity "$case verdict"
+            Assert-WatEqual ($expected -ne 'Pass') $threw "$case RequirePass"
+            return $report
+        }
+        $warm=Test-WatCheckpoint 'warmCpu' 'Pass'
+        $svc=$warm.Processes | Where-Object Role -eq Service
+        Assert-WatEqual '450/450/0.1958' (@($svc.CpuMsPerMinute,$svc.CpuMsPerMinuteLastHour,$warm.Combined.CpuPercent) -join '/') 'warm-up CPU excluded'
+        Assert-WatEqual 'Over' (Test-WatSeries 'Stable' $sample).CpuBudget 'standalone CPU includes startup'
+        $late=Test-WatCheckpoint 'afterCpu' 'Attention'
+        Assert-WatEqual 'Over' ($late.Processes | Where-Object Role -eq Service).CpuBudget 'CPU after warm-up counts'
+        Assert-WatEqual 'Interrupted' (Test-WatCheckpoint 'restart' 'Attention').Combined.Result 'warm-up restart counts'
+        foreach($case in 'shortTail','splitHour','trailingHour'){
+            $expected=if($case -eq 'shortTail'){'Pass'}else{'Attention'}
+            $budget=(Test-WatCheckpoint $case $expected).Combined
+            $memory=if($case -eq 'shortTail'){'Pass/70/114'}else{'Over/114/114'}
+            Assert-WatEqual $memory (@($budget.Result,$budget.HighestHourMiB,$budget.PeakMiB) -join '/') "$case rolling memory"
+        }
+        # justBelow90 and gap601 round to the displayed limits but must still fail.
+        foreach($case in @('exact90','Pass',1296,90),@('justBelow90','Incomplete',1295,90),@('below90','Incomplete',1292,89.7),
+                         @('regular92','Pass',1320,91.7),@('delayed92','Pass',1320,91.7),
+                         @('gap600','Pass',1439,99.9,10),@('gap601','Incomplete',1439,99.9,10),@('gap610','Incomplete',1439,99.9,10.2)){
+            $name,$expected,$valid,$share,$gap=$case
+            $long=Test-WatCheckpoint $name $expected
+            Assert-WatEqual 'Pass' $long.Combined.Result "$name complete service and agent pairs"
+            $agent=$long.Processes | Where-Object Role -eq Agent
+            $metric=$agent.Metrics | Where-Object Name -eq GDIObjects
+            Assert-WatEqual $valid $metric.ValidSamples "$name valid readings"
+            Assert-WatEqual $share $metric.CoveragePercent "$name valid share"
+            if($gap){Assert-WatEqual $gap $metric.LongestGapMinutes "$name gap"}
+        }
     }
     $item=Test-WatBudget 'Pass' $pairs
     Assert-WatEqual '0.1667/4/70/70/12/100/NotProvided' (@($item.CpuPercent,$item.LogicalProcessors,$item.HighestHourMiB,$item.PeakMiB,$item.Hours,$item.PairedPercent,$item.Health) -join '/') 'budget details'
@@ -345,6 +436,20 @@ try{
     Assert-WatEqual $true $refused 'contradicting processor count'
     # Each process alone is within the target. Together they are not.
     Assert-WatEqual 0.25 (Test-WatBudget 'Over' (New-WatPairs 'pair-cpu' -ServiceCpu 300 -AgentCpu 300)).CpuPercent 'combined CPU'
+    # Sixty 62-second intervals, exactly 8 ms/s on four processors, then one more millisecond.
+    $boundary=Join-Path $folder 'cpu-boundary.csv'
+    $rows=@('Utc,ServiceState,Role,ProcessId,PrivateWorkingSetMiB,CpuMs,LogicalProcessors,StartedUtc')
+    $rows+=@(foreach($i in 0..60){
+        $seconds=$i*62
+        $at=$base.AddSeconds($seconds).ToString('O')
+        "$at,Running,Service,10,40,$($seconds*7),4,$($base.ToString('O'))"
+        "$at,Running,Agent,20,30,$seconds,4,$($base.ToString('O'))"
+    })
+    [IO.File]::WriteAllLines($boundary,[string[]]$rows)
+    Assert-WatEqual 0.2 (Test-WatBudget 'Pass' $boundary @{MinimumHours=1;WarmupMinutes=0}).CpuPercent 'exact CPU limit'
+    $rows[-1]=$rows[-1].Replace(',3720,',',3721,')
+    [IO.File]::WriteAllLines($boundary,[string[]]$rows)
+    Assert-WatEqual 0.2 (Test-WatBudget 'Over' $boundary @{MinimumHours=1;WarmupMinutes=0}).CpuPercent 'above CPU limit before display rounding'
     Assert-WatEqual 105 (Test-WatBudget 'Over' (New-WatPairs 'pair-memory' {param($row,$hour) $row.Memory+=17.5})).HighestHourMiB 'combined memory'
     Assert-WatEqual '70/540' (@((Test-WatBudget 'Pass' (New-WatPairs 'pair-peak' {param($row,$hour) if($hour -eq 5 -and $row.Role -eq 'Agent'){$row.Memory=500}})) | ForEach-Object {$_.HighestHourMiB;$_.PeakMiB}) -join '/') 'short peak'
     [void](Test-WatBudget 'Over' (New-WatPairs 'pair-late' {param($row,$hour) if($hour -ge 11){$row.Memory+=20}}))
@@ -367,6 +472,8 @@ try{
     $short=Test-WatBudget 'Incomplete' (New-WatPairs 'pair-short-high' {param($row,$hour) if($hour -gt 0 -and $hour -lt 11.5){$row.Role=''}} -ServiceCpu 4000)
     Assert-WatEqual 30 $short.CpuMinutes 'short high CPU sample'
     Assert-WatEqual 1 @($short.Reasons | Where-Object {$_ -like 'Short CPU sample*'}).Count 'short CPU warning'
+    $fragment=Test-WatBudget 'Incomplete' (New-WatPairs 'short-memory' {param($row,$hour) $row.Memory=60}) @{WarmupMinutes=690}
+    Assert-WatEqual '/120' (@($fragment.HighestHourMiB,$fragment.PeakMiB) -join '/') 'half an hour cannot establish a high hour'
     [void](Test-WatBudget 'Interrupted' (New-WatPairs 'pair-warmup-restart' {param($row,$hour) if($hour -ge 0.5 -and $row.Role -eq 'Service'){$row.Id='11'}}))
     [void](Test-WatBudget 'Pass' (New-WatPairs 'pair-warmup-cost' {param($row,$hour) if($hour -lt 1){$row.Memory=500}}))
     # The health log of the same period.

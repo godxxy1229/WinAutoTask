@@ -1219,4 +1219,85 @@
   <data name="미리 보기 결과가 바뀌었습니다. 내용을 다시 확인하세요." xml:space="preserve"><value>The preview has changed. Review it again before applying.</value></data>
   <data name="{0}&#xA;&#xA;예약, 설정, 기록이 교체되고 장비 승인이 초기화됩니다. 자동화는 중지됩니다. 이전 실행 여부를 확인할 수 없으면 모든 예약을 끕니다." xml:space="preserve"><value>{0}&#xA;&#xA;This replaces schedules, settings and history, clears device approvals and pauses automation. If past runs cannot be verified, all schedules will be switched off.</value></data>
   <data name="백업 이후 복원 전까지의 실행 기록을 확인할 수 없어 예약을 모두 껐습니다. 중복 실행 위험이 있는 시각을 확인한 뒤 필요한 예약만 켜세요." xml:space="preserve"><value>All schedules were switched off because runs since this backup could not be verified. Check which actions may already have run before enabling schedules.</value></data>
+  <data name="방금 지정한 휴무일을 되돌립니다." xml:space="preserve"><value>Undo the days off you just set.</value></data>
+  <data name="제외할 실행을 검토한 뒤 아래 확인란을 선택하세요." xml:space="preserve"><value>Review the runs to skip, then select the checkbox below.</value></data>
+  <data name="‘{0}’의 건너뛰기만 취소합니다. 예약은 꺼진 상태로 유지됩니다." xml:space="preserve"><value>Cancel the skip for “{0}”. The schedule will stay off.</value></data>
+  <data name="첫 예정 시각 · {0}" xml:space="preserve"><value>First scheduled time · {0}</value></data>
+  <data name="시작 대기로 {0} 실행을 건너뜁니다." xml:space="preserve"><value>{0} will be skipped during startup.</value></data>
+  <data name="첫 실행 가능 시각 · {0}" xml:space="preserve"><value>First eligible run · {0}</value></data>
+  <data name="시작 대기 종료 {0}" xml:space="preserve"><value>Startup delay ends · {0}</value></data>
+  <data name="건너뛰기로 남은 실행이 없습니다. 예약 목록에서 ‘건너뛰기 취소’를 선택하세요." xml:space="preserve"><value>The skip covers all remaining runs. Choose “Cancel skip” in the schedule list.</value></data>
+  <data name="선택한 날짜가 바뀌었습니다. 새 종료 시각과 건너뛸 예약을 다시 확인하세요." xml:space="preserve"><value>The date has changed. Review the new end time and skipped runs again.</value></data>
+  <data name="전원 작업 {0}건" xml:space="preserve"><value>Power actions ({0})</value></data>
+  <data name="자동 켜기 없음 {0}건" xml:space="preserve"><value>No auto-on ({0})</value></data>
+  <data name="전체 자동화가 중지되어 있습니다. 09:00 전에 재개하면 이 예약도 실행 대상이 됩니다." xml:space="preserve"><value>Automation is paused. Resume before 09:00 to include this run.</value></data>
+  <data name="연습 값만 바뀝니다. 실제 예약은 바뀌지 않습니다." xml:space="preserve"><value>Only the practice settings change. Your schedules stay the same.</value></data>
+  <data name="연습을 처음부터 다시 시작합니다." xml:space="preserve"><value>Start the practice again.</value></data>
+  <data name="다음 실행 없음 · {0}건" xml:space="preserve"><value>No upcoming run ({0})</value></data>
+  <data name="자동 재시작 보류 · 서비스 중지 확인 기록을 저장하지 못했습니다." xml:space="preserve"><value>Automatic restart on hold · Could not save confirmation of the service stop.</value></data>
+  <data name="관리자 계정으로 Windows 서비스 목록에서 WinAutoTask의 상태를 확인하고 필요한 경우에만 시작하세요." xml:space="preserve"><value>As an administrator, check WinAutoTask in Windows Services and start it only if needed.</value></data>
+  <data name="‘{0}’ 예약이 꺼져 있습니다. 복사본을 켜지 않습니다. 예약 목록에서 확인하세요." xml:space="preserve"><value>“{0}” is turned off. No copy will be enabled. Review it in Schedules.</value></data>
+  <data name="‘{0}’의 첫 켜기를 {1}로 앞당깁니다." xml:space="preserve"><value>Move the first display-on time for “{0}” up to {1}.</value></data>
+  <data name="{0} 끄기 보류 · {1} 켜기가 빠집니다." xml:space="preserve"><value>Display off at {0} held. The display-on run at {1} would be lost.</value></data>
+  <data name="기존 예약이 {0}부터 실행되어 파일의 {1} 이후 일정과 겹칩니다." xml:space="preserve"><value>The existing schedule runs from {0} and covers the file’s runs from {1} onward.</value></data>
+  <data name="기존 켜기 시작일 {0}건 변경" xml:space="preserve"><value>Display-on start dates changed · {0}</value></data>
+  <data name="기존 켜기 예약 {0}건의 시작일을 앞당기는 데 동의합니다." xml:space="preserve"><value>I agree to move the start date earlier for {0} existing display-on schedule(s).</value></data>
+  <data name="기존 켜기 예약의 시작일을 앞당기려면 선택하세요. 적용 전에 결과를 다시 확인하세요." xml:space="preserve"><value>Select the display-on schedules to start earlier. Review the new times before applying.</value></data>
+  <data name="끄기 보류 · 확인 필요" xml:space="preserve"><value>Display off held · Review needed</value></data>
+  <data name="끄기 보류 {0}건" xml:space="preserve"><value>Display off held · {0}</value></data>
+  <data name="변경 및 확인 필요" xml:space="preserve"><value>Changes and items to review</value></data>
+  <data name="시작일 조정 및 적용" xml:space="preserve"><value>Adjust and apply</value></data>
+  <data name="예약 순서와 기존 백업을 유지합니다." xml:space="preserve"><value>Schedule order and the current backup stay unchanged.</value></data>
+  <data name="자동 켜기가 빠져 끄기 {0}건을 보류합니다. 이대로 저장하면 편집에서 확인할 때까지 꺼진 상태로 유지됩니다." xml:space="preserve"><value>Display-off schedules held because an automatic display-on run would be lost · {0}. If saved now, they stay off until reviewed in the editor.</value></data>
+  <data name="첫 끄기 {0}" xml:space="preserve"><value>First display off · {0}</value></data>
+  <data name="첫 켜기 {0}" xml:space="preserve"><value>First display on · {0}</value></data>
+  <data name="파일의 첫 실행은 {0}입니다. {1}부터 기존 예약과 겹쳐 추가하지 않습니다." xml:space="preserve"><value>The file starts at {0}. This schedule overlaps an existing one from {1} onward and will be excluded.</value></data>
+  <data name="이전 실행 기록이 많아 일부 예약의 다음 시각과 전원 작업을 확인할 수 없습니다." xml:space="preserve"><value>The run history is too large to verify all upcoming times and power actions.</value></data>
+  <data name="기록을 확인할 수 없습니다." xml:space="preserve"><value>History is unavailable.</value></data>
+  <data name="기존 자동 재개 시각은 {0}입니다." xml:space="preserve"><value>The previous auto-resume time is {0}.</value></data>
+  <data name="기존 자동 재개 {0}" xml:space="preserve"><value>Previous auto-resume time {0}</value></data>
+  <data name="데이터베이스 {0:N1} MiB" xml:space="preserve"><value>Database {0:N1} MiB</value></data>
+  <data name="마지막 성공한 백업 {0:N0}ms 소요" xml:space="preserve"><value>Last successful backup took {0:N0} ms</value></data>
+  <data name="백업 {0:N1} MiB" xml:space="preserve"><value>Backup {0:N1} MiB</value></data>
+  <data name="복구 후에는 시각이 정해진 모니터 예약만 자동으로 재개될 수 있습니다." xml:space="preserve"><value>When storage recovers, only timed display schedules may resume automatically.</value></data>
+  <data name="복구 후에도 중지" xml:space="preserve"><value>Keep paused</value></data>
+  <data name="복구 후에도 중지될지는 아직 확인할 수 없습니다." xml:space="preserve"><value>The pause may not last after storage recovers.</value></data>
+  <data name="복구 후 모니터 전용" xml:space="preserve"><value>Monitor only after recovery</value></data>
+  <data name="이 페이지에 기록이 없습니다. 이전 페이지를 확인하세요." xml:space="preserve"><value>No entries on this page. Check the previous page.</value></data>
+  <data name="자동 재개 시 시각이 정해진 모니터 예약만 실행합니다. 직접 재개하면 다른 작업도 허용됩니다." xml:space="preserve"><value>Only timed display schedules run after automatic resume. Resuming manually also allows other actions.</value></data>
+  <data name="재개 후 모니터 전용" xml:space="preserve"><value>Monitor only after auto-resume</value></data>
+  <data name="저장 상태 다시 확인" xml:space="preserve"><value>Check pause status</value></data>
+  <data name="저장되기 전에 서비스가 다시 시작되면 자동화가 재개될 수 있습니다." xml:space="preserve"><value>Automation may resume if the service restarts before the pause is saved.</value></data>
+  <data name="저장소 보호" xml:space="preserve"><value>Storage protection</value></data>
+  <data name="저장소 보호로 실행이 일시 중단되었습니다" xml:space="preserve"><value>Storage protection has temporarily blocked automation</value></data>
+  <data name="제한 확인" xml:space="preserve"><value>Review limits</value></data>
+  <data name="중지 요청의 저장을 확인하지 못했습니다." xml:space="preserve"><value>The service has not confirmed that the pause was saved.</value></data>
+  <data name="중지 저장 확인 필요" xml:space="preserve"><value>Pause not confirmed</value></data>
+  <data name="최근 24시간 · 최대 500건" xml:space="preserve"><value>Last 24 hours · up to 500 entries</value></data>
+  <data name="최근 24시간 중 최대 500건 · {0}   ›" xml:space="preserve"><value>Last 24 hours · up to 500 recent entries · {0}   ›</value></data>
+  <data name="최근 24시간 중 최대 500건 안에 확인이 필요한 기록이 없습니다." xml:space="preserve"><value>Nothing needs review in the entries checked (up to 500 from the last 24 hours).</value></data>
+  <data name="최근 24시간 중 최대 500건 안에 확인할 오류 없음" xml:space="preserve"><value>No errors found in up to 500 recent entries from the last 24 hours</value></data>
+  <data name="최근 24시간 중 최대 500건만 확인합니다. 이전 기록은 포함되지 않을 수 있습니다." xml:space="preserve"><value>Only the latest 500 entries from the last 24 hours are checked. Earlier entries may be missing.</value></data>
+  <data name="표시할 기록이 없습니다." xml:space="preserve"><value>No entries to display.</value></data>
+  <data name="중지 요청 중" xml:space="preserve"><value>Requesting pause</value></data>
+  <data name="이미 처리한 예약 시각입니다. 다른 날짜나 시각을 선택하세요." xml:space="preserve"><value>This occurrence has already been processed. Choose another date or time.</value></data>
+  <data name="오늘 {0} 시각은 이미 지났습니다. 이 실행도 건너뛸지 확인하세요." xml:space="preserve"><value>Today's scheduled time for {0} has passed. Confirm whether to skip this run too.</value></data>
+  <data name="이전 실행 기록을 확인할 수 없어 다음 실행 시각을 알 수 없습니다." xml:space="preserve"><value>The next run is unknown because past runs could not be verified.</value></data>
+  <data name="이전 실행 기록을 확인할 수 없어 끄기 후 자동 켜기 시각이 불확실합니다. 끄기를 보류합니다." xml:space="preserve"><value>Past runs could not be verified. Display off is held because the next automatic display-on time is uncertain.</value></data>
+  <data name="이전 실행 기록을 확인할 수 없어 끄기 {0}건을 보류합니다. 저장 후 편집에서 먼저 확인하세요." xml:space="preserve"><value>Display-off schedules held because past runs could not be verified · {0}. Review them in the editor after saving.</value></data>
+  <data name="마지막 진단 응답 {0}" xml:space="preserve"><value>Last successful diagnostics update {0}</value></data>
+  <data name="데이터를 보호하기 위해 변경을 제한하고 있습니다." xml:space="preserve"><value>Changes are limited to protect your data.</value></data>
+  <data name="요청한 자동 재개 {0}" xml:space="preserve"><value>Requested auto-resume time {0}</value></data>
+  <data name="요청한 시각이 지났습니다. 저장 상태를 다시 확인하세요." xml:space="preserve"><value>The requested time has passed. Check the pause status again.</value></data>
+  <data name="저장소가 복구되면 요청한 시각에 더 일찍 재개될 수 있습니다." xml:space="preserve"><value>When storage recovers, automation may resume earlier at the requested time.</value></data>
+  <data name="저장소가 복구되면 요청한 시각에 재개될 수 있습니다." xml:space="preserve"><value>When storage recovers, automation may resume at the requested time.</value></data>
+  <data name="자동 재개를 원하지 않으면 ‘직접 재개할 때까지 중지’를 선택하세요." xml:space="preserve"><value>To prevent automatic resume, select “Pause until I resume”.</value></data>
+  <data name="다음 시각 미확인" xml:space="preserve"><value>Next time unknown</value></data>
+  <data name="자동 켜기 시각 미확인" xml:space="preserve"><value>Display-on time unknown</value></data>
+  <data name="확인된 다음 예약" xml:space="preserve"><value>Next verified schedule</value></data>
+  <data name="오늘 남은 일정을 확인할 수 없습니다." xml:space="preserve"><value>Remaining schedules for today could not be verified.</value></data>
+  <data name="다음 24시간 · 확인된 일정 {0}건" xml:space="preserve"><value>Next 24 hours · {0} verified runs</value></data>
+  <data name="저장 결과를 기다리는 중입니다. 직접 재개할 때까지 모든 예약을 중지합니다." xml:space="preserve"><value>A save is still pending. Pause all schedules until you resume manually.</value></data>
+  <data name="Windows 서비스 연결됨  ·  트레이 {0}" xml:space="preserve"><value>Windows service connected  ·  Tray {0}</value></data>
+  <data name="운영자만 장비 승인 상태를 확인할 수 있음" xml:space="preserve"><value>Only operators can check display approval</value></data>
 </root>

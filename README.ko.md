@@ -11,7 +11,7 @@ Windows PC에서 모니터 전원, 프로그램 실행, 알림 등을 예약합�
 
 ## 설치 파일 선택
 
-이 소스는 **0.2.0-beta.26** 후보입니다. Windows **설정 → 시스템 → 정보 → 시스템 종류**를 확인한 뒤 [공개된 릴리스](https://github.com/godxxy1229/WinAutoTask/releases)에서 맞는 파일 하나를 선택하세요.
+이 소스는 **0.2.0-beta.29** 후보입니다. Windows **설정 → 시스템 → 정보 → 시스템 종류**를 확인한 뒤 [공개된 릴리스](https://github.com/godxxy1229/WinAutoTask/releases)에서 맞는 파일 하나를 선택하세요.
 
 | 설치 방식 | Windows x64 | Windows 11 Arm64 시험판 |
 | --- | --- | --- |
@@ -20,7 +20,7 @@ Windows PC에서 모니터 전원, 프로그램 실행, 알림 등을 예약합�
 
 일반판은 필요할 때 동의 후 같은 아키텍처의 .NET 10 Desktop Runtime을 추가합니다. .NET 8은 유지됩니다. 오프라인판은 기존 런타임을 사용하거나 앱 전용 런타임을 [압축해 설치](docs/guide.ko.md#설치-저장-공간)합니다.
 
-**beta.26**은 전원 작업 직전 사용자 세션을 다시 확인하고 [저장소 복구 중](docs/images/storage-unavailable-ko.png) 빈 설정을 내보내지 않도록 막습니다. [재개·가져오기·복원 안내](docs/guide.ko.md#beta26-사용-팁) · [30초 연습](docs/images/practice-result-ko.png)
+**beta.29**에서 [재개 전 주의할 작업](docs/images/resume-warning-ko.png)과 [가져올 때 보류된 모니터 끄기](docs/images/import-repair-ko.png)를 확인할 수 있습니다. [중지·복구 안내](docs/guide.ko.md#beta29-사용-팁) · [30초 연습](docs/images/practice-result-ko.png)
 
 ## 첫 예약 만들기
 
@@ -45,6 +45,15 @@ Windows PC에서 모니터 전원, 프로그램 실행, 알림 등을 예약합�
 | 홈 · 서비스 상태와 다음 예약 | 타임라인 · 앞으로 24시간 |
 | --- | --- |
 | [![홈 · 서비스 상태와 다음 예약](docs/images/home-ko.png)](docs/images/home-ko.png) | [![타임라인 · 앞으로 24시간](docs/images/timeline-ko.png)](docs/images/timeline-ko.png) |
+
+<details>
+<summary>저장소 보호 중이거나 재개하기 전에 확인할 사항</summary>
+
+| 저장소 보호 중 · 복구 후 동작 | 재개 전 · 전원 작업과 자동 켜기 |
+| --- | --- |
+| [![저장소 보호와 중지 선택](docs/images/storage-protected-ko.png)](docs/images/storage-protected-ko.png) | [![재개 전 경고 요약](docs/images/resume-warning-ko.png)](docs/images/resume-warning-ko.png) |
+
+</details>
 
 <details>
 <summary>일시 중지, 건너뛰기, 휴무일, 다른 PC와 예약 맞추기</summary>

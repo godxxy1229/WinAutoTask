@@ -148,7 +148,9 @@ Use `-MinimumHours 720` for a 30 day run. The growth limits are starting points 
 
 Once a boot-only rule has fired, it no longer forces a 250 ms polling interval. The service returns to the normal 1 s idle limit unless another condition or deadline needs a faster check. Changing the boot delay re-arms it. Health and recovery thresholds stay unchanged. Unavailable memory samples are blank.
 
-## beta.26 continuity checks
+## beta.29 continuity checks
+
+Add private working sets for the service and tray at the same instant. After warm-up, use the highest median over **complete rolling hours**, including windows across clock-hour boundaries. Inspect brief peaks separately in `PeakMiB`. Limits are evaluated before rounding. Review sample completeness for the entire capture and after warm-up, elapsed time actually observed and process continuity. A gap or an external process exit cannot count as uninterrupted operation.
 
 Use PowerShell 7.4+ on an isolated Windows test installation with the service and tray running. Keep the PC awake and signed in. Record the installed version separately. Each output must be a new file.
 

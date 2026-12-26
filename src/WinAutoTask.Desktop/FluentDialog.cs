@@ -3,6 +3,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using WinAutoTask.Core;
 using static WinAutoTask.Core.I18n;
 namespace WinAutoTask.Desktop;
 
@@ -24,6 +25,7 @@ internal sealed class FluentDialog : Window
     internal Button PrimaryButton { get; }
     internal Button? CancelButton { get; }
     internal FrameworkElement? Input { get; }
+    readonly DockPanel head = new() { Margin = new Thickness(24, 22, 24, 0) };
     /// <summary>True only when the primary button was used and any CheckBox input is ticked.</summary>
     internal bool Confirmed => accepted && (Input is not CheckBox gate || gate.IsChecked == true);
 
@@ -69,7 +71,6 @@ internal sealed class FluentDialog : Window
         });
         var heading = new TextBlock { Text = title, FontSize = 20, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
         AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level1);
-        var head = new DockPanel { Margin = new Thickness(24, 22, 24, 0) };
         DockPanel.SetDock(icon, Dock.Left);
         head.Children.Add(icon); head.Children.Add(heading);
 
@@ -83,6 +84,7 @@ internal sealed class FluentDialog : Window
         };
         text.SetResourceReference(TextBox.ForegroundProperty, "Ink");
         text.SetResourceReference(TextBox.SelectionBrushProperty, "Blue");
+        text.SetResourceReference(FocusVisualStyleProperty, "KeyboardRing");
         AutomationProperties.SetName(text, message);
         body.Children.Add(text);
         if (tone == DialogTone.Danger)
@@ -108,11 +110,30 @@ internal sealed class FluentDialog : Window
             Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             Focusable = false, PanningMode = PanningMode.VerticalOnly
         };
+        // Short notices need no extra tab stop. In a long warning the message can be
+        // focused, read and copied without a mouse. Leave the input's own keys alone.
+        scroll.ScrollChanged += (_, _) => text.IsTabStop = scroll.ScrollableHeight > 0;
+        void ScrollBody(object sender, KeyEventArgs e)
+        {
+            if (Keyboard.Modifiers != ModifierKeys.None || scroll.ScrollableHeight <= 0) return;
+            switch (e.Key)
+            {
+                case Key.PageDown: scroll.PageDown(); break;
+                case Key.PageUp: scroll.PageUp(); break;
+                case Key.Down: scroll.LineDown(); break;
+                case Key.Up: scroll.LineUp(); break;
+                case Key.Home: scroll.ScrollToTop(); break;
+                case Key.End: scroll.ScrollToBottom(); break;
+                default: return;
+            }
+            e.Handled = true;
+        }
 
         // Persistent footer. Cancel sits on the right as in Windows dialogs, the named action before it.
         PrimaryButton = MakeButton(primary, tone == DialogTone.Danger ? "Alert" : "Blue", true);
         PrimaryButton.Click += (_, _) => { accepted = true; if (modal) DialogResult = true; else Close(); };
         var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
+        buttons.KeyDown += ScrollBody;
         buttons.Children.Add(PrimaryButton);
         if (notice) PrimaryButton.IsCancel = true;
         else
@@ -124,6 +145,8 @@ internal sealed class FluentDialog : Window
         }
         if (input is CheckBox gate)
         {
+            if (gate.Content is TextBlock label && string.IsNullOrEmpty(AutomationProperties.GetName(gate)))
+                AutomationProperties.SetName(gate, label.Text);
             PrimaryButton.IsEnabled = gate.IsChecked == true;
             gate.Checked += (_, _) => PrimaryButton.IsEnabled = true;
             gate.Unchecked += (_, _) => PrimaryButton.IsEnabled = false;
@@ -143,20 +166,39 @@ internal sealed class FluentDialog : Window
 
         Loaded += (_, _) =>
         {
-            // Keep the whole window on the work area at any scale.
-            var a = SystemParameters.WorkArea;
-            if (ActualHeight > a.Height) Height = a.Height;
-            if (Application.Current is not App { OffscreenCheck: true } && Owner == null)
-            {
-                Left = Math.Clamp(Left, a.Left, Math.Max(a.Left, a.Right - ActualWidth));
-                Top = Math.Clamp(Top, a.Top, Math.Max(a.Top, a.Bottom - ActualHeight));
-            }
+            DialogPlacement.Fit(this);
+            SizeChanged += (_, _) => DialogPlacement.Fit(this);
+            DpiChanged += (_, _) => Dispatcher.InvokeAsync(() => DialogPlacement.Fit(this));
             // After the first layout the user may resize freely. The body scrolls when the window is short.
             SizeToContent = SizeToContent.Manual;
             (notice ? PrimaryButton : CancelButton!).Focus();
             Motion.Dialog(this);
         };
         Closed += (_, _) => RestoreFocus();
+    }
+
+    /// <summary>Pin a compact summary below the title. The full, copyable message remains in the body.</summary>
+    internal FluentDialog WithSummary(string? summary)
+    {
+        if (string.IsNullOrWhiteSpace(summary)) return this;
+        var line = new TextBlock { Text = summary, TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 4, 0, 0) };
+        line.SetResourceReference(TextBlock.ForegroundProperty, "Alert");
+        AutomationProperties.SetName(line, summary);
+        DockPanel.SetDock(line, Dock.Bottom);
+        head.Children.Insert(1, line);
+        AutomationProperties.SetHelpText(CancelButton ?? PrimaryButton, summary);
+        return this;
+    }
+
+    // Count the reviewed items directly. Names, display language and the body's list limits
+    // never affect the pinned warning, even if the operator resizes the dialog.
+    internal static string? ResumeSummary(ResumePreview preview)
+    {
+        int power = preview.Power.Length, missing = preview.DisplayOns.Count(d => d.Plan.Automatic == null);
+        if (power == 0 && missing == 0) return null;
+        string first = power > 0 ? T("전원 작업 {0}건", power) : "";
+        return missing == 0 ? first : (power > 0 ? first + " · " : "") + T("자동 켜기 없음 {0}건", missing);
     }
 
     Button MakeButton(string label, string? fill, bool primary)

@@ -11,7 +11,7 @@ Schedule display power, programs and reminders on Windows. The service keeps tra
 
 ## Choose an installer
 
-This source tree targets **0.2.0-beta.26**. Check **Settings → System → About → System type** and choose one matching installer from the [published releases](https://github.com/godxxy1229/WinAutoTask/releases).
+This source tree targets **0.2.0-beta.29**. Check **Settings → System → About → System type** and choose one matching installer from the [published releases](https://github.com/godxxy1229/WinAutoTask/releases).
 
 | Installer | Windows x64 | Windows 11 Arm64 preview |
 | --- | --- | --- |
@@ -20,7 +20,7 @@ This source tree targets **0.2.0-beta.26**. Check **Settings → System → Abou
 
 Standard asks before adding the matching .NET 10 Desktop Runtime and keeps .NET 8. Offline reuses a compatible runtime or [compresses a private copy](docs/guide.md#installation-storage).
 
-**beta.26** rechecks the signed-in session before warned power actions and prevents empty exports [while storage is unavailable](docs/images/storage-unavailable-en.png). [Resume, import and recovery](docs/guide.md#using-beta26) · [30-second practice](docs/images/practice-result-en.png)
+**beta.29** highlights [risks before resuming](docs/images/resume-warning-en.png) and [display-off schedules held during import](docs/images/import-repair-en.png). [Pause and recovery guide](docs/guide.md#using-beta29) · [30-second practice](docs/images/practice-result-en.png)
 
 ## Create your first schedule
 
@@ -45,6 +45,15 @@ These screenshots use demo schedules. Select an image to view it at full size.
 | Home · Service status and next run | Timeline · Next 24 hours |
 | --- | --- |
 | [![Home · Service status and next run](docs/images/home-en.png)](docs/images/home-en.png) | [![Timeline · Next 24 hours](docs/images/timeline-en.png)](docs/images/timeline-en.png) |
+
+<details>
+<summary>What happens after recovery or when you resume</summary>
+
+| Storage protection and recovery | Power actions and display warnings |
+| --- | --- |
+| [![Pause options during storage recovery](docs/images/storage-protected-en.png)](docs/images/storage-protected-en.png) | [![Resume warning summary](docs/images/resume-warning-en.png)](docs/images/resume-warning-en.png) |
+
+</details>
 
 <details>
 <summary>Timed pauses, skips, holidays and matching another PC</summary>

@@ -234,6 +234,25 @@ function Get-WatRunSummary([object[]]$Runs,[string]$Role,[double]$ElapsedMinutes
         CpuMsP50=(Get-WatPercentile $cpu 0.5); CpuMsP95=(Get-WatPercentile $cpu 0.95)
     }
 }
+# A crashed health task may have no self-report. Use the same matched runs for the summary and smoke.
+function Get-WatHealthCheck([object[]]$Runs,[datetime]$Settled,[double]$ElapsedMinutes,[int]$Minutes,[int]$MaxHealthCpuMs){
+    $tasks=@($Runs | Where-Object Role -eq 'Health')
+    $stats=Get-WatRunSummary $tasks 'Health' $ElapsedMinutes
+    $source=if(!$stats.Runs){'none'}elseif(!$stats.SelfReported){'process watch'}elseif(!$stats.ObservedOnly){'self-report'}else{'mixed'}
+    # Only the exit check exempts tasks that started during a requested restart.
+    $errors=@($tasks | Where-Object {$_.Exit -ne 0 -and (ConvertTo-WatUtc $_.StartedUtc) -ge $Settled}).Count
+    $peaks=@(foreach($task in $tasks){if($null -ne $task.PeakWorkingSetMiB -and $task.PeakWorkingSetMiB -ne ''){[double]$task.PeakWorkingSetMiB}})
+    [pscustomobject]@{
+        ByRole=$stats; Source=$source; NonZeroExits=$errors
+        WallMsP95=(Get-WatPercentile @(foreach($task in $tasks){$task.WallMs}) 0.95)
+        PeakWorkingSetMiBMax=$(if($peaks.Count){($peaks | Measure-Object -Maximum).Maximum})
+        Failures=@(
+            if($Minutes -ge 2 -and !$stats.Runs){'no health task run observed'}
+            if($errors){'health task reported a non-zero exit'}
+            if($null -ne $stats.CpuMsP95 -and $stats.CpuMsP95 -gt $MaxHealthCpuMs){"health CPU p95 $($stats.CpuMsP95) ms"}
+        )
+    }
+}
 # Reads the copies in the output folder, so the summary and the saved files always agree.
 function Read-WatCsv([string]$name,[int]$skip){
     $file=Join-Path $Output $name
@@ -301,7 +320,7 @@ try{
     }
     $svcId=[int](Get-CimInstance -ClassName Win32_Service -Filter "Name='WinAutoTask'").ProcessId
     $sampleId=$svcId
-    $responsiveUtc=[datetime]::UtcNow.AddSeconds(5)
+    $responsiveUtc=if($Restart){[datetime]::UtcNow.AddSeconds(5)}else{[datetime]::MinValue}
     $first=$null
     $warmupSeconds=if($Restart -and $Minutes -ge 2){60}else{0}
     $baselineAt=[datetime]::UtcNow.AddSeconds($warmupSeconds)
@@ -390,25 +409,15 @@ $runs | Export-Csv -LiteralPath (Join-Path $Output 'runs.csv') -Encoding UTF8
 $short | Export-Csv -LiteralPath (Join-Path $Output 'short-lived.csv') -Encoding UTF8
 $samples | Export-Csv -LiteralPath (Join-Path $Output 'samples.csv') -Encoding UTF8
 
-$healthCpu=@($health | ForEach-Object {[double]$_.cpu_ms})
-$healthSource='self-report'
-if($healthCpu.Count -eq 0){$healthCpu=@($short | Where-Object Role -eq 'Health' | ForEach-Object {[double]$_.CpuMs}); $healthSource='process watch'}
-if($healthCpu.Count -eq 0){$healthSource='none'}
-# Runs that overlap a requested restart may legitimately report a missed pipe call. Only settled runs count.
-$settled=$responsiveUtc
-$healthExits=@($health | Where-Object {
-    $ended=[datetime]::Parse($_.utc,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind)
-    $ended.AddMilliseconds(-[double]$_.wall_ms) -ge $settled
-} | ForEach-Object {[int]$_.exit}) +
-    @(if(-not $health){$short | Where-Object {$_.Role -eq 'Health' -and [datetime]::Parse($_.Utc,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind) -ge $settled} | ForEach-Object {[int]$_.Exit}})
-$roles=@('Health','Reconcile','Display') + @($runs | ForEach-Object {$_.Role} | Where-Object {$_ -notin 'Health','Reconcile','Display','Probe','Service'} | Sort-Object -Unique)
-$byRole=@($roles | ForEach-Object {Get-WatRunSummary $runs $_ $observedMinutes})
+$healthCheck=Get-WatHealthCheck $runs $responsiveUtc $observedMinutes $Minutes $MaxHealthCpuMs
+$roles=@('Reconcile','Display') + @($runs | ForEach-Object {$_.Role} | Where-Object {$_ -notin 'Health','Reconcile','Display','Probe','Service'} | Sort-Object -Unique)
+$byRole=@($healthCheck.ByRole) + @($roles | ForEach-Object {Get-WatRunSummary $runs $_ $observedMinutes})
 $reconcile=$byRole | Where-Object Role -eq 'Reconcile'
 $residents=@('Agent','Desktop' | ForEach-Object {Get-WatResidentSummary $samples.ToArray() $_})
 $elapsedMin=$null; $svcCpuPerMin=$null
 if($first -and $last){
     $elapsedMin=([datetime]$last.Utc-[datetime]$first.Utc).TotalMinutes
-    if($elapsedMin -gt 0){$svcCpuPerMin=[math]::Round(($last.CpuMs-$first.CpuMs)/$elapsedMin,1)}
+    if($elapsedMin -gt 0){$svcCpuPerMin=($last.CpuMs-$first.CpuMs)/$elapsedMin}
 }
 $lastCounter=$counters | Select-Object -Last 1
 $readyRow=$counters | Where-Object event -eq 'ready' | Select-Object -Last 1
@@ -420,15 +429,15 @@ $summary=[ordered]@{
     WarmupSeconds=$warmupSeconds
     StartToRunningMs=$runningMs; StartToResponsiveMs=$startupMs
     ServiceReadyMs=$(if($readyRow){[long]$readyRow.ready_ms}else{$null})
-    ServiceCpuMsPerMinute=$svcCpuPerMin
+    ServiceCpuMsPerMinute=$(if($null -ne $svcCpuPerMin){[math]::Round($svcCpuPerMin,1)})
     ServicePrivateMiB=@($(if($first){$first.PrivateMiB}),$(if($last){$last.PrivateMiB}))
     ServiceHandles=@($(if($first){$first.Handles}),$(if($last){$last.Handles}))
     ServiceThreads=@($(if($first){$first.Threads}),$(if($last){$last.Threads}))
-    HealthRuns=$healthCpu.Count; HealthSource=$healthSource
-    HealthNonZeroExits=@($healthExits | Where-Object {$_ -ne 0}).Count
-    HealthCpuMsP50=(Get-WatPercentile $healthCpu 0.5); HealthCpuMsP95=(Get-WatPercentile $healthCpu 0.95)
-    HealthWallMsP95=(Get-WatPercentile @($health | ForEach-Object {[double]$_.wall_ms}) 0.95)
-    HealthPeakWorkingSetMiBMax=$(if($health){(@($health | ForEach-Object {[double]$_.peak_ws_mib}) | Measure-Object -Maximum).Maximum}else{$null})
+    HealthRuns=$healthCheck.ByRole.Runs; HealthSource=$healthCheck.Source
+    HealthNonZeroExits=$healthCheck.NonZeroExits
+    HealthCpuMsP50=$healthCheck.ByRole.CpuMsP50; HealthCpuMsP95=$healthCheck.ByRole.CpuMsP95
+    HealthWallMsP95=$healthCheck.WallMsP95
+    HealthPeakWorkingSetMiBMax=$healthCheck.PeakWorkingSetMiBMax
     ReconcileRuns=$reconcile.Runs
     ReconcileCpuMsTotal=$reconcile.CpuMsTotal
     ObservedMinutes=[math]::Round($observedMinutes,2)
@@ -451,10 +460,8 @@ $failures=New-Object Collections.Generic.List[string]
 if($Smoke){
     if($svcId -le 0 -or $endId -ne $svcId){$failures.Add('service process changed or stopped during the run')}
     if($Restart -and ($startupMs -eq $null -or $startupMs -gt $MaxStartupSeconds*1000)){$failures.Add('service not responsive within ' + $MaxStartupSeconds + ' s')}
-    if($Minutes -ge 2 -and $healthCpu.Count -lt 1){$failures.Add('no health task run observed')}
-    if($summary.HealthNonZeroExits -gt 0){$failures.Add('health task reported a non-zero exit')}
-    if($svcCpuPerMin -eq $null -or $svcCpuPerMin -gt $MaxServiceCpuMsPerMinute){$failures.Add('service idle CPU ' + $svcCpuPerMin + ' ms/min')}
-    if($summary.HealthCpuMsP95 -ne $null -and $summary.HealthCpuMsP95 -gt $MaxHealthCpuMs){$failures.Add('health CPU p95 ' + $summary.HealthCpuMsP95 + ' ms')}
+    foreach($failure in $healthCheck.Failures){$failures.Add($failure)}
+    if($null -eq $svcCpuPerMin -or $svcCpuPerMin -gt $MaxServiceCpuMsPerMinute){$failures.Add('service idle CPU ' + $summary.ServiceCpuMsPerMinute + ' ms/min')}
     if($first -and $last -and ($last.Handles-$first.Handles) -gt $MaxHandleGrowth){$failures.Add('service handle growth ' + ($last.Handles-$first.Handles))}
     if($Restart -and -not $counters){$failures.Add('service counters missing')}
     if($Minutes -ge 2 -and $health.Count -ge 2 -and !$short.Count -and !$matchedStarts){

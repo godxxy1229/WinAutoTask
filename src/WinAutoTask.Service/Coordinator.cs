@@ -54,6 +54,7 @@ public sealed partial class Coordinator : IAsyncDisposable
     }
     Task<Registration>? sync;
     Task? backup;
+    long nextPublishRetry;
     bool backupReserved;
     bool repeatSync;
     const int RegistrationIntervalMinutes = 15;
@@ -78,6 +79,7 @@ public sealed partial class Coordinator : IAsyncDisposable
         this.awake = awake ?? (() => clock.GetUtcNow().ToUnixTimeMilliseconds());
         started = Now;
         Anchor(started);
+        idleBoundary = (lastUptime, ClockGap, State.Rules.Length == 0);
         ObserveStart();
         restricted=store.Limited;
         fault=store.Unavailable;
@@ -131,7 +133,7 @@ public sealed partial class Coordinator : IAsyncDisposable
         if(transient)list.Add("저장소 응답 대기");
         if (fault) list.Add("저장소 이상 · 전체 실행 차단");
         if (store.Uncertain) list.Add("중지 기록 불일치 · 운영자 확인 필요");
-        if (maintenanceFailed) list.Add("백업 실패 · 저장소 확인");
+        if (maintenanceFailed || store.PublicationFailed) list.Add("백업 실패 · 저장소 확인");
         if (highWater != null) list.Add(ClockIssue);
         if (pending.Values.Any(j => j.Canceled)) list.Add("진행 중인 작업 취소 확인 필요");
         if (State.Paused && Online && agentGeneration != State.Generation) list.Add("트레이 중지 응답 대기 중");
@@ -261,16 +263,19 @@ public sealed partial class Coordinator : IAsyncDisposable
             edit = CheckEdit(req, before);
         }
         Task task;
+        Task<Store.SnapshotDraft>? staging = null;
         lock (gate)
         {
             if (edit != null)
             {
                 if (replies.TryGetValue(req.RequestId, out var cached)) return new(cached.Error);
                 if (!ReferenceEquals(State, edit.Before)) return new("설정이 변경됐습니다. 새로 고친 뒤 다시 시도하세요.");
-                if (req.Op == Operation.Settings) return HandleCore(req, peer, edit);
+                if (req.Op == Operation.Settings && req.Rules == null) return HandleCore(req, peer, edit);
             }
             Schedule[]? protectedRules = null;
-            if (req.Op == Operation.Save)
+            // Legacy clients can combine the recovery preference and an explicit
+            // rule set. Give any bulk removal the same protection as a Save.
+            if (req.Op is Operation.Save or Operation.Settings)
             {
                 var removed = Removed(req);
                 if (removed.Length < 2) return HandleCore(req, peer, edit);
@@ -285,19 +290,37 @@ public sealed partial class Coordinator : IAsyncDisposable
             {
                 if (edit!.Error != null) return new(edit.Error);
                 if (CheckReplacement(req) is { } error) return new(error);
+                // Older clients can send a settings-only import as a replacement,
+                // including a different display order. Keep the current list and backup.
+                if (edit.Rules.Length == State.Rules.Length && edit.Rules.ToHashSet().SetEquals(State.Rules))
+                    return HandleCore(req with { Op = Operation.Settings, Rules = null, RecoverMonitor = null }, peer,
+                        edit with { Rules = State.Rules });
             }
             if (highWater != null) return new(ClockIssue);
             if (fault || transient || backupReserved || backup is { IsCompleted: false }) return new("저장소 확인 또는 백업 진행 중");
-            task = backup = store.BackupAsync(Now, protectedRules: protectedRules);
+            if (req.Op != Operation.Backup) staging = store.StageAsync(Now, protectedRules);
+            task = backup = staging ?? store.BackupAsync(Now);
             backupReserved = true;
         }
         // Reserve the single backup through the commit, even if a tick observes
         // the completed copy first. Never block the scheduler while waiting on disk.
         try
         {
-            try { if (!task.Wait(TimeSpan.FromSeconds(8))) return new("백업 진행 중 · 나중에 확인하세요."); }
+            try
+            {
+                if (!task.Wait(TimeSpan.FromSeconds(8)))
+                {
+                    if (staging != null)
+                        _ = staging.ContinueWith(t => t.Result.Dispose(), CancellationToken.None,
+                            TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
+                    return new("백업 진행 중 · 나중에 확인하세요.");
+                }
+            }
             catch { return new("백업 실패 · 저장소 확인"); }
-            return req.Op == Operation.Backup ? new() : HandleCore(req, peer, edit, prepared: true);
+            if (staging == null) return new();
+            using var draft = staging.Result;
+            try { return HandleCore(req, peer, edit, draft); }
+            finally { store.PublishCommitted(draft); }
         }
         finally
         {
@@ -309,9 +332,13 @@ public sealed partial class Coordinator : IAsyncDisposable
         }
     }
 
-    Response HandleCore(Request req, Peer peer, CheckedEdit? edit = null, bool prepared = false)
+    Response HandleCore(Request req, Peer peer, CheckedEdit? edit = null, Store.SnapshotDraft? prepared = null)
     {
         long arrived = awake();
+        // Session handling holds the coordinator lock only while accessing state.
+        // A slow Windows console lookup must not stall an operator's pause.
+        if (req.Op is Operation.Pulse or Operation.Report or Operation.Confirm)
+            return TimedSession(req, peer, arrived);
         lock (gate)
         {
             var now = Now;
@@ -325,24 +352,31 @@ public sealed partial class Coordinator : IAsyncDisposable
                     issues = issues.Contains("Windows 예약 대조 중")
                         ? issues.Length == 1 ? ["Windows 예약 대조 중"] : ["Windows 예약 대조 중", "운영자 확인 필요"]
                         : ["운영자 확인 필요"];
+                bool readable = !fault && !transient;
+                bool hasMore = false;
+                var history = readable ? store.HistoryPage(req.Page, req.Filter, now, req.AttentionOnly, out hasMore) : [];
+                var metrics = Metrics(peer.Operator);
                 return new(View: new(state, started, now, demo, peer.Operator, Online,
                     issues,
-                    fault||transient?[]:store.History(req.Page, req.Filter, now, req.AttentionOnly), peer.Operator ? hardware ?? "" : "", registration.Count, active?.HotkeyError, highWater != null, Metrics(peer.Operator),
+                    history, peer.Operator ? hardware ?? "" : "", registration.Count, active?.HotkeyError, highWater != null, metrics,
                     fault || transient ? null : store.Attention(now), fault || transient || !peer.Operator ? null : store.Edits(now),
                     ResumeWaitingSince: ResumeWaiting(now), LastAgentResponse: lastAgent == default ? null : lastAgent,
                     ResumeHoldReason: ResumeHoldReason(now), AgentLocked: Online && active!.Locked,
                     BeforeInstall: peer.Operator && !fault && !transient ? store.BeforeInstall : null,
-                    DataUnavailable: store.Unavailable));
-            }
-            if (req.Op is Operation.Pulse or Operation.Report or Operation.Confirm)
-            {
-                if (!peer.Agent || demo) return new("권한 없음");
-                if (req.Op == Operation.Pulse) CheckHeld(now, req.Session);
-                var response = TimedSession(req, peer, arrived);
-                if (req.Op == Operation.Pulse && response.Error == null && State is { Paused: true, Until: not null } &&
-                    !fault && !transient && !pauseRequested)
-                    store.ObserveTray(req.Version);
-                return response;
+                    DataUnavailable: store.Unavailable)
+                {
+                    PauseSavePending = pauseRequested,
+                    PendingResumeAt = fault || pauseRequested ? State.Until : null,
+                    RequestedResumeAt = pauseRequested ? requestedUntil : null,
+                    CanOverridePending = peer.Operator && pauseRequested && requestedUntil != null,
+                    AutoMonitorOnRecovery = fault && transient && restricted && !pauseRequested && !store.Unavailable &&
+                        (!State.Paused || State.Until != null),
+                    MonitorOnlyAfterResume = restricted && State.Until != null && !pauseRequested,
+                    HasMoreHistory = hasMore,
+                    HistoryTruncated = readable && store.AttentionTruncated(now),
+                    ClaimedSlots = readable ? store.FutureClaims(now, zone) : null,
+                    Storage = peer.Operator ? storageReport : null
+                });
             }
             if (!peer.Operator) return new("운영자 권한이 필요합니다.");
             // A storage wait refuses the change, but an operator acted after the wake. Keep the displays as they are.
@@ -375,6 +409,7 @@ public sealed partial class Coordinator : IAsyncDisposable
             changing = true;
             string? error;
             try { error = Change(req, now, prepared, edit); }
+            catch (Store.ExpiredEdit) { error = "예정 시각이 지났습니다. 일정을 다시 확인하세요."; }
             catch (Microsoft.Data.Sqlite.SqliteException e) when (e.SqliteErrorCode == 5) { throw; }
             catch { changing = false; throw; }
             changing = false;
@@ -391,14 +426,24 @@ public sealed partial class Coordinator : IAsyncDisposable
         store.MarkPaused();
     }
     string ClockIssue => store.ClockReview ? "시스템 시각 변경 · 운영자 확인 필요" : "시계 역행 · 기존 시각까지 대기";
-    void ObserveRollback(DateTimeOffset now, bool recovering = false)
+    void ObserveRollback(DateTimeOffset now, long? up = null, bool recovering = false)
     {
-        if (highWater != null || fault && !recovering || store.Unavailable) return;
-        // Uptime includes sleep. A leap unmatched by elapsed boot time must not
-        // expire backups, archive slots or dispatch a future day's work.
-        var leap = (now - clockSample).TotalMilliseconds - (uptime() - lastUptime);
-        if (leap >= 300_000 && now > clockSample) store.RequireClockReview();
-        else if (now >= clockSample.AddSeconds(-2)) return;
+        if (store.ClockReview || store.Unavailable) return;
+        // A rollback freezes the trusted sample. After a restart the checkpoint
+        // can still be ahead of our first reading. Allow a return to that mark,
+        // but check the overshoot against elapsed uptime (including sleep).
+        var trusted = highWater ?? clockSample;
+        long elapsed = Math.Max(0, (up ?? uptime()) - lastUptime);
+        if ((now - trusted).TotalMilliseconds - elapsed >= 300_000) reviewPending = true;
+        if (!recovering && (fault || transient)) return;
+        if (reviewPending)
+        {
+            // A busy write must not lose the decision if the clock changes again.
+            store.RequireClockReview();
+            reviewPending = false;
+            if (highWater != null) { NotifyAgent(); return; }
+        }
+        else if (highWater != null || now >= clockSample.AddSeconds(-2)) return;
         highWater = clockSample;
         DropRecovery();
         if (!store.ClockReview) store.Cursor(clockSample);
@@ -411,12 +456,12 @@ public sealed partial class Coordinator : IAsyncDisposable
         notices.Clear();
         Reconcile();
     }
-    string? Change(Request req, DateTimeOffset now, bool protectedChange = false, CheckedEdit? edit = null)
+    string? Change(Request req, DateTimeOffset now, Store.SnapshotDraft? prepared = null, CheckedEdit? edit = null)
     {
         // Keep both clocks paired with the change's start, even if saving or canceling work blocks.
         // The next tick must still see any sleep or wall-clock jump during the change.
         long run = awake(), up = uptime();
-        ObserveRollback(now);
+        ObserveRollback(now, up);
         State next = State;
         switch (req.Op)
         {
@@ -424,7 +469,7 @@ public sealed partial class Coordinator : IAsyncDisposable
                 if(highWater==null)return "시각 확인이 필요하지 않습니다.";
                 RequestPause(null);
                 if (now > highWater.Value) Missed(highWater.Value, now, "서비스 또는 시계 공백");
-                store.ResetClock(now);
+                store.ResetClock(now, up);
                 highWater=null;Anchor(now, run, up);
                 if (started > now) started = now;
                 zoneCheck=default;
@@ -439,6 +484,7 @@ public sealed partial class Coordinator : IAsyncDisposable
                 next = State with { Paused = true, Until = req.Until };
                 break;
             case Operation.Resume:
+                if (req.Until <= now) return "예정 시각이 지났습니다. 일정을 다시 확인하세요.";
                 if (highWater != null) return ClockIssue;
                 if (pending.Values.Any(j => j.Canceled)) return "진행 중인 작업을 확인하세요.";
                 next = State with { Paused = false, Until = null };
@@ -447,7 +493,7 @@ public sealed partial class Coordinator : IAsyncDisposable
             case Operation.Settings:
             case Operation.Replace:
                 if (req.Op == Operation.Replace && CheckReplacement(req) is { } problem) return problem;
-                if (req.Op is Operation.Save or Operation.Replace && req.Until <= now) return "예정 시각이 지났습니다. 일정을 다시 확인하세요.";
+                if (req.Until <= now) return "예정 시각이 지났습니다. 일정을 다시 확인하세요.";
                 if (edit == null) return "설정이 변경됐습니다. 새로 고친 뒤 다시 시도하세요.";
                 if (edit.Error != null) return edit.Error;
                 var rules = edit.Rules;
@@ -455,7 +501,7 @@ public sealed partial class Coordinator : IAsyncDisposable
                 if (restricted && (!State.Paused || State.Until != null) &&
                     rules.Any(r => r.Enabled && r.Calendar && r.Monitor && !State.Rules.Contains(r)))
                     return "복구 후 모니터 예약만 실행";
-                if (req.Op is Operation.Save or Operation.Replace && req.Until <= Now) return "예정 시각이 지났습니다. 일정을 다시 확인하세요.";
+                if (req.Until <= Now) return "예정 시각이 지났습니다. 일정을 다시 확인하세요.";
                 next = State with { Rules = rules, Settings = prefs,
                     RecoverMonitor = req.Op == Operation.Settings ? req.RecoverMonitor ?? State.RecoverMonitor : State.RecoverMonitor };
                 break;
@@ -493,6 +539,7 @@ public sealed partial class Coordinator : IAsyncDisposable
             if (next.Paused || State.Paused)
             {
                 if (now > cursor) Missed(cursor, now, "전체 일시 중지");
+                RetireConditions(now, up, "전체 일시 중지");
             }
             else ProcessSlots(now, run, up, StillApplies);
         }
@@ -500,16 +547,19 @@ public sealed partial class Coordinator : IAsyncDisposable
             || pending.Values.Any(j => !StillApplies(j.O.Rule));
         next = next with { Generation = State.Generation + (reset ? 1 : 0) };
         var priorRules = State.Rules;
-        if (!store.Save(next, now, protectedChange, waitForTray: reset && active != null)) return "저장소 응답 대기";
+        Func<bool>? expired = req.Op is Operation.Save or Operation.Settings or Operation.Replace or Operation.Resume && req.Until.HasValue
+            ? () => req.Until <= Now : null;
+        if (!store.CommitEdit(next, now, reset && active != null, prepared, expired)) return "저장소 응답 대기";
         pauseRequested = false;
         requestedUntil = null;
-        if (protectedChange) nextMaintenance = now.AddDays(1);
+        if (prepared != null) nextMaintenance = now.AddDays(1);
         if(req.Op==Operation.Resume && restricted && req.Version>=0){store.Unrestrict();restricted=false;}
         Audit.Log(req.Op + " rev=" + State.Version + " count=" + State.Rules.Length);
         if (reset)
         {
             foreach (var (token, j) in pending.ToArray())
             {
+                if (CanKeepNotice(req.Op, j)) continue;
                 j.Cancel.Cancel();
                 if (j.Sent || j.Work != null) j.Canceled = true;
                 else Complete(token, Result.Skip("변경 또는 중지됨"));
@@ -558,6 +608,9 @@ public sealed partial class Coordinator : IAsyncDisposable
             CheckBackground(now);
             if (fault || transient)
             {
+                // Remember a leap even if the clock is corrected before the
+                // next permitted probe. Do not write during the backoff.
+                ObserveRollback(now, up);
                 if (!TryRecover()) return;
                 // Its writes can be slow. Go on from the current time so that delay is not taken for a clock gap.
                 now = Now;
@@ -565,11 +618,12 @@ public sealed partial class Coordinator : IAsyncDisposable
                 up = uptime();
                 ObserveWake(now, monotonic, up);
             }
-            ObserveRollback(now);
+            ObserveRollback(now, up);
             if (highWater is { } mark)
             {
                 if (store.ClockReview || now < mark) return;
                 if (now > mark) Missed(mark, now, "서비스 또는 시계 공백");
+                RetireConditions(now, up, State.Paused ? "전체 일시 중지" : ClockGap);
                 highWater = null; Anchor(now, monotonic, up); Rebuild(); Reconcile();
             }
             if (now >= zoneCheck)
@@ -587,7 +641,7 @@ public sealed partial class Coordinator : IAsyncDisposable
                 }
                 zoneCheck = now.AddMinutes(1);
             }
-            if (highWater == null && State.Paused && State.Until <= now && !store.Uncertain &&
+            if (highWater == null && State.Paused && !pauseRequested && State.Until <= now && !store.Uncertain &&
                 registration.Errors.Length == 0 && !pending.Values.Any(j => j.Canceled) && !AwaitingAgent)
                 Change(new(Operation.Resume), now);
             bool hadSlots = ProcessSlots(now, monotonic, up);
@@ -601,7 +655,14 @@ public sealed partial class Coordinator : IAsyncDisposable
             // Changes, due slots and controlled shutdown still persist the cursor.
             var interval = State.Paused && State.Until == null ? TimeSpan.FromMinutes(5) : TimeSpan.FromSeconds(30);
             if (store.Checkpoint == null || now - store.Checkpoint >= interval || hadSlots) store.Cursor(now);
-            if (now >= nextMaintenance && !backupReserved && backup == null && highWater == null &&
+            if (store.PublicationFailed && !backupReserved && backup == null && monotonic >= nextPublishRetry)
+            {
+                // Revalidate and publish the committed stage. A new maintenance
+                // snapshot must not displace it while the destination is locked.
+                nextPublishRetry = monotonic + 60_000;
+                backup = store.RetryPublicationAsync();
+            }
+            else if (!store.PublicationFailed && now >= nextMaintenance && !backupReserved && backup == null && highWater == null &&
                 !ProtectedSnapshot(now) && !DeferMaintenance(now, monotonic))
             {
                 backup = store.BackupAsync(now, true);

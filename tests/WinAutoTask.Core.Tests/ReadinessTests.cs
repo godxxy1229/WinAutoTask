@@ -51,12 +51,27 @@ public sealed class ReadinessTests
             Assert.Equal(RunBlock.Locked, Of(rule, agent: true, locked: true, verified: Device));
             Assert.Equal(RunBlock.None, Of(rule, agent: true));
         }
-        // Idle time is reported while locked, so only the action decides there.
-        var idle = Rule(ActionKind.SyncTime) with { Trigger = Trigger.Idle };
-        Assert.Equal(RunBlock.Tray, Of(idle));
-        Assert.Equal(RunBlock.None, Of(idle, agent: true, locked: true));
         // A lock flag without a connected tray is an old value.
         Assert.Equal(RunBlock.Tray, Of(Rule(ActionKind.Notice), locked: true));
+    }
+
+    [Theory]
+    [InlineData(ActionKind.SyncTime)]
+    [InlineData(ActionKind.Shutdown)]
+    [InlineData(ActionKind.MonitorOn)]
+    public void OnlyIdleNeedsAnUnlockedTrayForOtherwiseUnattendedWork(ActionKind action)
+    {
+        var idle = Rule(action) with { Trigger = Trigger.Idle };
+        Assert.Equal(RunBlock.Tray, Of(idle, verified: Device));
+        Assert.Equal(RunBlock.Locked, Of(idle, agent: true, locked: true, verified: Device));
+        Assert.Equal(RunBlock.None, Of(idle, agent: true, verified: Device));
+        Assert.True(DisplayReadiness.SkipsWhileLocked(idle, [Device], Device));
+
+        var boot = idle with { Trigger = Trigger.AfterBoot };
+        Assert.Equal(RunBlock.None, Of(boot, verified: Device));
+        Assert.Equal(RunBlock.None, Of(boot, agent: true, locked: true, verified: Device));
+        Assert.Equal(RunBlock.None, Of(boot, agent: true, verified: Device));
+        Assert.False(DisplayReadiness.SkipsWhileLocked(boot, [Device], Device));
     }
 
     [Fact]

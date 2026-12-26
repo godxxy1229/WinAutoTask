@@ -16,6 +16,17 @@ public sealed partial class Store
         ") AND NOT (slot LIKE 'display/%' AND reason IN ('unverified','keep_display'))) " +
         "OR (status=3 AND reason NOT IN ('panel','wake','power_sent','submitted','notice'))";
 
+    // Remember only the time of the newest trimmed row. Moving rows to the archive
+    // must not change a partial 24-hour incident summary into an all-clear.
+    internal bool AttentionTruncated(DateTimeOffset now)
+    {
+        long cutoff = now.AddDays(-1).ToUnixTimeMilliseconds();
+        return Scalar("""
+            SELECT 1 WHERE CAST((SELECT v FROM meta WHERE k='trimmed-through') AS INTEGER)>=$p0
+            OR EXISTS (SELECT 1 FROM runs WHERE status>=0 AND at>=$p0 ORDER BY at DESC,rowid DESC LIMIT 1 OFFSET $p1)
+            """, cutoff, HistoryLimit) != null;
+    }
+
     public Incidents Attention(DateTimeOffset now)
     {
         using var cmd = Command($"""

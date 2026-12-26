@@ -14,7 +14,21 @@ Download the installer and `SHA256SUMS` from the same release. Compare the publi
 
 To explore safely, run `WinAutoTask.Desktop.exe --demo` from the installation folder. Keep the window open during simulation. The examples below use isolated schedules with simulated outcomes. Device, input and power commands are never sent in demo mode.
 
-## Using beta.26
+## Using beta.29
+
+| What you see | What to do |
+| --- | --- |
+| [Storage protection](images/storage-protected-en.png) | Display schedules may start again when storage recovers. To prevent that, choose **Keep paused** and check whether the pause was saved. |
+| Pending pause | Compare the previous saved end with the new requested end. Checking again only reads the status. Choose an indefinite pause to cancel a pending timed request. |
+| [Resume](images/resume-warning-en.png) | Review the counts of power actions and displays without automatic on times. Use Tab to focus a long message, the arrow keys or Page Down to read it and Esc to cancel. A change to the first run or power actions within ten minutes prompts a new review. |
+| [Display off held during import](images/import-repair-en.png) | Compare **both dates and times** for turning the display off and back on. If an earlier start is available, check the proposed change and choose it explicitly. When in doubt, leave the off schedule disabled and review it separately. |
+| Next time unknown | Some prior occurrences could not be checked. Treat the list as partial. Pause automation and verify the system clock and both schedules for the affected display. |
+
+- **Schedule controls** exclude consumed times and runs blocked by the startup delay when skipping an occurrence or postponing display off. Clearing a skip on a disabled schedule keeps it disabled. Review holidays again after changing dates or targets.
+- **Import** retains program settings omitted from the file. Importing settings alone preserves schedule order and the protected backup. Replacement and multi-delete publish a verified backup only after the change commits. If that file is busy, the prior copy is retained and publication is retried.
+- **History** flags incomplete 24-hour summaries when the 500-entry limit intervenes. **Diagnostics** shows the database plus its write-ahead log, backup file size and the last backup duration measured by this service instance.
+
+### Common operating tasks
 
 - If [storage is unavailable](images/storage-unavailable-en.png), retry or open Diagnostics. Schedule creation and JSON export are blocked until the configuration can be read. A valid empty database still shows onboarding.
 - The schedule review buttons on Home clear filters. Check display approvals before resuming. [Practice](images/practice-result-en.png) only simulates the outcome.
@@ -179,6 +193,8 @@ Live data resides in `%ProgramData%\WinAutoTask\Data`. Demo data resides in `%LO
 | Previous version | One extra copy of existing data under `%ProgramData%\WinAutoTask\Backup\previous-<version>-<time>\Data`. Reinstalling the same version preserves this copy. |
 | App logs | Two 512 KiB service files, two 256 KiB agent files and two 256 KiB setup files. |
 
+When version metadata is damaged or locked, unresolved rollback copies are retained separately. The count may temporarily exceed the limits above. If recovery requires review, preserve the copies, close any open backup files and check the setup log and previous version. File times alone cannot identify the right copy.
+
 A manual backup in Diagnostics verifies a database copy before replacing the previous snapshot. It includes schedules, preferences, execution records and duplicate prevention data. External programs, WAV files, Windows settings and personal documents are excluded. Restoring while paused replaces schedules, preferences and history, clears hardware approvals and keeps automation paused until explicit review and resume.
 
 Export JSON from your previous version before upgrading. Older builds may be unable to open a database or file with new options or date exceptions. Review the local display recovery choice after restoring. SQLite reuses free space, so disk usage may not shrink immediately.
@@ -230,10 +246,10 @@ $arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().
 ./scripts/Test-RuntimeCheck.ps1 -Arch $arch
 ./scripts/Build.ps1 -Arch $arch
 ./scripts/Test-Package.ps1 -Arch $arch
-./scripts/Test-Transport.ps1 -AppDirectory "artifacts/beta26/$arch/Offline/app" -Schedules 9 -Requests 100000 -TraceGc
+./scripts/Test-Transport.ps1 -AppDirectory "artifacts/beta29/$arch/Offline/app" -Schedules 9 -Requests 100000 -TraceGc
 ```
 
-The build uses locked NuGet dependencies, runs tests, and places both installers in `artifacts/beta26/<arch>/release`. For another run choose a new directory with `-Output artifacts/trial2` for build and package tests.
+The build uses locked NuGet dependencies, runs tests, and places both installers in `artifacts/beta29/<arch>/release`. For another run choose a new directory with `-Output artifacts/trial2` for build and package tests.
 
 - To check **data migration** with a previous service build, run `./scripts/Test-SandboxUpgrade.ps1 -PreviousApp artifacts/beta8/Offline/app`. Each version opens the same disposable database, isolated from your installation.
 - To measure **low load**, replace `-Requests 100000 -TraceGc` above with `-Requests 1 -ObserveSeconds 360`. The test reads the paused demo service every six seconds and checks for its first automatic backup.

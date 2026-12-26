@@ -107,7 +107,12 @@ public partial class MainWindow
 
     void CardMenu(FrameworkElement target, PlacementMode placement)
     {
-        if (!CanEdit || target.DataContext is not RuleRow row) return;
+        if (BuildCardMenu(target, placement) is { } menu) menu.IsOpen = true;
+    }
+
+    internal ContextMenu? BuildCardMenu(FrameworkElement target, PlacementMode placement)
+    {
+        if (!CanEdit || target.DataContext is not RuleRow row) return null;
         var menu = new ContextMenu { PlacementTarget = target, Placement = placement };
         void Add(string text, Action action)
         {
@@ -120,12 +125,12 @@ public partial class MainWindow
         }
         Add(T("편집"), () => Edit(row.Rule, false));
         Add(T("복제"), () => Edit(row.Rule, true));
-        if (row.Rule is { Enabled: true, Calendar: true })
+        if (CanManageSkip(row.Rule, model?.Now))
         {
             menu.Items.Add(new Separator());
             if (row.Rule.SkipUntil > model?.Now) Add(T("건너뛰기 취소"), () => ClearSkip(row.Rule));
             else Add(T("이번 실행만 건너뛰기"), () => QuickSkip(row.Rule));
-            Add(T("오늘 또는 지정 시각까지…"), () => SkipOptions(row.Rule));
+            if (row.Rule.Enabled) Add(T("오늘 또는 지정 시각까지…"), () => SkipOptions(row.Rule));
             menu.Items.Add(new Separator());
         }
         Add(T("삭제"), () => DeleteSchedules([row.Rule]));
@@ -134,7 +139,7 @@ public partial class MainWindow
             menu.Items.Add(new Separator());
             menu.Items.Add(new MenuItem { Header = row.LastChange, IsEnabled = false, FontSize = 12 });
         }
-        menu.IsOpen = true;
+        return menu;
     }
 
     void RevealCard(RuleRow row, bool focus = false)

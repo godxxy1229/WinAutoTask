@@ -33,14 +33,13 @@ public static class Readiness
     public static bool NeedsSession(ActionKind action) => action is ActionKind.Keys or ActionKind.Click or ActionKind.LogOff
         or ActionKind.Notice or ActionKind.Sound or ActionKind.Volume or ActionKind.Launch or ActionKind.RestartApp or ActionKind.CloseApp;
 
-    /// <summary>True when the run needs the signed-in tray whatever the device approval says.</summary>
-    public static bool UsesTray(Schedule rule) => rule.Trigger == Trigger.Idle || UsesUnlockedTray(rule);
-    // Idle time is still reported while locked. Key presses, power prompts and session actions are not handled there.
-    internal static bool UsesUnlockedTray(Schedule rule) => rule.Trigger == Trigger.Hotkey || rule.Power && rule.Warn || NeedsSession(rule.Action);
+    /// <summary>Needs an unlocked tray regardless of device approval. Locked pulses have no idle sample.</summary>
+    public static bool UsesTray(Schedule rule) => rule.Trigger is Trigger.Idle or Trigger.Hotkey ||
+        rule.Power && rule.Warn || NeedsSession(rule.Action);
 
     /// <summary>After a recovery only calendar display schedules run until an operator returns to normal.</summary>
     public static bool Eligible(Schedule rule, Snapshot view) =>
-        view.Diagnostics?.Mode != "MonitorOnly" || rule.Calendar && rule.Monitor;
+        !view.MonitorOnlyAfterResume && view.Diagnostics?.Mode != "MonitorOnly" || rule.Calendar && rule.Monitor;
 
     public static RunBlock Of(Schedule rule, Snapshot view)
     {
@@ -51,7 +50,7 @@ public static class Readiness
         bool locked = view.AgentOnline && view.AgentLocked;
         if (view.AgentOnline && !locked) return RunBlock.None;
         var block = locked ? RunBlock.Locked : RunBlock.Tray;
-        if (locked ? UsesUnlockedTray(rule) : UsesTray(rule)) return block;
+        if (UsesTray(rule)) return block;
         if (!rule.Monitor) return RunBlock.None;
         // A read-only view cannot tell whether a locked PC still runs display schedules, so it does not report a lock.
         if (!view.CanEdit) return locked ? RunBlock.None : RunBlock.TrayUnknown;
@@ -70,7 +69,7 @@ public static class Readiness
         foreach (var r in view.Data.Rules)
         {
             if (!r.Enabled || !Eligible(r, view) || Of(r, view) != block) continue;
-            var next = Planner.Next(r, from ?? view.Now, zone).Cast<Occurrence?>().FirstOrDefault();
+            var next = Planner.Available(view, r, from ?? view.Now, zone).Cast<Occurrence?>().FirstOrDefault();
             // A one-time schedule in the past stays enabled and needs nothing.
             if (r.Calendar && next == null) continue;
             count++;

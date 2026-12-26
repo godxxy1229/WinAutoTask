@@ -4,8 +4,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$PreviousApp,
-    [string]$CurrentApp='artifacts\beta26\x64\Offline\app',
-    [ValidateSet('0.2.0-beta.5','0.2.0-beta.8')][string]$PreviousVersion='0.2.0-beta.8'
+    [string]$CurrentApp='artifacts\beta29\x64\Offline\app',
+    [ValidateSet('0.2.0-beta.5','0.2.0-beta.8','0.2.0-beta.26')][string]$PreviousVersion='0.2.0-beta.8'
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -52,16 +52,16 @@ try {
         New-Fixture
         $null = Invoke-ScheduleRequest @{Op='Backup'}
     }
-    Invoke-TestEngine $CurrentApp '0.2.0-beta.26' {
+    Invoke-TestEngine $CurrentApp '0.2.0-beta.29' {
         Confirm-Fixture
         Restore-TestSnapshot
-        Write-Output "PASS $PreviousVersion profile opened and snapshot restored on beta.26"
+        Write-Output "PASS $PreviousVersion profile opened and snapshot restored on beta.29"
         Test-OperationsFixture -Create
     }
-    Invoke-TestEngine $CurrentApp '0.2.0-beta.26' {
+    Invoke-TestEngine $CurrentApp '0.2.0-beta.29' {
         Test-OperationsFixture
         Restore-TestSnapshot
-        Write-Output 'PASS beta.26 restart, migration and pre-replacement restore'
+        Write-Output 'PASS beta.29 restart, migration and pre-replacement restore'
     }
 } finally {
     $path = (Resolve-Path -LiteralPath $tempRoot.FullName).Path

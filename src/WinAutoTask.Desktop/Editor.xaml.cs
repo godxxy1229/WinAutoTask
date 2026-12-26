@@ -21,6 +21,9 @@ public partial class Editor : Window
     readonly bool demo;
     readonly bool old;
     readonly string? displayId;
+    readonly DateTimeOffset? readyAt;
+    readonly Snapshot? basis;
+    readonly Func<DateTimeOffset>? clock;
     readonly CheckBox[] checks = new CheckBox[7];
     bool updating = true;
     public Schedule? Saved { get; private set; }
@@ -41,7 +44,14 @@ public partial class Editor : Window
     /// <param name="enabling">Opened from a switch or bulk action to turn on a schedule that needs review. The schedule starts turned on and needs explicit confirmation.</param>
     /// <param name="displayId">Snapshot.DisplayId, used only to say whether unattended use is approved. Null when unknown.</param>
     public Editor(Schedule? r, State state, bool demo, bool enabling = false, string? displayId = null)
+        : this(r, state, demo, enabling, displayId, null) { }
+
+    internal Editor(Schedule? r, State state, bool demo, bool enabling, string? displayId,
+        DateTimeOffset? started, Func<DateTimeOffset>? clock = null, Snapshot? basis = null)
     {
+        this.basis = basis;
+        this.clock = clock;
+        readyAt = started?.AddSeconds(state.Settings.StartWait);
         this.state = state; this.demo = demo; this.displayId = displayId; old = r?.Revision > 0; this.enabling = enabling && r != null;
         // A copy is a new schedule. The mark of a running Home delay and a confirmed click position belong to the original.
         if (r?.Revision == 0) r = r with { Delay = null, PhysicalClick = false };
@@ -57,7 +67,7 @@ public partial class Editor : Window
         Title = this.enabling ? T("예약 켜기 확인") : old ? T("예약 편집") : T("새 예약");
         DemoBadge.Visibility = V(demo);
         EnableNotice.Visibility = V(this.enabling);
-        var t = DateTime.Now.AddMinutes(10);
+        var t = (clock?.Invoke().LocalDateTime ?? DateTime.Now).AddMinutes(10);
         source = r == null ? new Schedule { Name = Korean.ActionName(ActionKind.MonitorOff), Time = new TimeOnly(t.Hour, t.Minute), Enabled = true } :
             this.enabling ? r with { Enabled = true } : r;
         confirmedClick = source.PhysicalClick ? source.Value : null;
@@ -190,7 +200,7 @@ public partial class Editor : Window
     /// <summary>Lists screens once when the editor opens. Reading EDID sends nothing to a screen.</summary>
     void InitScreens()
     {
-        screens = Screens.Choices();
+        screens = Application.Current is App { OffscreenCheck: true } ? [] : Screens.Choices();
         var options = new List<ScreenOption> { new(null, T("모든 화면 (기본)")) };
         options.AddRange(screens.Select(s => new ScreenOption(s.Id, ScreenText(s))));
         // A saved screen that is not connected stays selected. It is never replaced by every screen.
@@ -331,9 +341,10 @@ public partial class Editor : Window
             Warn.Visibility = V(r.Power);
             Consent.Visibility = V(r.Enabled && Risk(r));
             if (!accept) Consent.IsChecked = false;
-            var now = DateTimeOffset.Now;
+            var now = clock?.Invoke() ?? DateTimeOffset.Now;
+            var after = ResumePreview.After(now, readyAt);
             var check = DisplayReadiness.Check(r, state.Rules, state.VerifiedDisplays, [.. screens.Select(s => s.Id)],
-                displayId, now, TimeZoneInfo.Local);
+                displayId, after, TimeZoneInfo.Local, basis);
             ScreenHint.Text = ScreenNotes(r, check, now);
             ScreenHint.SetResourceReference(TextBlock.ForegroundProperty, check.Held || check.NoWayOn ? "Alert" : "Muted");
             ScreenHint.Visibility = V(ScreenHint.Text.Length > 0);
@@ -355,17 +366,22 @@ public partial class Editor : Window
             if (r.Calendar && !ValidClock) error = T("시는 00~23, 분과 초는 00~59로 입력하세요.");
             ReviewSummary.Text = error == null ? r.Label + "   ·   " + r.When + (r.Dates.Length > 0 ? "   ·   " + DateSummary() : "") : r.Label;
             ShowReviewSummary();
-            var next = r.Calendar && error == null ? Planner.Next(r, now, TimeZoneInfo.Local, 3).ToArray() : [];
-            ShowPreview(r, now, next);
+            var next = r.Calendar && error == null ? Planner.Available(basis, r, now, TimeZoneInfo.Local, 3).ToArray() : [];
+            // Keep the raw slots for validation and for explaining date exceptions. A run in
+            // the service start delay is still a valid schedule, but cannot be the next run.
+            bool waiting = r.Enabled && next.Length > 0 && next[0].Due <= after;
+            var eligible = waiting ? Planner.Available(basis, r, after, TimeZoneInfo.Local, 3).ToArray() : next;
+            ShowPreview(r, now, eligible);
             ShowSkipped(r, now, next, error == null);
             if (error == null && r.Calendar && next.Length == 0 && r.Enabled) error = NoRunReason(r, now);
             // A picked but unadded exception date blocks saving. The preview still shows the list as it stands.
             if (error == null && r.Calendar && PendingDates) error = T("고른 날짜를 추가하거나 입력란을 비우세요.");
             Error.Text = error ?? "";
             Error.Visibility = V(error != null);
-            SoonNotice.Text = error == null ? SoonText(r, check, now, next) : "";
+            SoonNotice.Text = error != null ? "" : waiting ? EditPreview.StartWaitNotice(now, next[0].Due,
+                eligible.Length > 0 ? eligible[0].Due : null, readyAt!.Value) : SoonText(r, check, now, eligible);
             SoonNotice.Visibility = V(SoonNotice.Text.Length > 0);
-            AutomationProperties.SetHelpText(Save, (SoonNotice.Text + "\n" + ScreenHint.Text).Trim());
+            AutomationProperties.SetHelpText(Save, ((error ?? SoonNotice.Text) + "\n" + ScreenHint.Text).Trim());
             Save.IsEnabled = error == null && (Consent.Visibility != Visibility.Visible || Consent.IsChecked == true);
         }
         finally { updating = false; }

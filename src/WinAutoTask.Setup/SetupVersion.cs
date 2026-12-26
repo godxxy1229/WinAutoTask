@@ -13,7 +13,8 @@ public sealed class SetupVersion : IComparable<SetupVersion>
 {
     const int MaxLength = 64;
     const string Number = "(0|[1-9][0-9]*)", Label = "(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)";
-    static readonly Regex Shape = new($@"^{Number}\.{Number}\.{Number}(-{Label}(\.{Label})*)?\z", RegexOptions.CultureInvariant);
+    const string Build = @"(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?";
+    static readonly Regex Shape = new($@"^(?<release>{Number}\.{Number}\.{Number}(-{Label}(\.{Label})*)?){Build}\z", RegexOptions.CultureInvariant);
 
     readonly string text;
     readonly string[] core, labels;
@@ -31,10 +32,15 @@ public sealed class SetupVersion : IComparable<SetupVersion>
         Parse(typeof(SetupVersion).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion);
 
     /// <summary>Reads a release and ignores build details after a plus sign. Returns null for anything else.</summary>
-    public static SetupVersion? Parse(string? value)
+    public static SetupVersion? Parse(string? value) => ParseMarker(value?.Split('+')[0].Trim());
+
+    // A saved marker must be complete, including any build details. Only the release
+    // participates in version comparisons and backup names.
+    internal static SetupVersion? ParseMarker(string? value)
     {
-        var release = value?.Split('+')[0].Trim();
-        return release is { Length: <= MaxLength } && Shape.IsMatch(release) ? new(release) : null;
+        if (value is not { Length: <= MaxLength }) return null;
+        var match = Shape.Match(value);
+        return match.Success ? new(match.Groups["release"].Value) : null;
     }
 
     /// <summary>
@@ -51,11 +57,21 @@ public sealed class SetupVersion : IComparable<SetupVersion>
         return null;
     }
 
-    /// <summary>The newest version that may have written a data folder, or null when no setup recorded it.</summary>
+    /// <summary>Only an absent marker means legacy data. A damaged or locked marker needs review or a retry.</summary>
     public static SetupVersion? OfData(string directory)
     {
-        var file = new FileInfo(Path.Combine(directory, SetupLayout.DataVersionName));
-        return file.Exists && file.Length <= MaxLength ? Parse(File.ReadAllText(file.FullName)) : null;
+        try
+        {
+            using var file = File.OpenRead(Path.Combine(directory, SetupLayout.DataVersionName));
+            if (file.Length <= MaxLength)
+            {
+                using var reader = new StreamReader(file);
+                if (ParseMarker(reader.ReadToEnd().Trim()) is { } version) return version;
+            }
+            throw new SetupReviewException("The data-version marker is not valid.");
+        }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
     }
 
     public int CompareTo(SetupVersion? other)

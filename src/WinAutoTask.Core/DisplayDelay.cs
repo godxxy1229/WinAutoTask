@@ -23,6 +23,8 @@ public sealed record DisplayDelay(Schedule[] Rules, int Changed, Occurrence[] Sk
     public SkipPlan AsSkip() => new(Rules, Changed, Skipped);
 
     static bool Target(Schedule r) => r is { Enabled: true, Calendar: true, Action: ActionKind.MonitorOff };
+    static bool CanDelay(Schedule r, Snapshot? view) =>
+        Target(r) && (view == null || Readiness.Of(r, view) != RunBlock.Screen);
     static bool Held(Schedule r, DateTimeOffset now) => Target(r) && r.SkipUntil > now;
 
     /// <summary>True while the running skip is exactly the one that the Home delay saved.</summary>
@@ -34,8 +36,11 @@ public sealed record DisplayDelay(Schedule[] Rules, int Changed, Occurrence[] Sk
         r with { SkipUntil = r.Delay is { Previous: { } previous } && previous > now ? previous : null, Delay = null };
 
     /// <summary>When runs can happen at all. Null while paused until a manual resume.</summary>
-    static DateTimeOffset? From(State state, DateTimeOffset now) =>
-        !state.Paused ? now : state.Until is { } end ? end > now ? end : now : null;
+    static DateTimeOffset? From(State state, DateTimeOffset now, Snapshot? view)
+    {
+        if (state.Paused && state.Until == null) return null;
+        return SkipPlan.After(view, state.Paused && state.Until > now ? state.Until.Value : now);
+    }
 
     /// <summary>The next instant of a wall-clock time after now, within 24 hours. A time in a DST gap has none.</summary>
     public static DateTimeOffset? EndAt(TimeOnly end, DateTimeOffset now, TimeZoneInfo zone)
@@ -49,12 +54,19 @@ public sealed record DisplayDelay(Schedule[] Rules, int Changed, Occurrence[] Sk
     /// <summary>
     /// Display-off runs that would still happen before the next local midnight. A run at midnight belongs to the next day.
     /// </summary>
-    public static Occurrence[] Today(State state, DateTimeOffset now, TimeZoneInfo zone)
+    public static Occurrence[] Today(Snapshot snapshot, TimeZoneInfo zone) =>
+        Today(snapshot.Data, snapshot.Now, zone, snapshot);
+
+    public static Occurrence[] Today(State state, DateTimeOffset now, TimeZoneInfo zone) =>
+        Today(state, now, zone, null);
+
+    static Occurrence[] Today(State state, DateTimeOffset now, TimeZoneInfo zone, Snapshot? view)
     {
-        if (From(state, now) is not { } from) return [];
-        var day = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, zone).DateTime).AddDays(1);
-        var midnight = Planner.Resolve(day, TimeOnly.MinValue, zone) ?? Planner.Resolve(day, new TimeOnly(1, 0), zone) ?? now.AddDays(1);
-        return [.. Planner.Range(state.Rules.Where(Target), from, midnight, zone, 4).Where(o => o.Due < midnight)];
+        if (From(state, now, view) is not { } from) return [];
+        var today = TimeZoneInfo.ConvertTime(now, zone).Date;
+        // Each rule has at most one slot per local date, even across a repeated hour.
+        return [.. state.Rules.Where(r => CanDelay(r, view)).SelectMany(r => Planner.Available(view, r, from, zone))
+            .Where(o => TimeZoneInfo.ConvertTime(o.Due, zone).Date == today).OrderBy(o => o.Due).ThenBy(o => o.Rule.Id)];
     }
 
     /// <summary>Schedules that the Home delay still postpones and that nobody has edited since.</summary>
@@ -75,9 +87,15 @@ public sealed record DisplayDelay(Schedule[] Rules, int Changed, Occurrence[] Sk
     /// Skips every display-off run after now through <paramref name="through"/>. A longer skip that was set separately is kept.
     /// A second call replaces the end time of the running delay, so it can also be shortened.
     /// </summary>
-    public static DisplayDelay Create(State state, DateTimeOffset now, DateTimeOffset through, TimeZoneInfo zone)
+    public static DisplayDelay Create(Snapshot snapshot, DateTimeOffset through, TimeZoneInfo zone) =>
+        Create(snapshot.Data, snapshot.Now, through, zone, snapshot);
+
+    public static DisplayDelay Create(State state, DateTimeOffset now, DateTimeOffset through, TimeZoneInfo zone) =>
+        Create(state, now, through, zone, null);
+
+    static DisplayDelay Create(State state, DateTimeOffset now, DateTimeOffset through, TimeZoneInfo zone, Snapshot? view)
     {
-        if (From(state, now) is not { } from || through <= now || through > now.AddDays(1))
+        if (From(state, now, view) is not { } from || through <= now || through > now.AddDays(1))
             return new(state.Rules, 0, [], null);
         var rules = state.Rules.ToArray();
         List<Occurrence> skipped = [];
@@ -85,11 +103,11 @@ public sealed record DisplayDelay(Schedule[] Rules, int Changed, Occurrence[] Sk
         for (int i = 0; i < rules.Length; i++)
         {
             var r = rules[i];
-            if (!Target(r)) continue;
+            if (!CanDelay(r, view)) continue;
             bool own = Owned(r, now);
             var start = own ? Before(r, now) : r;
             // The planner starts after an existing skip, so a later separate skip yields no run here and stays as it is.
-            var runs = Planner.Next(start, from, zone, 8).TakeWhile(o => o.Due <= through).ToArray();
+            var runs = Planner.Available(view, start, from, zone, 8).TakeWhile(o => o.Due <= through).ToArray();
             if (runs.Length > 0)
             {
                 skipped.AddRange(runs);
@@ -98,15 +116,15 @@ public sealed record DisplayDelay(Schedule[] Rules, int Changed, Occurrence[] Sk
                     Delay = new(through, r.Revision + 1, start.SkipUntil > now ? start.SkipUntil : null) };
             }
             // An earlier end time gives back a run that the delay was holding.
-            else if (own && Planner.Next(start, from, zone).Any(o => o.Due <= r.SkipUntil)) rules[i] = start;
+            else if (own && Planner.Available(view, start, from, zone).Any(o => o.Due <= r.SkipUntil)) rules[i] = start;
             else continue;
             changed++;
         }
         // Nothing to postpone up to this time. Giving runs back without postponing any is a cancel, which is a separate choice.
         if (skipped.Count == 0) (rules, changed) = (state.Rules, 0);
         var after = through > from ? through : from;
-        Occurrence? following = rules.Where(Target).Select(r => Planner.Next(r, after, zone).FirstOrDefault())
-            .Where(o => o.Rule != null).OrderBy(o => o.Due).ThenBy(o => o.Rule.Id).Cast<Occurrence?>().FirstOrDefault();
+        Occurrence? following = rules.Where(r => CanDelay(r, view)).SelectMany(r => Planner.Available(view, r, after, zone))
+            .OrderBy(o => o.Due).ThenBy(o => o.Rule.Id).Cast<Occurrence?>().FirstOrDefault();
         return new(rules, changed, [.. skipped.OrderBy(o => o.Due).ThenBy(o => o.Rule.Id)], following);
     }
 
@@ -127,6 +145,47 @@ public sealed record DisplayDelay(Schedule[] Rules, int Changed, Occurrence[] Sk
             changed++;
         }
         return new(rules, changed, []);
+    }
+
+    /// <summary>Keep the reviewed set intact. A late confirmation must never silently target only the remaining runs.</summary>
+    public static Request? Confirm(Snapshot shown, Snapshot current, TimeZoneInfo zone,
+        DateTimeOffset? through, IReadOnlyCollection<Guid>? cancel = null)
+    {
+        if (current.Data.Version != shown.Data.Version || current.Started != shown.Started || current.Now < shown.Now ||
+            current.ClockHold || current.DataUnavailable || current.Diagnostics?.Mode is not (null or "Normal")) return null;
+
+        SkipPlan plan, latest;
+        if (through is { } end && cancel == null)
+        {
+            var delay = Create(shown, end, zone);
+            var fresh = Create(current, end, zone);
+            if (delay.Following != fresh.Following) return null;
+            plan = delay.AsSkip();
+            latest = fresh.AsSkip();
+        }
+        else if (through == null && cancel != null)
+        {
+            plan = Cancel(shown.Data, shown.Now, cancel);
+            latest = Cancel(current.Data, current.Now, cancel);
+        }
+        else return null;
+        if (plan.Changed == 0 || plan.Changed != latest.Changed || !plan.Rules.SequenceEqual(latest.Rules) ||
+            !plan.Skipped.SequenceEqual(latest.Skipped)) return null;
+
+        // Cancelling or shortening can give a run back. Cover that run and the old expiry with the
+        // same inclusive service deadline as a new skip, even if the write waits for storage.
+        DateTimeOffset? deadline = plan.Skipped.Length == 0 ? null : plan.Skipped[0].Due;
+        for (int i = 0; i < plan.Rules.Length; i++)
+        {
+            var rule = plan.Rules[i];
+            if (shown.Data.Rules[i].SkipUntil is not { } old || old <= shown.Now || rule.SkipUntil >= old) continue;
+            var restored = SkipPlan.Next(shown, rule, zone);
+            if (restored != SkipPlan.Next(current, rule, zone)) return null;
+            var limit = restored is { } run && run.Due < old ? run.Due : old;
+            if (deadline == null || limit < deadline) deadline = limit;
+        }
+        return deadline > current.Now
+            ? new(Operation.Save) { Version = shown.Data.Version, Rules = plan.Rules, Until = deadline } : null;
     }
 
     /// <summary>True when an edit changed nothing but a temporary skip, so work already in progress stays valid.</summary>

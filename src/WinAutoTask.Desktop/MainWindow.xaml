@@ -237,7 +237,7 @@
        <TextBlock x:Name="Clock" Text="{Binding CardTime}" FontFamily="Segoe UI Variable Display, Segoe UI, Malgun Gothic" FontWeight="SemiBold"
         Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Ink}" FontSize="46"/>
       </Viewbox>
-      <TextBlock Grid.Row="1" Text="{Binding CardDetail}" FontSize="13" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Muted}"/>
+      <TextBlock Grid.Row="1" Text="{Binding ForecastDetail}" FontSize="13" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Muted}"/>
       <TextBlock x:Name="NameText" Grid.Row="2" Text="{Binding Rule.Name}" FontWeight="SemiBold" FontSize="18" Foreground="{DynamicResource Ink}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
       <ItemsControl Grid.Row="3" x:Name="Week" ItemsSource="{Binding WeekDays}" ItemTemplate="{StaticResource DayMark}" VerticalAlignment="Center" Margin="-3,0,34,0">
        <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
@@ -312,7 +312,7 @@
     </StackPanel>
    </DockPanel>
   </Border>
-  <ScrollViewer Grid.Column="1" x:Name="Scroll" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+  <ScrollViewer Grid.Column="1" x:Name="Scroll" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" PanningMode="VerticalOnly">
    <StackPanel Margin="24,18,24,30">
     <DockPanel Margin="0,0,0,16">
      <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
@@ -329,7 +329,7 @@
       <TextBlock x:Name="PageTitle" Text="{l:T 홈}" FontWeight="SemiBold" FontSize="24" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level1"/>
      </WrapPanel>
     </DockPanel>
-    <!-- One line, only when something changes what runs. The same text on every page and at every width. -->
+    <!-- Only when something changes what runs. The same text on every page and at every width. -->
     <Border x:Name="StateLine" Visibility="Collapsed" Background="{DynamicResource Hint}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="6"
      Padding="12,6" Margin="0,-6,0,12" HorizontalAlignment="Left" Focusable="True" FocusVisualStyle="{StaticResource KeyboardRing}"
      AutomationProperties.LiveSetting="Polite" AutomationProperties.ItemType="{l:T '자동화 상태'}">
@@ -415,8 +415,8 @@
         <TextBlock Style="{StaticResource Sub}" Text="{l:T 자동화}"/>
         <TextBlock x:Name="AutoStatus" Text="{l:T '확인 중'}" FontSize="21" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,7,0,4"/>
         <TextBlock x:Name="CountInfo" Style="{StaticResource Sub}"/>
-        <!-- Changes the end of a timed pause without resuming. Follows the visibility and enabled state of KeepPaused. -->
-        <Button x:Name="ChangePause" Visibility="{Binding Visibility, ElementName=KeepPaused}" IsEnabled="{Binding IsEnabled, ElementName=KeepPaused}"
+        <!-- Restricted timers can be cancelled, but cannot be given another automatic resume time. -->
+        <Button x:Name="ChangePause" Visibility="{Binding Visibility, ElementName=KeepPaused}"
          HorizontalAlignment="Left" Foreground="{DynamicResource Blue}"
          Padding="6,4" Margin="-6,4,0,0" Background="Transparent" BorderThickness="0" Click="ChangePauseClick">
          <TextBlock Text="{l:T '중지 기간 변경'}" TextWrapping="Wrap"/>
@@ -455,7 +455,7 @@
      </Border>
      <Border x:Name="RecentCard" Style="{StaticResource Panel}" Margin="0,16,0,0">
       <StackPanel>
-       <DockPanel><Button DockPanel.Dock="Right" Content="{l:T '기록 보기  ›'}" Click="GoHistory"/><TextBlock Text="{l:T '최근 실행'}" Style="{StaticResource H2}"/></DockPanel>
+       <DockPanel><Button DockPanel.Dock="Right" x:Name="ViewHistory" Content="{l:T '기록 보기  ›'}" Click="GoHistory"/><TextBlock Text="{l:T '최근 실행'}" Style="{StaticResource H2}"/></DockPanel>
        <Button x:Name="IncidentLink" Visibility="Collapsed" Margin="0,10,0,4" HorizontalContentAlignment="Left"
                Click="OpenIncidents" Background="{DynamicResource Hint}" AutomationProperties.LiveSetting="Polite">
         <TextBlock x:Name="IncidentText" TextWrapping="Wrap" Foreground="{DynamicResource Ink}"/>
@@ -543,18 +543,18 @@
     <StackPanel x:Name="History" Visibility="Collapsed">
      <DockPanel Margin="0,0,0,12">
       <WrapPanel DockPanel.Dock="Right">
-       <Button Content="{l:T '‹ 이전'}" Click="Previous"/>
-       <TextBlock x:Name="PageNumber" Margin="12,0" VerticalAlignment="Center"/>
-       <Button x:Name="NextPage" Content="{l:T '다음 ›'}" Click="More" ToolTip="{l:T '최대 10페이지까지 볼 수 있습니다.'}"/>
+        <Button x:Name="PreviousPage" Content="{l:T '‹ 이전'}" Click="Previous" IsEnabled="False"/>
+        <TextBlock x:Name="PageNumber" Margin="12,0" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+        <Button x:Name="NextPage" Content="{l:T '다음 ›'}" Click="More" IsEnabled="False" ToolTip="{l:T '최대 10페이지까지 볼 수 있습니다.'}"/>
       </WrapPanel>
       <ComboBox x:Name="HistoryFilter" HorizontalAlignment="Left" Width="170" SelectedIndex="0" SelectionChanged="HistoryFilterChanged" AutomationProperties.Name="{l:T '실행 결과'}">
        <ComboBoxItem Content="{l:T '전체 결과'}"/><ComboBoxItem Content="{l:T 성공}"/><ComboBoxItem Content="{l:T 실패}"/><ComboBoxItem Content="{l:T 건너뜀}"/><ComboBoxItem Content="{l:T '결과 미확인'}"/>
        <ComboBoxItem Content="{l:T '확인 필요 · 24시간'}"/>
       </ComboBox>
      </DockPanel>
-     <TextBlock x:Name="Retention" Style="{StaticResource Sub}" Margin="2,0,0,10" Text="{l:T '최근 7일 · 최대 500건'}"/>
-     <TextBlock x:Name="NoIncidents" Margin="2,6,0,12" Visibility="Collapsed" TextWrapping="Wrap"
-                Text="{l:T '최근 24시간 동안 확인이 필요한 기록이 없습니다.'}"/>
+     <TextBlock x:Name="Retention" Style="{StaticResource Sub}" Margin="2,0,0,10" TextWrapping="Wrap" Text="{l:T '최근 7일 · 최대 500건'}"/>
+     <TextBlock x:Name="NoIncidents" Margin="2,6,0,12" Visibility="Collapsed" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+     <Button x:Name="ClearHistoryFilter" Content="{l:T '필터 지우기'}" Click="ClearHistoryClick" HorizontalAlignment="Left" Visibility="Collapsed" Margin="0,0,0,12"/>
      <Border Style="{StaticResource Panel}" Padding="12">
       <StackPanel>
        <DataGrid x:Name="Log" MaxHeight="460" MinHeight="100" SelectionMode="Single" AutomationProperties.Name="{l:T '실행 기록'}">
@@ -644,6 +644,8 @@
         <TextBlock Text="{l:T '서비스 상태'}" Style="{StaticResource H2}"/>
        </DockPanel>
        <TextBlock x:Name="ModeDetail" Style="{StaticResource Sub}" Margin="0,8,0,14"/>
+       <TextBlock x:Name="LastDiagnostics" TextWrapping="Wrap" FontWeight="SemiBold" Foreground="{DynamicResource Alert}"
+                  Margin="0,0,0,8" Visibility="Collapsed"/>
        <UniformGrid x:Name="Metrics" Columns="4" Margin="-5,0">
         <Border Background="{DynamicResource Canvas}" CornerRadius="8" Padding="14,10" Margin="5,0">
          <StackPanel><TextBlock Style="{StaticResource Sub}" Text="{l:T 'CPU 사용률'}"/><TextBlock x:Name="CpuValue" Style="{StaticResource Metric}" Text="—"/></StackPanel>
@@ -681,8 +683,8 @@
       <StackPanel>
        <TextBlock Text="{l:T '백업 및 복원'}" Style="{StaticResource H2}"/>
        <TextBlock x:Name="BackupInfo" Margin="0,8,0,6" TextWrapping="Wrap" FontWeight="SemiBold"/>
-       <TextBlock Style="{StaticResource Sub}" Margin="0,0,0,4" Text="{l:T '하루 1회 자동 백업 · 수동 백업 포함 최신 1개 보관'}"/>
-       <TextBlock Style="{StaticResource Sub}" Margin="0,0,0,12" Text="{l:T '복원하면 예약, 설정, 기록을 교체하고 자동화를 중지합니다.'}"/>
+       <TextBlock x:Name="BackupPolicy" Style="{StaticResource Sub}" Margin="0,0,0,4" Text="{l:T '하루 1회 자동 백업 · 수동 백업 포함 최신 1개 보관'}"/>
+       <TextBlock x:Name="RestoreAdvice" Style="{StaticResource Sub}" Margin="0,0,0,12" Text="{l:T '복원하면 예약, 설정, 기록을 교체하고 자동화를 중지합니다.'}"/>
        <WrapPanel>
         <ComboBox x:Name="BackupList" MinWidth="280" Margin="0,0,8,4" SelectionChanged="BackupSelected" AutomationProperties.Name="{l:T '복원할 백업'}"/>
         <Button x:Name="DiagBackup" Content="{l:T '지금 백업'}" Click="BackupClick" Margin="0,0,8,4"/>

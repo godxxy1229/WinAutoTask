@@ -115,15 +115,16 @@ public sealed partial class EngineTests
         using var cmd=conn.CreateCommand();
         cmd.CommandText="""
             WITH RECURSIVE keys(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM keys WHERE i<120000)
-            INSERT INTO archive SELECT 'test','key/'||i,CASE WHEN i<=60000 THEN $expired ELSE $valid END FROM keys;
+            INSERT INTO archive SELECT $id,'key/'||i,CASE WHEN i<=60000 THEN $expired ELSE $valid END FROM keys;
             """;
+        cmd.Parameters.AddWithValue("$id",r.Id.ToString("N"));
         cmd.Parameters.AddWithValue("$expired",clock.Now.AddDays(-401).ToUnixTimeMilliseconds());
         cmd.Parameters.AddWithValue("$valid",clock.Now.AddDays(-399).ToUnixTimeMilliseconds());
         Assert.Equal(120000,cmd.ExecuteNonQuery());
         await db.BackupAsync(clock.Now,true);
         cmd.CommandText="SELECT COUNT(*) FROM archive";
         Assert.Equal(60000L,cmd.ExecuteScalar());
-        cmd.CommandText="SELECT COUNT(*) FROM archive WHERE at=$expired";
-        Assert.Equal(0L,cmd.ExecuteScalar());
+        cmd.CommandText="SELECT COUNT(*) FROM archive WHERE id=$id AND at=$valid";
+        Assert.Equal(60000L,cmd.ExecuteScalar());
     }
 }

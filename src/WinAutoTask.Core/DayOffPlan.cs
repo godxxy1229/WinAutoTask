@@ -9,7 +9,7 @@ public enum DayOffStatus
     Change,
     /// <summary>Every day is already skipped or outside the schedule.</summary>
     Unchanged,
-    /// <summary>Applied only after an explicit review. Removes run dates or the last future run.</summary>
+    /// <summary>Needs consent to remove run dates, the last run or the remaining side of a display pair.</summary>
     Review,
     /// <summary>Not a calendar schedule or the date list would pass the limit.</summary>
     Blocked
@@ -28,7 +28,31 @@ public sealed record DayOffItem(Schedule Before, Schedule After, DayOffStatus St
 /// </summary>
 public sealed record DayOffPlan(DayOffItem[] Items, Schedule[] Rules, int Applied, string? Error)
 {
+    /// <summary>First run this save would suppress. At that instant the preview must be reviewed again.</summary>
+    public DateTimeOffset? Deadline { get; init; }
+
     public int Count(DayOffStatus status) => Items.Count(i => i.Status == status);
+
+    /// <summary>Consent covers the same schedules, run dates and requested range, even on days with no run.</summary>
+    public bool SameReview(DayOffPlan? other)
+    {
+        if (other == null) return false;
+        // In a review item the four date lists partition the requested days. Comparing just the
+        // resulting schedule would miss a range extended over a weekend or an existing holiday.
+        using var previous = other.Items.Where(i => i.Status == DayOffStatus.Review).GetEnumerator();
+        bool any = false;
+        foreach (var item in Items)
+        {
+            if (item.Status != DayOffStatus.Review) continue;
+            if (!previous.MoveNext()) return false;
+            var prior = previous.Current;
+            if (item.Before != prior.Before || item.After != prior.After ||
+                !item.Added.AsSpan().SequenceEqual(prior.Added) || !item.Removed.AsSpan().SequenceEqual(prior.Removed) ||
+                !item.Already.AsSpan().SequenceEqual(prior.Already) || !item.Outside.AsSpan().SequenceEqual(prior.Outside)) return false;
+            any = true;
+        }
+        return any && !previous.MoveNext();
+    }
 
     static bool Runs(Schedule r, DateOnly d) => d >= r.Start && r.Trigger switch
     {
@@ -42,7 +66,7 @@ public sealed record DayOffPlan(DayOffItem[] Items, Schedule[] Rules, int Applie
         string.Join(",", days.Order().Select(d => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)));
 
     /// <summary>
-    /// Plans <paramref name="days"/> as days off for the selected schedules. Past days count as outside.
+    /// Plans <paramref name="days"/> as days off for the selected schedules. Elapsed times count as outside.
     /// Review items are saved only with <paramref name="includeReview"/>.
     /// </summary>
     public static DayOffPlan Create(State state, IEnumerable<Guid> ids, IEnumerable<DateOnly> days,
@@ -51,42 +75,58 @@ public sealed record DayOffPlan(DayOffItem[] Items, Schedule[] Rules, int Applie
         var picked = ids.ToHashSet();
         var wanted = days.Distinct().Order().ToArray();
         var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, zone).DateTime);
+        // Once one side of a selected display pair is due, excluding the other can leave
+        // the screen in the opposite state. Keep the remaining run unless explicitly reviewed.
+        Schedule[] elapsed = !wanted.Contains(today) ? [] : [.. state.Rules.Where(r =>
+            picked.Contains(r.Id) && r.Enabled && r.Monitor && Runs(r, today) && DateRules.Eligible(r, today) &&
+            Planner.Resolve(today, r.Time, zone) is { } at && at <= now && !(r.SkipUntil >= at))];
         var rules = state.Rules.ToArray();
         List<DayOffItem> items = [];
         int applied = 0;
+        DateTimeOffset? deadline = null;
         for (int i = 0; i < rules.Length; i++)
         {
             var r = rules[i];
             if (!picked.Contains(r.Id)) continue;
-            var item = Plan(r, wanted, today, now, zone);
+            var item = Plan(r, wanted, today, now, zone, out var first);
+            if (elapsed.Length > 0 && item.Status == DayOffStatus.Change && r.Monitor && first is { } run &&
+                DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(run, zone).Date) == today &&
+                elapsed.FirstOrDefault(other => other.Action != r.Action && Planner.SameTarget(other, r)) is { } prior)
+                item = item with { Status = DayOffStatus.Review,
+                    Reason = I18n.T("오늘 {0} 시각은 이미 지났습니다. 이 실행도 건너뛸지 확인하세요.", prior.Label) };
             items.Add(item);
             if (item.Status == DayOffStatus.Change || item.Status == DayOffStatus.Review && includeReview)
             {
                 rules[i] = item.After;
                 applied++;
+                if (first != null && (deadline == null || first < deadline)) deadline = first;
             }
         }
-        string? error = wanted.Length == 0 ? I18n.T("날짜를 확인하세요.") : applied > 0 ? Validation.All(rules, state.Settings) : null;
-        return new([.. items], error == null ? rules : state.Rules, error == null ? applied : 0, error);
+        string? error = wanted.Length == 0 ? I18n.T("날짜를 확인하세요.") :
+            applied > 0 ? Validation.PreviewError(rules, state.Settings, state) : null;
+        return error == null ? new([.. items], rules, applied, null) { Deadline = deadline }
+            : new([.. items], state.Rules, 0, error);
     }
 
-    static DayOffItem Plan(Schedule r, DateOnly[] wanted, DateOnly today, DateTimeOffset now, TimeZoneInfo zone)
+    static DayOffItem Plan(Schedule r, DateOnly[] wanted, DateOnly today, DateTimeOffset now, TimeZoneInfo zone,
+        out DateTimeOffset? first)
     {
+        first = null;
         if (!r.Calendar)
             return new(r, r, DayOffStatus.Blocked, [], [], [], [], I18n.T("날짜와 시각으로 실행하는 예약만 휴무일을 지정할 수 있습니다."));
         var listed = DateRules.Listed(r.Dates).ToHashSet();
         List<DateOnly> added = [], already = [], outside = [], removed = [];
         foreach (var day in wanted)
         {
-            bool runs = day >= today && Runs(r, day);
-            if (r.OnlyDates)
+            if (day < today || !Runs(r, day) || Planner.Resolve(day, r.Time, zone) is not { } due || due <= now)
+                outside.Add(day);
+            else if (listed.Contains(day) != r.OnlyDates)
+                (r.OnlyDates ? outside : already).Add(day);
+            else
             {
-                if (runs && listed.Contains(day)) removed.Add(day);
-                else outside.Add(day);
+                (r.OnlyDates ? removed : added).Add(day);
+                if (r.Enabled && !(r.SkipUntil >= due)) first ??= due;
             }
-            else if (!runs) outside.Add(day);
-            else if (listed.Contains(day)) already.Add(day);
-            else added.Add(day);
         }
         if (added.Count == 0 && removed.Count == 0)
             return new(r, r, DayOffStatus.Unchanged, [], [.. already], [.. outside], [], null);
@@ -99,9 +139,10 @@ public sealed record DayOffPlan(DayOffItem[] Items, Schedule[] Rules, int Applie
             return new(r, r, DayOffStatus.Blocked, [], [.. already], [.. outside], [.. removed],
                 I18n.T("실행할 날짜가 남지 않습니다. 개별 편집에서 확인하세요."));
         var after = r with { Dates = Join(next) };
-        // Removing a run day or the last future run is a decision the operator makes explicitly.
+        // A finite set of holidays cannot exhaust a recurring schedule. The only other
+        // finite calendar is Once, whose sole affected occurrence was resolved above.
         string? reason = r.OnlyDates ? I18n.T("지정한 날에만 실행하는 예약에서 {0}일을 뺍니다.", removed.Count)
-            : r.Enabled && Planner.Next(r, now, zone).Any() && !Planner.Next(after, now, zone).Any()
+            : r.Trigger == Trigger.Once && first != null
                 ? I18n.T("남은 실행이 없어집니다.") : null;
         return new(r, after, reason == null ? DayOffStatus.Change : DayOffStatus.Review,
             [.. added], [.. already], [.. outside], [.. removed], reason);

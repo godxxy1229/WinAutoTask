@@ -55,20 +55,30 @@ public static class DateRules
     {
         Span<char> needle = stackalloc char[10];
         if (!day.TryFormat(needle, out _, Format, CultureInfo.InvariantCulture)) return false;
-        int lo = 0, hi = (dates.Length + 1) / 11 - 1;
-        while (lo <= hi)
+        int offset = LowerBound(dates, needle);
+        return offset + 10 <= dates.Length && dates.AsSpan(offset, 10).SequenceEqual(needle);
+    }
+
+    static int LowerBound(string dates, ReadOnlySpan<char> needle)
+    {
+        int lo = 0, hi = (dates.Length + 1) / 11;
+        while (lo < hi)
         {
             int i = lo + (hi - lo) / 2;
             int cmp = dates.AsSpan(i * 11, 10).SequenceCompareTo(needle);
-            if (cmp == 0) return true;
-            if (cmp < 0) lo = i + 1;
-            else hi = i - 1;
+            if (cmp < 0) lo = i + 1; else hi = i;
         }
-        return false;
+        return lo * 11;
     }
-    internal static IEnumerable<DateOnly> Listed(string dates)
+    internal static IEnumerable<DateOnly> Listed(string dates, DateOnly? from = null)
     {
-        for (int i = 0; i + 10 <= dates.Length; i += 11)
+        int offset = 0;
+        if (from is { } start)
+        {
+            Span<char> needle = stackalloc char[10];
+            if (start.TryFormat(needle, out _, Format, CultureInfo.InvariantCulture)) offset = LowerBound(dates, needle);
+        }
+        for (int i = offset; i + 10 <= dates.Length; i += 11)
             if (ParseDay(dates.AsSpan(i, 10), out var date)) yield return date;
     }
     internal static bool Eligible(Schedule rule, DateOnly day) => rule.Dates.Length == 0

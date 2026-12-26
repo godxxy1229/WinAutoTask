@@ -103,6 +103,8 @@ public partial class Editor
     static Schedule Plain(Schedule r) => r with { Dates = "", OnlyDates = false, SkipUntil = null };
 
     string NoRunReason(Schedule r, DateTimeOffset now) =>
+        Planner.Next(r, now, TimeZoneInfo.Local).Any() ? T("이미 처리한 예약 시각입니다. 다른 날짜나 시각을 선택하세요.") :
+        EditPreview.SkipHidesLastRun(r, now, basis) ? T("건너뛰기로 남은 실행이 없습니다. 예약 목록에서 ‘건너뛰기 취소’를 선택하세요.") :
         r.Dates.Length == 0 && r.SkipUntil == null || !Planner.Next(Plain(r), now, TimeZoneInfo.Local).Any() ? T("미래의 시각을 선택하세요.") :
         r.OnlyDates ? T("목록에서 반복 조건에 맞는 앞으로의 날짜가 없습니다.") : T("건너뛰는 날짜 때문에 다음 실행이 없습니다.");
 

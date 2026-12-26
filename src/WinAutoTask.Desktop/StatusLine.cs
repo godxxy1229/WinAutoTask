@@ -7,9 +7,8 @@ using static WinAutoTask.Core.I18n;
 namespace WinAutoTask.Desktop;
 
 /// <summary>
-/// One line under the page title for states that change what runs: no connection, clock hold, protection, pause and
-/// monitor-only mode. It is hidden in normal operation, appears on every page and at every width, and trims instead of
-/// pushing the header buttons. Screen readers hear it only when the text changes, never on each three-second read.
+/// A status line under the page title for states that change what runs. Storage deadlines can wrap on narrow screens.
+/// Screen readers hear it only when the text changes, never on each three-second read.
 /// </summary>
 public partial class MainWindow
 {
@@ -18,15 +17,32 @@ public partial class MainWindow
 
     internal string StateLineText => StateLine.Visibility == Visibility.Visible ? StateText.Text : "";
 
+    void SetPauseAction()
+    {
+        bool replace = vm?.MayOverridePending == true;
+        bool stop = vm?.ProtectiveStop == true || model?.Data.Paused != true;
+        bool check = vm?.SavePending == true && !replace;
+        Pause.IsEnabled = replace ? CanOverridePending : check ? CanAct : stop ? CanPause || CanStopWhileSaving : CanEdit;
+        Pause.Tag = stopping || sendingPause || check || !connected ? "\uE72C" : replace || stop ? "\uE769" : "\uE768";
+        Pause.Content = stopping || sendingPause ? T("중지 요청 중") : !connected ? T("확인할 수 없음") :
+            replace ? T("직접 재개할 때까지 중지") : check ? T("저장 상태 다시 확인") :
+            vm?.ProtectiveStop == true ? T("복구 후에도 중지") : stop ? T("모두 일시 중지") : T("자동화 재개");
+    }
+
     void UpdateStateLine()
     {
         string text = "", glyph = "\uE7BA";
-        if (waiting == TrayIntent.Pause && IntentBlocked && !(HasData && model?.Data.Paused == true)) text = WaitingText(TrayIntent.Pause);
+        if (stopping || sendingPause) text = PauseReport.Sending.Text;
+        else if (waiting == TrayIntent.Pause && IntentBlocked && !(HasData && model?.Data.Paused == true)) text = WaitingText(TrayIntent.Pause);
         else if (!connected)
         {
             if (ServiceStatus.Text != T("연결 중")) text = ServiceStatus.Text + " · " + T("자동화 상태를 확인할 수 없음");
         }
+        else if (vm?.SavePending == true) text = T("중지 저장 확인 필요") +
+            (model is { PendingResumeAt: null, RequestedResumeAt: null } ? "" : " · " + vm.ProtectionSummary);
         else if (vm?.Unavailable == true) text = T("예약과 설정을 읽을 수 없음") + " · " + T("실행 차단");
+        else if (vm?.ProtectiveStop == true) text = T("저장소 보호") + " · " + vm.ProtectionSummary +
+            (model is { AutoMonitorOnRecovery: true, PendingResumeAt: not null } ? " · " + T("복구 후 모니터 전용") : "");
         else if (model is { } s)
         {
             var d = s.Diagnostics;
@@ -39,11 +55,18 @@ public partial class MainWindow
                 : T("중지 중 · 직접 재개할 때까지");
             if (s.ClockHold) text = T("시각 확인 필요") + " · " + T("시각 변경으로 실행 차단 중");
             else if (d?.Mode is "NeedsOperator" or "Protected" or "Recovering") text = ModeName(d.Mode) + (pause.Length > 0 ? " · " + pause : "");
-            else if (pause.Length > 0) { text = pause + (d?.Mode == "MonitorOnly" ? " · " + T("모니터 전용") : ""); glyph = held ? "\uE7BA" : "\uE769"; }
+            else if (pause.Length > 0)
+            {
+                text = pause + (vm?.LimitedResume == true ? " · " + T("재개 후 모니터 전용") :
+                    d?.Mode == "MonitorOnly" ? " · " + T("모니터 전용") : "");
+                glyph = held ? "\uE7BA" : "\uE769";
+            }
             else if (d?.Mode == "MonitorOnly") { text = T("모니터 전용") + " · " + T("모니터 예약만 실행합니다."); glyph = "\uE7F4"; }
         }
         StateLine.Visibility = VisibleIf(text.Length > 0);
         StateGlyph.Text = glyph;
+        StateText.TextWrapping = connected && !stopping && !sendingPause &&
+            (model?.PendingResumeAt != null || model?.RequestedResumeAt != null) ? TextWrapping.Wrap : TextWrapping.NoWrap;
         if (StateText.Text == text) return;
         StateText.Text = text;
         StateLine.ToolTip = text.Length > 0 ? text : null;

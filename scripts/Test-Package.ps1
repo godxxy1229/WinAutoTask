@@ -1,8 +1,33 @@
 [CmdletBinding()]
-param([string]$Output,[ValidateSet('x64','arm64')][string]$Arch='x64')
-if(!$Output){$Output="artifacts\beta26\$Arch"}
+param(
+    [string]$Output,
+    [ValidateSet('x64','arm64')][string]$Arch='x64',
+    [ValidatePattern('\S')][string]$Screens='artifacts/screens'
+)
+if(!$Output){$Output="artifacts\beta29\$Arch"}
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
+
+# A successful process exit alone does not prove the packaged checks ran to completion.
+function Assert-WatCountdown([string[]]$Lines,[int]$ExitCode){
+    $summary=@($Lines -cmatch '^PASS countdown check:')
+    if($ExitCode -ne 0 -or $summary.Count -ne 1 -or
+        $summary[0] -cnotmatch '^PASS countdown check: (\d+) layouts, (\d+) decisions$' -or
+        [int]$Matches[1] -lt 540 -or [int]$Matches[2] -lt 8){
+        throw 'Offline countdown check failed or incomplete'
+    }
+}
+function Assert-WatUiChecks([string[]]$Lines,[int]$ExitCode,[string]$Language){
+    if($ExitCode -ne 0 -or !($Lines -cmatch "^PASS \($Language\): ")){throw "UI checks failed or incomplete for $Language"}
+    foreach($group in 'pause queue','edit journey','holiday and skip expiry'){
+        if(!($Lines -cmatch "^PASS $group-$Language(?:$|:)")){throw "UI checks missing $group for $Language"}
+    }
+}
+
+# Resolve a caller-supplied path before changing directory. The default stays relative to the repository.
+if($PSBoundParameters.ContainsKey('Screens')){
+    $Screens=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Screens)
+}
 $prev=$env:WAT_TEST_LANGUAGE
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
@@ -40,7 +65,7 @@ try {
         $check.WaitForExit()
         $lines=Get-Content -LiteralPath $report
         $lines
-        if ($check.ExitCode -ne 0 -or !($lines -match '^PASS countdown check')) {throw 'Offline countdown check failed'}
+        Assert-WatCountdown $lines $check.ExitCode
     } finally { $check.Dispose() }
     # Test the published libraries without modifying the installer payload.
     foreach($ext in 'exe','dll','deps.json','runtimeconfig.json'){
@@ -48,8 +73,9 @@ try {
     }
     foreach($lang in 'ko','en'){
         $env:WAT_TEST_LANGUAGE=$lang
-        & (Join-Path $app 'WinAutoTask.UiChecks.exe') artifacts\screens
-        if($LASTEXITCODE){throw "UI checks failed for $lang"}
+        $uiLines=@()
+        & (Join-Path $app 'WinAutoTask.UiChecks.exe') $Screens | Tee-Object -Variable uiLines
+        Assert-WatUiChecks $uiLines $LASTEXITCODE $lang
     }
 } finally {
     $env:WAT_TEST_LANGUAGE=$prev

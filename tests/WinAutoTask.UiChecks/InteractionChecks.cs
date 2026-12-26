@@ -18,9 +18,12 @@ partial class Program
     [DllImport("user32.dll", EntryPoint = "SendMessageW")]
     static extern nint SendMessage(nint hwnd, uint message, nint flags, nint position);
 
+    [DllImport("user32.dll")]
+    static extern nint WindowFromPoint(System.Drawing.Point point);
+
     // Exercise WPF hit-testing and tunnelling on this test's own off-screen HWND only.
     // No cursor movement, focus activation, global input or interaction with another application.
-    static void Pointer(MainWindow w, CheckBox box, bool dragAway = false)
+    static async Task Pointer(MainWindow w, CheckBox box, bool dragAway = false)
     {
         if (Application.Current is not App { OffscreenCheck: true } || w.Left > -1000 || w.Top > -1000 ||
             Window.GetWindow(box) != w || box is not ScheduleSwitch || !box.IsEnabled || !box.IsVisible)
@@ -31,14 +34,44 @@ partial class Program
             var p = source.CompositionTarget.TransformToDevice.Transform(box.TranslatePoint(new Point(x, box.ActualHeight / 2), w));
             return ((int)p.Y << 16) | ((int)p.X & 0xffff);
         }
+        // Wait for the actual target under the requested point. Layout can settle
+        // after a scheduled page transition or a service refresh. Never retry a click.
+        double x = dragAway ? 7 : 32;
+        bool Ready()
+        {
+            w.UpdateLayout();
+            var center = box.TranslatePoint(new Point(x, box.ActualHeight / 2), w);
+            return w.InputHitTest(center) is DependencyObject hit && (hit == box || box.IsAncestorOf(hit));
+        }
+        await Until(Ready, 3000, "Switch is obscured or outside the viewport");
+        // CaptureMode.SubTree also checks the native top-level window at this
+        // point. Parallel off-screen runners can occupy the same coordinates.
+        bool IsOurWindow()
+        {
+            var p = box.PointToScreen(new Point(x, box.ActualHeight / 2));
+            return WindowFromPoint(new((int)p.X, (int)p.Y)) == source.Handle;
+        }
+        if (!IsOurWindow())
+        {
+            int slot = (Environment.ProcessId / 4) % 16;
+            for (int n = 0; n < 16 && !IsOurWindow(); n++, slot = (slot + 1) % 16)
+            {
+                w.Left = Math.Min(SystemParameters.VirtualScreenLeft, 0) - 2800 - slot % 4 * 1500;
+                w.Top = Math.Min(SystemParameters.VirtualScreenTop, 0) - 2500 - slot / 4 * 1200;
+                await w.Dispatcher.InvokeAsync(w.UpdateLayout, System.Windows.Threading.DispatcherPriority.ContextIdle);
+            }
+            if (!IsOurWindow() || !Ready()) throw new Exception("Could not isolate the test window for the switch");
+            Console.WriteLine("PASS relocated overlapping off-screen window before input");
+        }
         // SendMessage can reuse the timestamp of the last queued message. Use two
         // distinct points so these separate gestures aren't mistaken for a double-click.
-        var inside = At(dragAway ? 7 : 32);
+        var inside = At(x);
         var up = dragAway ? At(box.ActualWidth + 15) : inside;
         // Allow WPF to hit-test inside an inactive HWND outside the desktop.
         if (!Mouse.Capture(w, CaptureMode.SubTree)) throw new Exception("Could not capture offscreen input");
         try
         {
+            SendMessage(source.Handle, 0x200, 0, At(x + 1));
             SendMessage(source.Handle, 0x200, 0, inside);
             var position = Mouse.GetPosition(box);
             var hit = Mouse.DirectlyOver?.GetType().Name;

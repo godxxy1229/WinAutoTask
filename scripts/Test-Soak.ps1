@@ -33,7 +33,7 @@ if($HealthPath){$optional.HealthPath=$HealthPath}
 $combined=& "$PSScriptRoot/Measure-Budget.ps1" @parameters @optional
 # Measurements are portable. Use the processor count recorded on the target machine.
 $limit=120 * [Math]::Max(1,[int]$combined.LogicalProcessors)
-$details=@(& "$PSScriptRoot/Measure-Report.ps1" @parameters -MaxCpuMsPerMinute $limit |
+$details=@(& "$PSScriptRoot/Measure-Report.ps1" @parameters -ExcludeWarmupCpu -MaxCpuMsPerMinute $limit |
     Where-Object Role -in 'Service','Agent')
 $missing=@('Service','Agent' | Where-Object {$_ -notin @($details | ForEach-Object Role)})
 $problem=@($details | Where-Object Assessment -eq 'Attention')

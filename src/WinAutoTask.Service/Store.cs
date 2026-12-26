@@ -87,6 +87,9 @@ public sealed partial class Store : IDisposable
 
     void Load(DateTimeOffset now, long ticks, bool allowCreate = false)
     {
+        claimsFor = null;
+        Interlocked.Increment(ref storageRevision);
+        Interlocked.Exchange(ref lastBackupMs, -1);
         editCache = null;
         var path = Path.Combine(root, "state.db");
         bool legacyRestore = HasFile(RestoreReview);
@@ -111,8 +114,14 @@ public sealed partial class Store : IDisposable
         var profile = raw == null ? new State() : Json.Read<State>(raw);
         if (profile.Settings == null || profile.Rules == null || profile.VerifiedDisplays == null ||
             Validation.All(profile.Rules, profile.Settings) != null) throw new InvalidDataException("Invalid state");
+        if (raw != null) VerifyExistingLedger();
         Sql("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;" + ProfileSchema);
+        // A legacy profile might already have trimmed today's 501st result.
+        // Seed this once on upgrade, never scan the archive from a status poll.
+        if (Get("trimmed-through") == null)
+            Sql("INSERT OR IGNORE INTO meta SELECT 'trimmed-through',CAST(COALESCE(MAX(at),0) AS TEXT) FROM archive");
         if (legacyRestore) profile = ProtectLegacyRestore(profile, now);
+        RecoverPublication();
         ClockReview = Get("clock-review") == "1";
         LastRecovery = long.TryParse(Get("recovery"), out var last) ? DateTimeOffset.FromUnixTimeMilliseconds(last) : null;
         LastDisplayRecovery = long.TryParse(Get("display-recovery"), out var display) ? DateTimeOffset.FromUnixTimeMilliseconds(display) : null;
@@ -122,25 +131,38 @@ public sealed partial class Store : IDisposable
         // never had one must not prevent an unattended timed resume.
         PendingTrayAck = profile is { Paused: true, Until: not null } && Get("tray-ack") != null;
         Checkpoint = long.TryParse(Get("cursor"), out var ts) ? DateTimeOffset.FromUnixTimeMilliseconds(ts) : null;
-        var estimate = (now - TimeSpan.FromMilliseconds(ticks)).ToUnixTimeSeconds();
+        // Boot is part of existing claim keys. After a clock correction it
+        // no longer describes the relationship between wall time and uptime.
+        long estimate = now.ToUnixTimeMilliseconds() - ticks;
         bool knownBoot = long.TryParse(Get("boot"), out long prev);
-        bool sameBoot = knownBoot && Math.Abs((double)prev - estimate) < 120;
+        long baseline = long.TryParse(Get("clock-origin-ms"), out long origin) ? origin : checked(prev * 1000);
+        long shift = checked(estimate - baseline);
+        // Compare uptime at legacy boot precision, but keep millisecond
+        // precision for the five-minute wall-clock threshold itself.
+        bool uptimeReset = Checkpoint is { } cursor && ticks / 1000 < checked(cursor.ToUnixTimeMilliseconds() - baseline) / 1000;
         // If the service was stopped when the clock moved, there was no Tick
         // to set the guard. Compare the previous checkpoint's estimated uptime
         // with this one before writing gap rows or replacing the only snapshot.
         // A lower uptime implies a reboot. A real long sleep advances both clocks.
         if (!ClockReview && knownBoot && Checkpoint is { } prior && now - prior >= TimeSpan.FromMinutes(5) &&
-            estimate - (double)prev >= 300 && ticks / 1000 >= prior.ToUnixTimeSeconds() - (double)prev)
+            shift >= 300_000 && !uptimeReset)
             RequireClockReview();
+        bool sameBoot = knownBoot && (Math.Abs(shift) < 120_000 || !uptimeReset && (ClockReview || Checkpoint > now));
         NewBoot = !sameBoot && ticks is >= 0 and <= 600_000;
-        Boot = (sameBoot || ClockReview && knownBoot ? prev : estimate).ToString();
-        Put("boot", Boot);
+        long identity = sameBoot ? prev : DateTimeOffset.FromUnixTimeMilliseconds(estimate).ToUnixTimeSeconds();
+        // A rollback can place a genuine reboot at the old boot's wall time.
+        if (!sameBoot && knownBoot && identity == prev) identity++;
+        Boot = identity.ToString();
+        Sql("INSERT OR REPLACE INTO meta VALUES('boot',$p0),('clock-origin-ms',$p1)", Boot, sameBoot ? baseline : estimate);
         // Setup deliberately stops automation, including any timer to resume it.
         // Match the exact marker; an unknown or interrupted write is still a fault.
         bool present = File.Exists(marker);
         var flag = present && new FileInfo(marker).Length <= 7 ? File.ReadAllBytes(marker) : [];
         bool installation = flag.AsSpan().SequenceEqual("install"u8);
         bool restoring = flag.AsSpan().SequenceEqual("restore"u8);
+        // A timed pause already has a [1] marker. If its cancellation beat the DB commit,
+        // consume the durable stop before the coordinator can observe the old deadline.
+        bool canceledTimer = flag is [2];
         bool priorAlert = Get("uncertain") == "1";
         // Beta 1/2 recorded a normal upgrade as a mismatch. An already paused,
         // empty profile has no scheduled actions to review after reinstalling.
@@ -149,7 +171,7 @@ public sealed partial class Store : IDisposable
             Put("uncertain","0");
             priorAlert = false;
         }
-        Uncertain = priorAlert || (!installation && !restoring && ((present && flag is not [1]) ||
+        Uncertain = priorAlert || (!installation && !restoring && ((present && !canceledTimer && flag is not [1]) ||
             (raw != null && present != Current.Paused)));
         if (Uncertain) Put("uncertain", "1");
         // A repair can write "install" again before anyone has seen the first pause.
@@ -160,9 +182,10 @@ public sealed partial class Store : IDisposable
         var beforeInstall = BeforeInstall;
         if (beforeInstall == null && installation && raw != null && !Uncertain)
             beforeInstall = Current.Until != null ? "timed" : Current.Paused ? "paused" : "running";
-        if (raw == null || Uncertain || installation || restoring && (!Current.Paused || Current.Until != null))
+        if (raw == null || Uncertain || installation || (restoring || canceledTimer) && (!Current.Paused || Current.Until != null))
             SaveState(Current with { Paused = true, Until = null }, null, false, beforeInstall);
         if (Current.Paused) WritePause([1]);
+        timerBarrier = false;
         Sql(InterruptRuns);
         restoreCopy = Guid.TryParseExact(Get("restore-copy"), "N", out var saved) &&
             Get("restore-unverified") == null ? saved : null;
@@ -186,16 +209,21 @@ public sealed partial class Store : IDisposable
     void Put(string key, string value) => Sql("INSERT OR REPLACE INTO meta VALUES($p0,$p1)", key, value);
     bool RestorePause => File.Exists(marker) && new FileInfo(marker).Length == 7 &&
         File.ReadAllBytes(marker).AsSpan().SequenceEqual("restore"u8);
+    bool timerBarrier;
     public void MarkPaused()
     {
         // A fault stop after a failed swap must not downgrade the instruction
         // to cancel the old resume timer. Only Load consumes this marker.
-        if (Unavailable && RestorePause) return;
-        WritePause([1]);
+        if (Unavailable && (RestorePause || File.Exists(marker) && new FileInfo(marker).Length == 7 &&
+            File.ReadAllBytes(marker).AsSpan().SequenceEqual("install"u8))) return;
+        // Flush the stop intent even if the live profile cannot be opened. A truncated
+        // marker still triggers the existing mismatch guard. Never re-arm an old timer.
+        timerBarrier = Unavailable || Current.Until != null;
+        WritePause(timerBarrier ? [2] : [1]);
     }
-    void WritePause(ReadOnlySpan<byte> reason)
+    void WritePause(ReadOnlySpan<byte> reason, FileMode mode = FileMode.Create)
     {
-        using var file = new FileStream(marker, FileMode.Create, FileAccess.Write, FileShare.Read, 8, FileOptions.WriteThrough);
+        using var file = new FileStream(marker, mode, FileAccess.Write, FileShare.Read, 8, FileOptions.WriteThrough);
         file.Write(reason);
         file.Flush(true);
     }
@@ -212,7 +240,11 @@ public sealed partial class Store : IDisposable
     }
     public bool Save(State data, DateTimeOffset? editedAt = null, bool replacement = false, bool waitForTray = false)
         => !Unavailable && SaveState(data, editedAt, replacement, null, waitForTray);
-    bool SaveState(State data, DateTimeOffset? editedAt, bool replacement, string? beforeInstall, bool waitForTray = false)
+    internal bool CommitEdit(State data, DateTimeOffset now, bool waitForTray, SnapshotDraft? draft, Func<bool>? expired)
+        => !Unavailable && SaveState(data, now, draft != null, null, waitForTray, draft, expired);
+    internal sealed class ExpiredEdit : Exception { }
+    bool SaveState(State data, DateTimeOffset? editedAt, bool replacement, string? beforeInstall, bool waitForTray = false,
+        SnapshotDraft? draft = null, Func<bool>? expired = null)
     {
         if (data.Paused && !File.Exists(marker)) MarkPaused();
         var updated = data with { Version = checked(Current.Version + 1) };
@@ -220,11 +252,20 @@ public sealed partial class Store : IDisposable
         // Remove the marker while the persisted row is still paused. A crash between
         // the two writes is a mismatch and will require explicit operator approval.
         bool releasing = !updated.Paused && File.Exists(marker);
+        bool restoreTimer = false;
         if (releasing)
         {
             for (int retry = 0; ; retry++)
             {
-                try { File.Delete(marker); break; }
+                try
+                {
+                    // Only the ordinary marker of a known timer can survive a failed
+                    // release. A flushed cancellation must win over the old DB row.
+                    restoreTimer = !timerBarrier && !Uncertain && Current is { Paused: true, Until: not null } &&
+                        new FileInfo(marker).Length == 1 && File.ReadAllBytes(marker) is [1];
+                    File.Delete(marker);
+                    break;
+                }
                 catch (IOException)
                 {
                     if (retry == 2) return false;
@@ -235,7 +276,8 @@ public sealed partial class Store : IDisposable
         try
         {
             bool track = editedAt.HasValue && (replacement || !Current.Rules.SequenceEqual(updated.Rules));
-            if (track || beforeInstall != BeforeInstall || waiting != PendingTrayAck)
+            // Use an explicit commit boundary even for a single timed resume write.
+            if (restoreTimer || track || beforeInstall != BeforeInstall || waiting != PendingTrayAck || expired != null)
             {
                 using var tx = db.BeginTransaction();
                 if (waiting != PendingTrayAck)
@@ -252,6 +294,15 @@ public sealed partial class Store : IDisposable
                     using var protect = Command("INSERT OR REPLACE INTO meta VALUES('replaced-at',$p0)", [at.ToUnixTimeMilliseconds()]);
                     protect.Transaction = tx;
                     protect.ExecuteNonQuery();
+                    // Commit the decision to publish with the actual edit. Neither a
+                    // stale preview nor an aborted DB transaction can rotate the backup.
+                    if (draft?.Pending != null)
+                    {
+                        using var record = Command("INSERT OR REPLACE INTO meta VALUES('protected-snapshot',$p0)",
+                            [Path.GetFileName(draft.Pending)]);
+                        record.Transaction = tx;
+                        record.ExecuteNonQuery();
+                    }
                 }
                 if (beforeInstall != BeforeInstall)
                 {
@@ -264,15 +315,33 @@ public sealed partial class Store : IDisposable
                 using var change = Command("INSERT OR REPLACE INTO meta VALUES('state',$p0)", [Json.Write(updated)]);
                 change.Transaction = tx;
                 change.ExecuteNonQuery();
+                if (expired?.Invoke() == true) throw new ExpiredEdit();
+                if (draft != null) draft.Committing = true;
+                restoreTimer = false; // A commit failure may have an ambiguous outcome.
                 tx.Commit();
+                if (draft != null) draft.Committed = true;
                 if (replacement && editedAt.HasValue) ReplacedAt = editedAt;
             }
             else Put("state", Json.Write(updated));
         }
-        catch
+        catch (Exception error)
         {
-            if (releasing) MarkPaused();
+            // The transaction has unwound. BUSY before commit (including BEGIN)
+            // or a rejected preview may keep the prior timer only after rollback.
+            if (restoreTimer && !timerBarrier && error is (SqliteException { SqliteErrorCode: 5 } or ExpiredEdit) &&
+                db.Handle is { } handle && SQLitePCL.raw.sqlite3_get_autocommit(handle) != 0)
+            {
+                if (!File.Exists(marker)) WritePause([1], FileMode.CreateNew);
+            }
+            else if (releasing) MarkPaused();
             throw;
+        }
+        // Changing a timer invalidates its predecessor first. Permit the new
+        // deadline only after it is durable. A crash before this write is a stop.
+        if (updated.Paused && updated.Until.HasValue && timerBarrier)
+        {
+            WritePause([1]);
+            timerBarrier = false;
         }
         Current = updated;
         PendingTrayAck = waiting;
@@ -288,6 +357,7 @@ public sealed partial class Store : IDisposable
     }
     public bool Claim(Occurrence o, DateTimeOffset now)
     {
+        if (o.Rule.Calendar) claimsFor = null;
         using var cmd = Command("""
             INSERT OR IGNORE INTO runs(id,slot,due,at,kind,status,reason,sent)
             SELECT $p0,$p1,$p2,$p3,$p4,-1,'',0 WHERE NOT EXISTS
@@ -301,6 +371,7 @@ public sealed partial class Store : IDisposable
     {
         using var it = items.GetEnumerator();
         if (!it.MoveNext()) return;
+        claimsFor = null;
         using var tx = db.BeginTransaction();
         using var cmd = Command("""
             INSERT OR IGNORE INTO runs(id,slot,due,at,kind,status,reason,sent)
@@ -377,7 +448,10 @@ public sealed partial class Store : IDisposable
     }
     internal const int HistoryLimit = 500, HistoryDays = 7, ArchiveDays = 400;
     public Entry[] History(int page, Outcome? filter, DateTimeOffset now, bool attentionOnly = false)
+        => HistoryPage(page, filter, now, attentionOnly, out _);
+    internal Entry[] HistoryPage(int page, Outcome? filter, DateTimeOffset now, bool attentionOnly, out bool hasNext)
     {
+        hasNext = false;
         // Bound the global window first, including when filtering on an uncommon result.
         if (page >= HistoryLimit / 50) return [];
         using var cmd = Command($"""
@@ -385,14 +459,15 @@ public sealed partial class Store : IDisposable
                 SELECT rowid AS seq,due,at,id,kind,status,reason,sent,slot FROM runs
                 WHERE status>=0 AND at >= $p2 ORDER BY at DESC,rowid DESC LIMIT $p3
             ) WHERE ($p0=-1 OR status=$p0) {(attentionOnly ? "AND (" + NeedsAttention + ")" : "")}
-            ORDER BY at DESC,seq DESC LIMIT 50 OFFSET $p1
+            ORDER BY at DESC,seq DESC LIMIT 51 OFFSET $p1
             """, [filter.HasValue ? (int)filter : -1, Math.Max(page, 0) * 50,
                 now.AddDays(attentionOnly ? -1 : -HistoryDays).ToUnixTimeMilliseconds(), HistoryLimit]);
         using var r = cmd.ExecuteReader();
         List<Entry> entries = [];
-        while (r.Read()) entries.Add(new(DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(0)), DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(1)),
+        while (entries.Count < 50 && r.Read()) entries.Add(new(DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(0)), DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(1)),
             Guid.Parse(r.GetString(2)), (ActionKind)r.GetInt32(3), (Outcome)r.GetInt32(4), Reasons.Decode(r.GetString(5)), r.GetBoolean(6), demo)
             { Intentional = r.GetBoolean(8), DisplayRecovery = r.GetString(7).StartsWith("display/", StringComparison.Ordinal) });
+        hasNext = entries.Count == 50 && r.Read();
         return entries.ToArray();
     }
     // Independent connection: a backup never holds the scheduling lock.
@@ -400,21 +475,8 @@ public sealed partial class Store : IDisposable
     {
         return Task.Run(() =>
         {
-            if (Unavailable || ClockReview) throw new InvalidOperationException("Backup suspended");
-            // Keep the earlier snapshot only when it can recover every deleted
-            // rule unchanged. Read and validate off the coordinator lock. On a
-            // read failure refuse the delete without disturbing the only copy.
-            if (protectedRules != null && LatestSnapshot(listing: false) is { } existing)
-            {
-                using var saved = Open(Path.Combine(root, existing), SqliteOpenMode.ReadOnly);
-                // Revision is a registration generation, not part of the operator's settings.
-                var rules = ValidateSnapshot(saved).Rules.ToDictionary(r => r.Id);
-                if (protectedRules.All(r => rules.TryGetValue(r.Id, out var prior) &&
-                    (r with { Revision = prior.Revision }) == prior)) return;
-            }
-            using var source = Open(Path.Combine(root, "state.db"), SqliteOpenMode.ReadWrite);
-            if (maintenance) Maintain(source, now);
-            Backup(source, now, maintenance);
+            using var draft = PrepareBackup(now, maintenance, protectedRules, staged: false);
+            Publish(draft);
         });
     }
     static void Maintain(SqliteConnection source, DateTimeOffset now)
@@ -444,6 +506,9 @@ public sealed partial class Store : IDisposable
             if (count != 0)
             {
                 cmd.CommandText = """
+                    INSERT OR REPLACE INTO meta(k,v)
+                    SELECT 'trimmed-through',CAST(MAX(COALESCE((SELECT CAST(v AS INTEGER) FROM meta WHERE k='trimmed-through'),0), MAX(at)) AS TEXT)
+                    FROM runs WHERE rowid IN (SELECT seq FROM expired);
                     INSERT OR IGNORE INTO archive SELECT id,slot,at FROM runs WHERE rowid IN (SELECT seq FROM expired);
                     DELETE FROM runs WHERE rowid IN (SELECT seq FROM expired);
                     DELETE FROM expired;
@@ -461,7 +526,7 @@ public sealed partial class Store : IDisposable
         cmd.CommandText = "PRAGMA wal_checkpoint(PASSIVE)";
         cmd.ExecuteNonQuery();
     }
-    void Backup(SqliteConnection source, DateTimeOffset now, bool maintenance)
+    SnapshotDraft Backup(SqliteConnection source, DateTimeOffset now, bool maintenance, bool staged, long started)
     {
         string file = Path.Combine(root, "snapshot-" + now.ToString("yyyyMMdd-HHmmss-fff",
             System.Globalization.CultureInfo.InvariantCulture) + ".bak");
@@ -481,17 +546,24 @@ public sealed partial class Store : IDisposable
                 if ((string?)checkpoint.ExecuteScalar() != "delete") throw new InvalidDataException("Backup requires a WAL");
                 checkpoint.CommandText = """
                     PRAGMA synchronous=FULL;
-                    DELETE FROM meta WHERE k IN ('restore-copy','restore-retry');
+                    DELETE FROM meta WHERE k IN ('restore-copy','restore-retry','protected-snapshot');
                     INSERT OR REPLACE INTO meta VALUES('snapshot-order',$order);
                     """;
                 checkpoint.Parameters.AddWithValue("$order", order);
                 checkpoint.ExecuteNonQuery();
-                ValidateSnapshot(copy);
+                // A protected edit needs a verified draft before it can commit.
+                // Immediate backups proceed straight to the publication check.
+                if (staged) ValidateSnapshot(copy);
             }
-            File.Move(stage, file, true);
+            if (!staged) return new(stage, started);
+            string pending = file + $".{Guid.NewGuid():N}.pending";
+            File.Move(stage, pending);
+            return new(pending, started);
         }
-        finally { DeleteTemporary(stage); }
-
+        catch { DeleteTemporary(stage); throw; }
+    }
+    void RemoveOlderBackups(string file)
+    {
         // The new snapshot is committed. A sharing violation here must not turn
         // that success into a backup failure or postpone a protected edit.
         try

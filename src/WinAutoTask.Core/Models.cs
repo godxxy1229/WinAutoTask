@@ -123,7 +123,11 @@ public sealed record Entry(DateTimeOffset Due, DateTimeOffset At, Guid Id, Actio
     [JsonIgnore] public string DueLocal => Due.ToLocalTime().ToString("MM.dd HH:mm:ss");
     [JsonIgnore] public string Delivery => I18n.T(Demo ? "모의 실행" : DisplayRecovery ? "모니터 복구" : Sent ? "요청 전달" : "미전달");
 }
-public sealed record Session(int Id, bool Locked, long? IdleSeconds, string InputEpoch, string DisplayId, string? HotkeyError = null);
+public sealed record Session(int Id, bool Locked, long? IdleSeconds, string InputEpoch, string DisplayId, string? HotkeyError = null)
+{
+    // Milliseconds in the same boot-relative clock as Environment.TickCount64.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public long? IdleSinceTick { get; init; }
+}
 public sealed record Dispatch(Guid Token, Guid ScheduleId, int Generation, DateTimeOffset Expires, Schedule Rule,
     bool Prompt = false, bool Deferred = false, bool Early = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? NoInputSince = null);
@@ -166,12 +170,47 @@ public sealed record Snapshot(State Data, DateTimeOffset Started, DateTimeOffset
     // Service-local, only until the first edit or resume after an installation.
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? BeforeInstall = null,
     // A diagnostic connection can succeed without a readable configuration.
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool DataUnavailable = false);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool DataUnavailable = false)
+{
+    // Optional live observations. None of these belong to the saved or exported configuration.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool PauseSavePending { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public DateTimeOffset? PendingResumeAt { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public DateTimeOffset? RequestedResumeAt { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool CanOverridePending { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool AutoMonitorOnRecovery { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool MonitorOnlyAfterResume { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool HistoryTruncated { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? HasMoreHistory { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public CalendarClaims[]? ClaimedSlots { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public StorageReport? Storage { get; init; }
+
+    // Older clients reject unknown JSON fields. Only the local transport needs this downgrade.
+    public Snapshot Legacy() => this with
+    {
+        PauseSavePending = false, PendingResumeAt = null, RequestedResumeAt = null, CanOverridePending = false, AutoMonitorOnRecovery = false,
+        MonitorOnlyAfterResume = false, HistoryTruncated = false, HasMoreHistory = null,
+        ClaimedSlots = null, Storage = null
+    };
+}
+public sealed record StorageReport(long? DatabaseBytes, long? BackupBytes, long? BackupMilliseconds);
+// Day numbers are local calendar labels for this rule's current time. Only the service ledger is authoritative.
+public sealed record CalendarClaims(Guid Id, int[] Days, bool Incomplete = false, TimeOnly? Time = null)
+{
+    // The same schedule identity can survive a time edit. Keep other times compact
+    // and separate so a preview of Tuesday 09:01 never consumes Tuesday 09:02.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public long[]? Other { get; init; }
+    public static long Slot(int day, TimeOnly time) => day * 86400L + time.Ticks / TimeSpan.TicksPerSecond;
+}
 // A key press tied to the schedule revision that was registered when the key was pressed.
 // A message without a revision reads as 0, which never matches a saved schedule.
-public sealed record HotkeyPress(Guid Id, int Revision);
+public sealed record HotkeyPress(Guid Id, int Revision)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public long? PressedAtTick { get; init; }
+}
 public sealed record Request(Operation Op)
 {
+    // A read does not carry an edit version. Advertise the snapshot schema in the existing field.
+    public const int ReadRevision = 29;
     public Guid RequestId { get; init; } = Guid.NewGuid();
     public long Version { get; init; } = -1;
     public Schedule[]? Rules { get; init; }
@@ -181,6 +220,7 @@ public sealed record Request(Operation Op)
     // Older trays send schedule IDs here without a revision. Still readable, but never executed.
     public Guid[]? Keys { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public HotkeyPress[]? Pressed { get; init; }
+    // Job token for Confirm/Report. On Pulse only, a non-null value opts into hotkey deltas.
     public Guid? Token { get; init; }
     public Result? Result { get; init; }
     public bool Defer { get; init; }
@@ -193,7 +233,10 @@ public sealed record Request(Operation Op)
 }
 public sealed record Response(string? Error = null, Snapshot? View = null, Dispatch[]? Jobs = null, int Generation = 0,
     Schedule[]? Hotkeys = null, bool Paused = true, bool DoubleClick = false, bool CanEdit = false, long Signal = 0, bool FastPulse = false, bool MonitorOnly = false,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Alert = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Alert = null)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public Guid? HotkeyVersion { get; init; }
+}
 public static class Json
 {
     public static readonly JsonSerializerOptions Options = new()

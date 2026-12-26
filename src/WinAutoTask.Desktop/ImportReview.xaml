@@ -75,7 +75,7 @@
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
   <!-- The window title already says what this is. The first line identifies the file. -->
   <TextBlock x:Name="SourceInfo" Style="{StaticResource Sub}" Margin="0,0,0,10"/>
-  <ScrollViewer Grid.Row="1" x:Name="Body" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+  <ScrollViewer Grid.Row="1" x:Name="Body" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
    <StackPanel Margin="0,0,6,0">
     <!-- JSON only. Matching the file can delete schedules, so adding stays the default. -->
     <StackPanel x:Name="MethodPanel" Visibility="Collapsed" Margin="0,0,0,10">
@@ -151,6 +151,12 @@
       <StackPanel x:Name="ScreenMap" Margin="0,4,0,0"/>
      </StackPanel>
     </Border>
+    <Border x:Name="StartCard" Style="{StaticResource Panel}" Margin="0,0,0,10" Padding="16,12" Visibility="Collapsed">
+     <StackPanel>
+      <TextBlock x:Name="StartHelp" TextWrapping="Wrap" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite"/>
+      <StackPanel x:Name="StartOptions"/>
+     </StackPanel>
+    </Border>
     <TextBlock x:Name="UnattendedNote" Style="{StaticResource Sub}" Margin="0,0,0,8" Visibility="Collapsed"/>
     <WrapPanel x:Name="Chips" AutomationProperties.Name="{l:T '상태별 보기'}"/>
     <Border x:Name="ErrorBar" Background="{DynamicResource Hint}" CornerRadius="8" Padding="14,10" Margin="0,4,0,8" Visibility="Collapsed">
@@ -160,6 +166,7 @@
      <DataGrid x:Name="Table" IsReadOnly="True" AutoGenerateColumns="False" HeadersVisibility="Column" GridLinesVisibility="Horizontal"
       HorizontalGridLinesBrush="{DynamicResource Line}" BorderThickness="0" Background="{DynamicResource Card}" CanUserAddRows="False"
       MinHeight="160" MaxHeight="420" SelectionMode="Single" ColumnHeaderHeight="38" VirtualizingPanel.ScrollUnit="Pixel"
+      ScrollViewer.PanningMode="Both" ScrollViewer.HorizontalScrollBarVisibility="Auto"
       AutomationProperties.Name="{l:T '가져오기 결과'}">
       <DataGrid.Columns>
        <DataGridTextColumn Header="{l:T '줄'}" Binding="{Binding LineText}" SortMemberPath="Line" Width="52"/>
@@ -196,13 +203,18 @@
       </DataGrid.Columns>
      </DataGrid>
     </Border>
-    <TextBlock Style="{StaticResource Sub}" Margin="6,6,6,0" TextWrapping="Wrap" Text="{Binding SelectedItem.Details,ElementName=Table}">
-     <TextBlock.Visibility>
-      <Binding Path="SelectedItem.HasDetails" ElementName="Table" FallbackValue="Collapsed">
-       <Binding.Converter><BooleanToVisibilityConverter/></Binding.Converter>
-      </Binding>
-     </TextBlock.Visibility>
-    </TextBlock>
+    <!-- Read and copy the whole row without panning between columns. -->
+    <TextBox x:Name="SelectedDetail" IsReadOnly="True" TextWrapping="Wrap" Margin="6,8,6,0" Padding="0"
+     Background="Transparent" Foreground="{DynamicResource Ink}" BorderThickness="0" FocusVisualStyle="{StaticResource KeyboardRing}"
+     AutomationProperties.Name="{l:T '사유 · 변환 결과'}" Text="{Binding SelectedItem.SelectedText,ElementName=Table,Mode=OneWay}">
+     <TextBox.Style>
+      <Style TargetType="TextBox">
+       <Style.Triggers>
+        <DataTrigger Binding="{Binding SelectedIndex,ElementName=Table}" Value="-1"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+       </Style.Triggers>
+      </Style>
+     </TextBox.Style>
+    </TextBox>
     <TextBlock x:Name="Empty" Style="{StaticResource Sub}" Margin="6,10,0,0" Visibility="Collapsed" Text="{l:T '이 상태에 해당하는 행이 없습니다.'}"/>
    </StackPanel>
   </ScrollViewer>

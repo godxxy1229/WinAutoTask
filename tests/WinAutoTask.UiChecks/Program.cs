@@ -311,7 +311,7 @@ partial class Program
             // transition to settle before generating one pointer gesture.
             await Task.Delay(240);
             await w.Dispatcher.InvokeAsync(w.UpdateLayout, DispatcherPriority.ContextIdle);
-            Pointer(w, quick);
+            await Pointer(w, quick);
             await Settle(x => !On(x, reminder.Id), "card switch did not disable");
             if (opened != null || answers.Count > 0 || !originalCards.SequenceEqual(cards.Items.Cast<RuleRow>()))
                 throw new Exception("Card switch opened an editor or moved a card");
@@ -333,12 +333,12 @@ partial class Program
             foreach (var row in selected) list.SelectedItems.Add(row);
             await Task.Delay(240);
             var target = SwitchFor(w, weekly.Id);
-            Pointer(w, target, dragAway: true);
+            await Pointer(w, target, dragAway: true);
             if (target.IsChecked != false || !selected.SequenceEqual(list.SelectedItems.OfType<RuleRow>()))
                 throw new Exception("Dragging away changed the switch or selection");
             await Task.Delay(150);
             list.UpdateLayout();
-            Pointer(w, target);
+            await Pointer(w, target);
             await Settle(x => On(x, weekly.Id), "switch did not turn the schedule on");
             if (SwitchFor(w, weekly.Id).IsChecked != true) throw new Exception("switch does not show the saved state");
             if (answers.Count != 0 || opened != null)
@@ -568,6 +568,10 @@ partial class Program
         CheckHealthNotice(w);
         await CheckUpgradeHome(w);
         await CheckReviewAndRecovery(w);
+        await CheckQueue();
+        Console.WriteLine("PASS pause queue" + suffix);
+        await CheckEditJourney();
+        await CheckOverrideExpiry();
         await CheckPractice(w);
         await CheckResume(w, true);
         await CheckEditor();

@@ -13,7 +13,7 @@ internal static class HealthBackoff
     public static long Seconds(int failures) => Math.Min(Cap, 60L << Math.Clamp(failures - 1, 0, 10)) - 30;
 }
 
-public enum RestartStep { Start, Wait, Exhausted, Invalid, StartedSince, StartModeChanged, Disabled, Rebooted }
+public enum RestartStep { Start, Wait, Exhausted, Invalid, StartedSince, StartModeChanged, Disabled, Rebooted, Unconfirmed }
 
 // Uptime can exceed the previous boot's uptime by the time the task first runs.
 // Query only when recovering. A clock correction or sleep does not change this ID.
@@ -41,16 +41,25 @@ public sealed record PendingRestart(long Requested, int StartMode, int Attempts,
     const int DisabledMode = 4;
     static readonly CultureInfo C = CultureInfo.InvariantCulture;
 
-    public override string ToString() => string.Create(C, $"{Requested}|{StartMode}|{Attempts}|{LastUptime}|{BootId:N}");
+    // Older records keep the hourly count in health-retry. Once an hourly start
+    // is due, put its count and LastUptime in the same atomic replacement.
+    internal int HourlyAttempts { get; init; }
+    internal int HourlyCount(SlowRetry? retry) =>
+        Math.Max(HourlyAttempts, retry?.Requested == Requested ? retry.Attempts : 0);
+    public override string ToString() => string.Create(C, $"{Requested}|{StartMode}|{Attempts}|{LastUptime}|{BootId:N}") +
+        (HourlyAttempts == 0 ? "" : "|" + HourlyAttempts.ToString(C));
     public static PendingRestart? Parse(string? text)
     {
         var f = (text ?? "").Trim().Split('|');
         // A four-field record from an older task proves neither boot identity nor stop acceptance.
-        return f.Length == 5 && HealthPolicy.TryParseSeconds(f[0], out long requested) &&
+        int hourly = 0;
+        return f.Length is 5 or 6 && HealthPolicy.TryParseSeconds(f[0], out long requested) &&
             int.TryParse(f[1], NumberStyles.None, C, out int mode) && mode is 2 or 3 &&
             int.TryParse(f[2], NumberStyles.None, C, out int attempts) && attempts <= MaxStarts + 1 &&
-            long.TryParse(f[3], NumberStyles.None, C, out long uptime) && Guid.TryParseExact(f[4], "N", out var boot) && boot != Guid.Empty
-            ? new(requested, mode, attempts, uptime, boot) : null;
+            long.TryParse(f[3], NumberStyles.None, C, out long uptime) && Guid.TryParseExact(f[4], "N", out var boot) && boot != Guid.Empty &&
+            (f.Length == 5 || mode == 2 && attempts >= MaxStarts && int.TryParse(f[5], NumberStyles.None, C, out hourly) &&
+                hourly is > 0 and <= SlowRetry.MaxStarts + 1)
+            ? new PendingRestart(requested, mode, attempts, uptime, boot) { HourlyAttempts = hourly } : null;
     }
     // Only a confirmed stop publishes watchdog-restart. The service consumes it on startup.
     internal bool Matches(string? marker) => HealthPolicy.TryParseSeconds(marker, out long token) && token == Requested;
@@ -74,18 +83,58 @@ public sealed record PendingRestart(long Requested, int StartMode, int Attempts,
 
 // A crash during preparation leaves no authority to restart. Publish by rename only
 // after SCM accepted STOP or we successfully terminated the verified, hung process.
-internal sealed class HealthRestartFiles(string root)
+internal sealed class HealthRestartFiles(string root, Action<int>? delay = null)
 {
     internal string Pending { get; } = Path.Combine(root, "health-restart");
     internal string Marker { get; } = Path.Combine(root, "watchdog-restart");
     internal string Retry { get; } = Path.Combine(root, "health-retry");
+    internal string History { get; } = Path.Combine(root, "health-recovery");
     string Prepared => Pending + ".tmp";
     string PreparedMarker => Marker + ".tmp";
+    // A veto only. A failed publication records the request for diagnostics.
+    // An intervening start that cannot remove a locked request writes an empty veto.
+    string Blocked => Pending + ".blocked";
+
+    // A sharing error must never look like a missing marker or an empty budget.
+    static string? Read(string path)
+    {
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            if (stream.Length >= 4096) throw new IOException("Oversized health record.");
+            using var reader = new StreamReader(stream);
+            return reader.ReadToEnd();
+        }
+        catch (FileNotFoundException) { return null; }
+    }
+
+    internal PendingRestart? Current() => PendingRestart.Parse(Read(Pending));
+    internal long[] Recent(long now) => HealthPolicy.Recent((Read(History) ?? "").Split('\n'), now);
+
+    internal bool PrepareStop(PendingRestart request, SlowRetry? retry, long[] recent, Func<bool> ready)
+    {
+        if (!HealthPolicy.CanRecover(recent)) return false;
+        Prepare(request);
+        // Optional evidence. Its absence disables only hourly starts.
+        if (retry != null)
+        {
+            try { File.WriteAllText(Retry, retry.ToString()); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+        // Stage the budget too. Charge only at the point of issuing STOP, including
+        // refused requests, so repeated SCM failures are still bounded.
+        string temp = History + ".tmp";
+        File.WriteAllLines(temp, recent.Append(request.Requested).Select(HealthPolicy.Seconds));
+        if (!ready() || !OwnsPreparation(request)) return false;
+        File.Move(temp, History, true);
+        return true;
+    }
 
     internal void Prepare(PendingRestart request)
     {
         File.Delete(Pending);
         File.Delete(Marker);
+        File.Delete(Blocked);
         TryDelete(Retry);
         // Reserve both small files before touching a running service, even on a full disk.
         File.WriteAllText(PreparedMarker, HealthPolicy.Seconds(request.Requested));
@@ -95,12 +144,72 @@ internal sealed class HealthRestartFiles(string root)
     // The only publication point. Until then even a complete pending record is inert.
     internal void Accept() => File.Move(PreparedMarker, Marker);
 
+    bool OwnsPreparation(PendingRestart request)
+    {
+        if (File.Exists(Blocked) || Read(Pending) != request.ToString()) return false;
+        if (!request.Matches(Read(PreparedMarker))) throw new IOException("Missing or changed prepared marker.");
+        return true;
+    }
+
+    // Only the live caller that succeeded at STOP (or forced termination) can
+    // retry this rename. Never replay a preparation in a later health process.
+    internal bool Confirm(PendingRestart request, Func<bool> stillOwned)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                if (!stillOwned() || !OwnsPreparation(request)) return false;
+                Accept();
+                return true;
+            }
+            catch (Exception e) when (attempt < 3 && (e is IOException io && StorageErrors.Sharing(io) ||
+                e is UnauthorizedAccessException))
+            {
+                int ms = 40 << attempt;
+                if (delay == null) Thread.Sleep(ms); else delay(ms);
+            }
+        }
+    }
+
+    internal void LostConfirmation(PendingRestart request) => File.WriteAllText(Blocked, request.ToString());
+    internal bool WarningFor(PendingRestart request) => File.Exists(Blocked) && Read(Blocked) == request.ToString();
+
+    internal RestartStep Next(PendingRestart? request, int startMode, long uptime, Guid bootId)
+    {
+        if (request == null) return RestartStep.Invalid;
+        if (File.Exists(Blocked))
+            return Read(Blocked) == request.ToString() && request.StartMode == startMode &&
+                request.BootId == bootId && uptime >= request.LastUptime
+                ? RestartStep.Unconfirmed : RestartStep.Invalid;
+        return PendingRestart.Next(request, Read(Marker), startMode, uptime, bootId);
+    }
+
+    internal bool Confirmed(PendingRestart request) => !File.Exists(Blocked) && request.Matches(Read(Marker));
+
+    internal SlowRetry? RetryFor(PendingRestart request)
+    {
+        var retry = SlowRetry.Parse(Read(Retry));
+        if (retry == null || retry.Requested != request.Requested) return null;
+        return retry with { Attempts = request.HourlyCount(retry) };
+    }
+
     // Replace requires the original record. Never recreate one consumed by a
     // concurrent service start. A crash before the replacement keeps the old count.
-    internal void Update(PendingRestart request)
+    internal bool Update(PendingRestart request, Func<bool>? ready = null)
     {
         File.WriteAllText(Prepared, request.ToString());
+        if (ready != null && !ready()) return false;
         File.Replace(Prepared, Pending, null);
+        return true;
+    }
+
+    internal bool RecordStart(PendingRestart request, SlowRetry? retry, long uptime, Func<bool> ready)
+    {
+        var next = retry == null ? request with { Attempts = request.Attempts + 1, LastUptime = uptime }
+            : request with { HourlyAttempts = retry.Attempts + 1, LastUptime = uptime };
+        return Update(next, () => ready() && Current() == request && Confirmed(request) &&
+            (retry == null || RetryFor(request) == retry));
     }
 
     // A service starting via SCM or by hand cancels even an in-flight handoff.
@@ -109,7 +218,16 @@ internal sealed class HealthRestartFiles(string root)
     {
         TryDelete(Prepared);
         TryDelete(PreparedMarker);
-        TryDelete(Pending);
+        try
+        {
+            File.Delete(Pending);
+            TryDelete(Blocked);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            try { File.WriteAllText(Blocked, ""); }
+            catch (Exception failure) when (failure is IOException or UnauthorizedAccessException) { }
+        }
         TryDelete(Retry);
     }
 
@@ -146,7 +264,7 @@ public sealed record SlowRetry(long Requested, long Boot, long Image, int Attemp
     {
         if (retry == null || retry.Requested != pending.Requested || pending.StartMode != AutomaticMode || uptime < pending.LastUptime ||
             Math.Abs(boot - retry.Boot) > HealthPolicy.ClockSkewSeconds || image != retry.Image) return RetryStep.Unavailable;
-        if (retry.Attempts >= MaxStarts) return RetryStep.Ended;
+        if (pending.HourlyCount(retry) >= MaxStarts) return RetryStep.Ended;
         return uptime - pending.LastUptime >= Interval ? RetryStep.Start : RetryStep.Wait;
     }
 }

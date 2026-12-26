@@ -11,12 +11,21 @@ public sealed partial class Store
     internal void Restrict()=>File.WriteAllText(Path.Combine(root,"restricted"),"monitor-only");
     internal void Unrestrict()=>File.Delete(Path.Combine(root,"restricted"));
     internal bool ClockReview { get; private set; }
+    // A pending review has no trustworthy start date. Older readers also
+    // treat this numeric value as inside the retention window.
+    static readonly long PendingReview = DateTimeOffset.MaxValue.ToUnixTimeMilliseconds();
+    // Only Planner's calendar slots can become upcoming again. In particular
+    // an elapsed boot or idle condition stays consumed after a wall correction.
+    const string GapSkip = """
+        sent=0 AND status=$skip AND reason IN ('clock_gap','service_gap','storage_busy')
+        AND slot GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]/[0-9][0-9][0-9][0-9][0-9][0-9]'
+        """;
+
     // A beta.23 publication never merged the live ledger. Leave its saved
     // database and WAL intact for recovery. Repeating this transaction after
     // a crash is safe, even if the commit preceded removal of the marker.
     State ProtectLegacyRestore(State profile, DateTimeOffset now)
     {
-        using (var check = db.CreateCommand()) VerifyTables(check);
         var paused = profile with
         {
             Paused = true, Until = null, VerifiedDisplays = [], RecoverMonitor = false, RecoveryFrom = null,
@@ -24,10 +33,11 @@ public sealed partial class Store
         };
         using var tx = db.BeginTransaction();
         using var cmd = Command("""
-            DELETE FROM meta WHERE k IN ('cursor','tray-ack','restore-copy','restore-retry','before-install');
-            INSERT OR REPLACE INTO meta VALUES('state',$p0),('clock-review','1');
-            INSERT OR IGNORE INTO meta VALUES('restore-unverified',$p1),('restore-as-of',$p1);
-            """, [Json.Write(paused), now.ToUnixTimeMilliseconds()]);
+            DELETE FROM meta WHERE k IN ('cursor','clock-accepted','clock-origin-ms','tray-ack','restore-copy','restore-retry',
+                'before-install','protected-snapshot');
+            INSERT OR REPLACE INTO meta VALUES('state',$p0),('clock-review','1'),('restore-unverified',$p2);
+            INSERT OR IGNORE INTO meta VALUES('restore-as-of',$p1);
+            """, [Json.Write(paused), now.ToUnixTimeMilliseconds(), PendingReview]);
         cmd.Transaction = tx;
         cmd.ExecuteNonQuery();
         tx.Commit();
@@ -40,17 +50,25 @@ public sealed partial class Store
         Put("clock-review","1");
         ClockReview=true;
     }
-    internal void ResetClock(DateTimeOffset now)
+    internal void ResetClock(DateTimeOffset now, long? uptimeMs = null)
     {
+        claimsFor = null;
         // Only future slots positively identified as undelivered gap skips are reversible.
         // Never speculate about archived, interrupted, sent or explicitly skipped work.
         using var tx = db.BeginTransaction();
-        using var cmd = Command("""
-            DELETE FROM runs WHERE due>$p0 AND sent=0 AND status=$p1 AND reason IN ('clock_gap','service_gap','storage_busy');
-            INSERT OR REPLACE INTO meta VALUES('cursor',$p0);
+        // Commit a new identity even when two corrections accept the same
+        // instant. The paired sample must commit with the cursor and review
+        // release. Never change the identity used for boot and idle claims.
+        long wall = now.ToUnixTimeMilliseconds();
+        using var cmd = Command($"""
+            DELETE FROM runs WHERE due>$p0 AND {GapSkip};
+            INSERT OR REPLACE INTO meta VALUES('cursor',$p0),('clock-accepted',$p1);
+            INSERT OR REPLACE INTO meta SELECT 'clock-origin-ms',$p2 WHERE $p2 IS NOT NULL;
+            UPDATE meta SET v=$p0 WHERE k='restore-unverified';
             UPDATE meta SET v=$p0 WHERE k='replaced-at' AND CAST(v AS INTEGER)>$p0;
             DELETE FROM meta WHERE k IN ('clock-review','restore-as-of');
-            """, [now.ToUnixTimeMilliseconds(), (int)Outcome.Skipped]);
+            """, [wall, Guid.NewGuid().ToString("N"), uptimeMs is { } up ? wall - up : DBNull.Value]);
+        cmd.Parameters.AddWithValue("$skip", (int)Outcome.Skipped);
         cmd.Transaction = tx;
         cmd.ExecuteNonQuery();
         tx.Commit();
@@ -72,9 +90,14 @@ public sealed partial class Store
                 (string?)Scalar("PRAGMA quick_check") != "ok" ||
                 Get("state") != Json.Write(Current) || Get("boot") != Boot ||
                 Get("uncertain") == "1" || ClockReview != (Get("clock-review") == "1")) return false;
+            VerifyExistingLedger();
             Sql("PRAGMA synchronous=FULL");
             accepted = true;
             return true;
+        }
+        catch (Exception e) when (e is InvalidDataException or ArgumentOutOfRangeException or InvalidCastException or OverflowException)
+        {
+            return false;
         }
         finally
         {
@@ -98,6 +121,16 @@ public sealed partial class Store
                 System.Globalization.DateTimeStyles.None,out _)
             && !File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint);
     }
+    // Must run before CREATE TABLE IF NOT EXISTS. An absent archive on an
+    // existing profile is loss of evidence, even if quick_check succeeds.
+    void VerifyExistingLedger()
+    {
+        using var check = db.CreateCommand();
+        VerifyTables(check);
+        VerifyArchiveIds(check);
+    }
+
+    // A copy must pass the same checks for publication, reuse and restore.
     static State ValidateSnapshot(SqliteConnection source)
     {
         using var verify = source.CreateCommand();
@@ -106,11 +139,25 @@ public sealed partial class Store
         verify.CommandText = "PRAGMA user_version";
         if ((long?)verify.ExecuteScalar() != 1) throw new InvalidDataException();
         VerifyTables(verify);
+        VerifyArchiveIds(verify);
         verify.CommandText = "SELECT v FROM meta WHERE k='state'";
         var state = Json.Read<State>((string?)verify.ExecuteScalar() ?? throw new InvalidDataException());
         if (state.Rules == null || state.Settings == null || state.VerifiedDisplays == null ||
             Validation.All(state.Rules, state.Settings) != null) throw new InvalidDataException();
         return state;
+    }
+
+    // Claim compares against lowercase N-format GUIDs. Check once per
+    // distinct key owner, using the existing (id,slot) index on activation.
+    static bool ValidClaimId(string id) => Guid.TryParseExact(id, "N", out var parsed) &&
+        parsed != Guid.Empty && parsed.ToString("N") == id;
+
+    static void VerifyArchiveIds(SqliteCommand command)
+    {
+        command.CommandText = "SELECT DISTINCT id FROM archive";
+        using var ids = command.ExecuteReader();
+        while (ids.Read())
+            if (!ValidClaimId(ids.GetString(0))) throw new InvalidDataException("Invalid archive identifier");
     }
 
     // SQLite's integrity_check accepts renamed columns and missing primary
@@ -128,6 +175,12 @@ public sealed partial class Store
             {
                 if (i >= names.Length || columns.GetString(1) != names[i] || columns.GetInt32(5) != (i < keys ? i + 1 : 0))
                     throw new InvalidDataException("Incompatible " + table);
+                if (table is "archive" or "runs")
+                {
+                    var type = names[i] is "id" or "slot" or "reason" ? "TEXT" : "INTEGER";
+                    if (!columns.GetString(2).Equals(type, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException("Incompatible " + table);
+                }
                 i++;
             }
             if (i == 0 && table == "edits") return false; // Added after beta.5.
@@ -138,15 +191,31 @@ public sealed partial class Store
         Table("runs", 2, "id", "slot", "due", "at", "kind", "status", "reason", "sent");
         Table("archive", 2, "id", "slot", "at");
         bool edits = Table("edits", 1, "id", "at", "kind");
-        // Exercise the rowid reads used by history, retention and last edits.
-        command.CommandText = "SELECT rowid FROM archive LIMIT 0";
-        command.ExecuteNonQuery();
+        // SQLite permits NULL composite key parts and non-integer timestamps.
+        // Check in place before the cutoff can silently drop a claim. Do not
+        // materialize the 400-day archive in managed memory. Neither part of
+        // a key may be empty or start with whitespace or a control character.
+        const string invalidClaim = """
+            typeof(id)<>'text' OR id<'!' OR typeof(slot)<>'text' OR slot<'!'
+            OR instr(slot,char(0))<>0 OR typeof(at)<>'integer' OR at NOT BETWEEN $min AND $max
+            """;
+        command.CommandText = $"""
+            SELECT rowid FROM archive WHERE {invalidClaim}
+            UNION ALL SELECT rowid FROM runs WHERE {invalidClaim}
+                OR typeof(due)<>'integer' OR typeof(status)<>'integer' OR typeof(reason)<>'text'
+                OR typeof(sent)<>'integer' OR sent NOT IN (0,1)
+            LIMIT 1
+            """;
+        command.Parameters.AddWithValue("$min", DateTimeOffset.MinValue.ToUnixTimeMilliseconds());
+        command.Parameters.AddWithValue("$max", DateTimeOffset.MaxValue.ToUnixTimeMilliseconds());
+        if (command.ExecuteScalar() != null) throw new InvalidDataException("Invalid claim record");
+        command.Parameters.Clear();
         command.CommandText = "SELECT id,at,due,rowid FROM runs" +
             (edits ? " UNION ALL SELECT id,at,at,rowid FROM edits" : "");
         using var rows = command.ExecuteReader();
         while (rows.Read())
         {
-            if (rows.IsDBNull(0) || rows.IsDBNull(1) || rows.IsDBNull(2) || !Guid.TryParse(rows.GetString(0), out _))
+            if (rows.IsDBNull(0) || rows.IsDBNull(1) || rows.IsDBNull(2) || !ValidClaimId(rows.GetString(0)))
                 throw new InvalidDataException("Invalid history record");
             _ = DateTimeOffset.FromUnixTimeMilliseconds(rows.GetInt64(1));
             _ = DateTimeOffset.FromUnixTimeMilliseconds(rows.GetInt64(2));
@@ -238,6 +307,9 @@ public sealed partial class Store
                 if(name.Length>4 && Path.GetFileName(name).Length==36)DeleteTemporary(name);
         }catch(Exception e)when(e is IOException or UnauthorizedAccessException){Audit.Log("Backup directory unavailable");}
     }
+    static long ArchiveCutoff(DateTimeOffset through) =>
+        through.ToUnixTimeMilliseconds() - (long)TimeSpan.FromDays(ArchiveDays).TotalMilliseconds;
+
     // The coordinator has drained writers. Attach only while preparing the
     // disposable stage so the live WAL is visible and only the stage is written.
     // Keep the snapshot's visible history. Don't turn reversible gap skips
@@ -249,24 +321,35 @@ public sealed partial class Store
         cmd.Parameters.AddWithValue("$live", live);
         cmd.ExecuteNonQuery();
         cmd.Parameters.Clear();
-        cmd.Parameters.AddWithValue("$cutoff", asOf.AddDays(-ArchiveDays).ToUnixTimeMilliseconds());
+        cmd.Parameters.AddWithValue("$cutoff", ArchiveCutoff(asOf));
         cmd.Parameters.AddWithValue("$skip", (int)Outcome.Skipped);
-        cmd.CommandText = """
+        cmd.CommandText = $"""
             INSERT INTO main.archive(id,slot,at)
             SELECT kept.id,kept.slot,kept.at FROM (
                 SELECT id,slot,at FROM prior.archive WHERE at >= $cutoff
                 UNION ALL
-                SELECT id,slot,at FROM prior.runs WHERE at >= $cutoff AND NOT
-                    (status=$skip AND sent=0 AND reason IN ('clock_gap','service_gap','storage_busy'))
+                SELECT id,slot,at FROM prior.runs WHERE at >= $cutoff AND NOT ({GapSkip})
             ) AS kept
             WHERE NOT EXISTS (
                 SELECT 1 FROM main.runs AS r WHERE r.id=kept.id AND r.slot=kept.slot AND r.at >= kept.at
-                AND NOT (r.status=$skip AND r.sent=0 AND r.reason IN ('clock_gap','service_gap','storage_busy')))
+                AND NOT ({GapSkip}))
             ON CONFLICT(id,slot) DO UPDATE SET at=excluded.at WHERE excluded.at>archive.at
             """;
         cmd.ExecuteNonQuery();
         cmd.CommandText = "DETACH DATABASE prior";
         cmd.ExecuteNonQuery();
+    }
+
+    // An open, readable retry cannot prove when an earlier loss happened.
+    // Count only time covered by a checkpoint after explicit clock acceptance.
+    // A legacy, missing or malformed boundary must not retire the original.
+    bool UnverifiedHistory(string? accepted)
+    {
+        var stamp = Scalar("SELECT v FROM meta WHERE k='restore-unverified'");
+        if (stamp == null) return Get("restore-retry") != null;
+        return accepted == null || Checkpoint is not { } through ||
+            !long.TryParse(stamp as string, out long since) || since < DateTimeOffset.MinValue.ToUnixTimeMilliseconds() ||
+            since >= ArchiveCutoff(through);
     }
 
     // Throws on failure. The return value indicates that the operator must
@@ -299,12 +382,12 @@ public sealed partial class Store
         if (readable && ClockReview && long.TryParse(Get("restore-as-of"), out var frozen) &&
             frozen < asOf.ToUnixTimeMilliseconds())
             asOf = DateTimeOffset.FromUnixTimeMilliseconds(frozen);
-        long? unknown = trusted ? null : now.ToUnixTimeMilliseconds();
-        if (readable && long.TryParse(Get("restore-unverified"), out var prior) &&
-            prior >= asOf.AddDays(-ArchiveDays).ToUnixTimeMilliseconds())
-            unknown = Math.Max(prior, unknown ?? prior);
-        clockHold |= unknown != null || ClockReview || Checkpoint > now;
-        bool retry = trusted && unknown != null;
+        clockHold |= ClockReview || Checkpoint > now;
+        string? accepted = trusted && !clockHold && Guid.TryParseExact(Get("clock-accepted"), "N", out var acceptance)
+            && acceptance != Guid.Empty ? acceptance.ToString("N") : null;
+        bool unverified = !trusted || UnverifiedHistory(accepted);
+        clockHold |= unverified;
+        bool retry = trusted && unverified;
         Guid? obsoleteRetry = retry && Guid.TryParseExact(Get("restore-retry"), "N", out var priorRetry) ? priorRetry : null;
         var id = Guid.NewGuid();
         var staged = RestoreStage(id);
@@ -322,11 +405,18 @@ public sealed partial class Store
                 prep.CommandText = "PRAGMA synchronous=FULL;" + ProfileSchema + InterruptRuns;
                 prep.ExecuteNonQuery();
                 if (readable) MergeClaims(dest, db.DataSource, asOf);
-                prep.CommandText = """
+                // A pre-acceptance backup can still contain the future skips
+                // removed by ResetClock. Merge hard claims first so that even
+                // an overlapping delivery remains excluded by the archive.
+                prep.CommandText = $"""
+                    DELETE FROM runs WHERE $accepted IS NOT NULL AND due>$now AND {GapSkip}
+                        AND (SELECT v FROM meta WHERE k='clock-accepted') IS NOT $accepted;
                     UPDATE meta SET v=$state WHERE k='state';
                     DELETE FROM meta WHERE k IN ('cursor','uncertain','recovery','display-recovery','replaced-at','before-install',
-                        'tray-ack','restore-copy','restore-retry','restore-unverified','restore-as-of','snapshot-order');
-                    INSERT OR REPLACE INTO meta VALUES('boot',$boot);
+                        'tray-ack','restore-copy','restore-retry','restore-unverified','restore-as-of','snapshot-order',
+                        'clock-accepted','protected-snapshot');
+                    INSERT OR REPLACE INTO meta VALUES('boot',$boot),('clock-origin-ms',$origin);
+                    INSERT INTO meta SELECT 'clock-accepted',$accepted WHERE $accepted IS NOT NULL;
                     INSERT INTO meta SELECT 'restore-copy',$copy WHERE $copy IS NOT NULL;
                     INSERT INTO meta SELECT 'restore-retry',$retry WHERE $retry IS NOT NULL;
                     INSERT INTO meta SELECT 'restore-unverified',$unknown WHERE $unknown IS NOT NULL;
@@ -335,14 +425,18 @@ public sealed partial class Store
                     INSERT OR REPLACE INTO meta SELECT 'clock-review','1' WHERE $hold;
                     """;
                 prep.Parameters.AddWithValue("$boot", readable ? Boot : (now - TimeSpan.FromMilliseconds(ticks)).ToUnixTimeSeconds().ToString());
-                prep.Parameters.AddWithValue("$copy", trusted && unknown == null ? id.ToString("N") : DBNull.Value);
+                prep.Parameters.AddWithValue("$origin", readable && Get("clock-origin-ms") is { } origin
+                    ? origin : now.ToUnixTimeMilliseconds() - ticks);
+                prep.Parameters.AddWithValue("$accepted", !clockHold && accepted != null ? accepted : DBNull.Value);
+                prep.Parameters.AddWithValue("$skip", (int)Outcome.Skipped);
+                prep.Parameters.AddWithValue("$copy", !unverified ? id.ToString("N") : DBNull.Value);
                 prep.Parameters.AddWithValue("$retry", retry ? id.ToString("N") : DBNull.Value);
                 prep.Parameters.AddWithValue("$asOf", asOf.ToUnixTimeMilliseconds());
                 prep.Parameters.AddWithValue("$now", now.ToUnixTimeMilliseconds());
-                prep.Parameters.AddWithValue("$unknown", (object?)unknown ?? DBNull.Value);
+                prep.Parameters.AddWithValue("$unknown", unverified ? PendingReview : DBNull.Value);
                 prep.Parameters.AddWithValue("$hold", clockHold);
                 prep.Parameters.AddWithValue("$state",Json.Write(s with{Paused=true,Until=null,VerifiedDisplays=[],RecoverMonitor=false,RecoveryFrom=null,
-                    Rules=unknown == null ? s.Rules : s.Rules.Select(r => r with { Enabled=false }).ToArray(),
+                    Rules=unverified ? s.Rules.Select(r => r with { Enabled=false }).ToArray() : s.Rules,
                     Version=checked(Math.Max(s.Version,Current.Version)+1),Generation=checked(Current.Generation+1)}));
                 prep.ExecuteNonQuery();
                 if (ValidateSnapshot(dest) is not { Paused: true, Until: null, VerifiedDisplays.Length: 0, RecoverMonitor: false })
@@ -361,7 +455,7 @@ public sealed partial class Store
                 Unavailable = DiskFull = false;
                 unavailableOpens = 0;
                 PruneRestoreCopies(obsoleteRetry);
-                return unknown != null;
+                return unverified;
             }
             catch (Exception e)
             {

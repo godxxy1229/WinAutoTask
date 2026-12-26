@@ -13,6 +13,9 @@ internal static class SessionActions
     [StructLayout(LayoutKind.Sequential)]
     struct LastInput { public uint Size, Tick; }
     [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LastInput info);
+    [DllImport("kernel32.dll")] static extern ulong GetTickCount64();
+    // Same boot clock as LASTINPUTINFO, queued window messages and the service's recovery boundary.
+    public static long Uptime => (long)GetTickCount64();
     [DllImport("user32.dll")] static extern nint OpenInputDesktop(uint flags, bool inherit, uint access);
     [DllImport("user32.dll")] static extern bool CloseDesktop(nint handle);
     [DllImport("user32.dll")] static extern bool GetUserObjectInformationW(nint handle, int index, [Out] byte[] value, int capacity, out int needed);
@@ -45,25 +48,32 @@ internal static class SessionActions
     }
     static long stamp;
     static uint input;
-    static long? idle;
+    static long idleSince;
     static readonly int session = Process.GetCurrentProcess().SessionId;
     public static bool Available => Transport.WTSGetActiveConsoleSessionId() == session && !IsLocked();
-    public static Session Read(string? error)
+    static uint? LastTick()
     {
         var info = new LastInput { Size = 8 };
-        long now = Environment.TickCount64;
-        if (!Available || !GetLastInputInfo(ref info))
+        return GetLastInputInfo(ref info) ? info.Tick : null;
+    }
+    public static bool SameInput(string inputEpoch) =>
+        uint.TryParse(inputEpoch, out uint expected) && LastTick() == expected;
+    public static Session Read(string? error)
+    {
+        if (!Available || LastTick() is not uint tick)
         {
-            stamp = 0; idle = null;
+            stamp = 0;
             return new(session, true, null, "", "", error);
         }
-        uint elapsed = Planner.IdleDelta((uint)now, info.Tick);
-        if (stamp == 0 || now - stamp > 15000 || elapsed > now || (info.Tick != input && elapsed > now - stamp + 1500))
-            idle = 0;
-        else if (info.Tick != input) idle = elapsed;
-        else idle += now - stamp;
-        stamp = now; input = info.Tick;
-        return new(session, false, idle / 1000, input.ToString(), "", error);
+        long now = Uptime;
+        uint elapsed = Planner.IdleDelta((uint)now, tick);
+        // A new session or a gap starts a fresh observation even if the raw
+        // last-input tick is older. Keep that origin across subsequent pulses.
+        if (stamp == 0 || now - stamp > 15000 || elapsed > now || (tick != input && elapsed > now - stamp + 1500))
+            idleSince = now;
+        else if (tick != input) idleSince = now - elapsed;
+        stamp = now; input = tick;
+        return new(session, false, (now - idleSince) / 1000, input.ToString(), "", error) { IdleSinceTick = idleSince };
     }
 
     static readonly SemaphoreSlim inputGate = new(1, 1);
@@ -298,39 +308,26 @@ internal static class SessionActions
             return started == null ? AgentMessages.Launch(null, null) : await WatchLaunch(started, deadline, ct).ConfigureAwait(false);
     }
     // deadline is when the report must be ready. ct is cancelled at that time or when the session changes.
-    public static async Task<Result> Execute(Rule r, DateTimeOffset deadline, CancellationToken ct, long? noInputSince = null)
+    public static async Task<Result> Execute(Rule r, DateTimeOffset deadline, CancellationToken ct,
+        string inputEpoch, DisplayRequests.PendingOff? off)
     {
         ct.ThrowIfCancellationRequested();
         if (!Available || Validation.Rule(r) != null) return Result.Skip(Invalid);
         switch (r.Action)
         {
             case ActionKind.MonitorOn or ActionKind.MonitorOff:
-                if (r.Action == ActionKind.MonitorOff && noInputSince is long boundary)
+                bool on = r.Action == ActionKind.MonitorOn;
+                bool CanSend()
                 {
-                    var info = new LastInput { Size = 8 };
-                    if (!GetLastInputInfo(ref info) || !IdleSince(Environment.TickCount64, boundary, info.Tick))
-                        return Result.Skip(KeepDisplay);
+                    uint? last = off?.CheckInput == true ? LastTick() : null;
+                    ct.ThrowIfCancellationRequested();
+                    return DateTimeOffset.UtcNow < deadline && (on || off?.CanSend(Uptime, last) == true);
                 }
-                ct.ThrowIfCancellationRequested();
-                // One chosen screen goes through DDC/CI only. A screen that cannot be identified is held, never broadcast.
-                if (r.Display is { } screen)
-                {
-                    // A DDC/CI query can outlive the dispatch. Repeat the session, deadline and
-                    // recovery input checks at the last possible point before sending power.
-                    bool CanSend()
-                    {
-                        if (!Available) return false;
-                        if (r.Action == ActionKind.MonitorOff && noInputSince is long start)
-                        {
-                            var last = new LastInput { Size = 8 };
-                            if (!GetLastInputInfo(ref last) || !IdleSince(Environment.TickCount64, start, last.Tick)) return false;
-                        }
-                        ct.ThrowIfCancellationRequested();
-                        return DateTimeOffset.UtcNow < deadline;
-                    }
-                    return Screens.Target(screen, r.Action == ActionKind.MonitorOn, CanSend);
-                }
-                return Screens.Request(r.Action == ActionKind.MonitorOn);
+                if (!CanSend()) return Result.Skip(on ? AgentMessages.Timeout : KeepDisplay);
+                // Target repeats the check after its final topology lookup, immediately before SetVCPFeature.
+                return r.Display is { } screen
+                    ? Screens.Target(screen, on, () => Available && CanSend())
+                    : Screens.Request(on);
             case ActionKind.Keys or ActionKind.Click: return await InputAction(r, ct);
             case ActionKind.CloseApp or ActionKind.RestartApp or ActionKind.Launch: return await ApplicationAction(r, deadline, ct);
             case ActionKind.Volume:
@@ -346,7 +343,11 @@ internal static class SessionActions
                 using (ct.Register(player.Stop)) { player.PlaySync(); }
                 ct.ThrowIfCancellationRequested();
                 return AgentMessages.Sound(output);
-            case ActionKind.LogOff: return ExitWindowsEx(0, 0) ? Result.Unknown(Submitted) : Result.Fail(Fail);
+            case ActionKind.LogOff:
+                // Close the interval between the service's idle check and the console action.
+                if (r.Trigger == Trigger.Idle && !SameInput(inputEpoch)) return Result.Skip(Invalid);
+                ct.ThrowIfCancellationRequested();
+                return ExitWindowsEx(0, 0) ? Result.Unknown(Submitted) : Result.Fail(Fail);
             default: return Result.Skip(Invalid);
         }
     }

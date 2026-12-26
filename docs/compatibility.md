@@ -1,4 +1,4 @@
-# WinAutoTask beta.26 · 환경별 검증 / Compatibility
+# WinAutoTask beta.29 · 환경별 검증 / Compatibility
 
 서로 다른 승인 화면은 같은 시각에 예약할 수 있습니다. 전체 화면 명령은 모든 화면과 충돌합니다. 절전 복귀 시 개별 화면의 새 예약이나 의도한 건너뛰기와 충돌하는 과거 전체 화면 명령은 생략합니다. 이때 나머지 화면도 해당 전체 명령을 받지 않습니다. 두 대 이상의 실물 장비에서 복귀 순서와 입력 후 끄기 차단을 확인하세요.
 
@@ -16,6 +16,13 @@ Distinct approved screens may run concurrently. An all-screen command conflicts 
 | Ubuntu 24.04 Arm64 | 공용 규칙 시험 · Core library CI only. No Linux desktop, tray or service package. |
 
 [Microsoft .NET operating system support](https://learn.microsoft.com/en-us/dotnet/core/install/windows#supported-versions) · [GitHub runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+
+### beta.29 설치와 이전 / Installation and migration
+
+- beta.26에서 업데이트할 때 일반판과 오프라인판에서 실행 중, 무기한 중지, 시간제 중지 상태를 구분해 검사합니다. 업그레이드 후에는 자동화가 중지됩니다. 예약과 설정을 검토한 뒤 직접 재개하세요.
+- Test the beta.26 upgrade with running, indefinite and timed pauses across standard and offline installers. Automation stays paused after upgrade. Review schedules and settings before resuming.
+- x64에서 Arm64 패키지를 빌드해도 Arm64에서 실행한 결과는 별도로 확인해야 합니다. 실제 설치와 복구 시험은 업무용 PC와 분리한 장비에서 진행하세요.
+- Cross-building an Arm64 package on x64 still requires native validation on Arm64. Use a separate test PC for real installation and recovery checks.
 
 ## 격리 장비 점검 / Isolated hardware checklist
 

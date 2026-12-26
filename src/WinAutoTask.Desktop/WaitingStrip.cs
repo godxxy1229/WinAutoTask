@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using static WinAutoTask.Core.I18n;
@@ -15,12 +16,16 @@ namespace WinAutoTask.Desktop;
 internal sealed class WaitingStrip : Border
 {
     readonly TextBlock label = new() { TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+    readonly ScrollViewer message = new() { MaxHeight = 80, VerticalAlignment = VerticalAlignment.Center,
+        PanningMode = PanningMode.VerticalOnly, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, IsTabStop = false };
     readonly TextBlock glyph = new() { FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 15,
         Margin = new(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
     readonly Button button = new() { MinHeight = 32, Padding = new(14, 4, 14, 4), Margin = new(12, 0, 0, 0), BorderThickness = new(1),
         VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeights.SemiBold, Cursor = Cursors.Hand, FocusVisualStyle = null,
         Visibility = Visibility.Collapsed };
     Action? run;
+    Action? restoreLayout;
     IInputElement? before;
     internal string Text => label.Text;
     /// <summary>The offered action, or null while there is none.</summary>
@@ -44,7 +49,9 @@ internal sealed class WaitingStrip : Border
         var row = new DockPanel();
         row.Children.Add(glyph);
         row.Children.Add(button);
-        row.Children.Add(label);
+        message.Content = label;
+        message.ScrollChanged += (_, _) => message.IsTabStop = message.ScrollableHeight > 0;
+        row.Children.Add(message);
         Child = row;
     }
     void Tone(bool calm)
@@ -80,6 +87,35 @@ internal sealed class WaitingStrip : Border
     }
     internal static WaitingStrip? Find(Window window) => Root(window)?.Children.OfType<WaitingStrip>().FirstOrDefault();
 
+    // At the minimum window size the native caption still names the dialog.
+    // Keep the warning summary, stop action and footer pinned. Give the two
+    // scrollable messages independent space, even for a long storage warning.
+    void FitConfirmation(Grid root)
+    {
+        if (root.Children.OfType<DockPanel>().FirstOrDefault() is not { } head ||
+            root.Children.OfType<Border>().FirstOrDefault(b => b.Child is WrapPanel) is not { } footer) return;
+        var heading = head.Children.OfType<UIElement>().Where(c => DockPanel.GetDock(c) != Dock.Bottom).ToArray();
+        var margin = head.Margin;
+        var inset = footer.Padding;
+        var padding = Padding;
+        bool compact = false;
+        void Compact(bool value)
+        {
+            if (compact == value) return;
+            compact = value;
+            foreach (var part in heading) part.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+            head.Margin = compact ? new(10, 0, 10, 0) : margin;
+            footer.Padding = compact ? new(8, 2, 8, 2) : inset;
+            Padding = compact ? new(8, 2, 8, 2) : padding;
+            message.MaxHeight = compact ? 40 : 80;
+        }
+        // Auto rows can make ActualHeight taller than the client itself.
+        void Resize(object? sender, SizeChangedEventArgs e) => Compact(LayoutInformation.GetLayoutSlot(root).Height < 300);
+        root.SizeChanged += Resize;
+        Compact(LayoutInformation.GetLayoutSlot(root).Height < 300);
+        restoreLayout = () => { root.SizeChanged -= Resize; Compact(false); };
+    }
+
     /// <summary>
     /// Shows the text and an optional action, or removes the line when the text is null. Repeating the same content changes
     /// nothing. A calm line reports a pause that is in place.
@@ -92,6 +128,7 @@ internal sealed class WaitingStrip : Border
         {
             if (strip == null) return;
             strip.SetOffer(null, null, null);
+            strip.restoreLayout?.Invoke();
             root.Children.Remove(strip);
             foreach (UIElement child in root.Children) Grid.SetRow(child, Math.Max(0, Grid.GetRow(child) - 1));
             root.RowDefinitions.RemoveAt(0);
@@ -107,9 +144,11 @@ internal sealed class WaitingStrip : Border
             root.RowDefinitions.Insert(0, new RowDefinition { Height = GridLength.Auto });
             Grid.SetColumnSpan(strip, Math.Max(1, root.ColumnDefinitions.Count));
             root.Children.Insert(0, strip);
+            if (window is FluentDialog) strip.FitConfirmation(root);
         }
         bool spoken = strip.Text != text;
         strip.label.Text = text;
+        if (spoken) strip.message.ScrollToTop();
         strip.Tone(calm);
         strip.SetOffer(action, help, run);
         Fit(window);

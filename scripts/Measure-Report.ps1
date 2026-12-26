@@ -49,7 +49,9 @@ param(
     [ValidateRange(1,1440)][double]$MaxGapMinutes=60,
     # CPU time per process. 480 is 0.2% of a PC with four logical processors. Use 120 for each logical processor.
     [ValidateRange(0,10000000)][double]$MaxCpuMsPerMinute=480,
-    [string]$Json
+    [string]$Json,
+    # Soak checkpoints exclude startup CPU. Standalone reports retain the whole-instance average.
+    [switch]$ExcludeWarmupCpu
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
@@ -85,7 +87,7 @@ function Get-WatGrowth($values,[double]$hours){
     $quarter=[int][math]::Floor($values.Count/4)
     $first=Get-WatMedian $values.GetRange(0,$quarter)
     $last=Get-WatMedian $values.GetRange($values.Count-$quarter,$quarter)
-    return [pscustomobject]@{First=[math]::Round($first,2);Last=[math]::Round($last,2);Growth=[math]::Round($last-$first,2)
+    return [pscustomobject]@{First=[math]::Round($first,2);Last=[math]::Round($last,2);Growth=$last-$first
         # The two medians are about three quarters of the period apart. Less than a day is not projected to a daily rate.
         PerDay=$(if($hours -ge 24){[math]::Round(($last-$first)/($hours*0.75/24),3)}else{$null})}
 }
@@ -128,7 +130,7 @@ function Get-WatRecentMemory($instance){
         return $check
     }
     $baseline=[math]::Min((Get-WatMedian $previous),(Get-WatMedian $values.GetRange(0,$before)))
-    $rise=[math]::Round($medians[0]-$baseline,2)
+    $rise=$medians[0]-$baseline
     $check.Recent=[math]::Round($medians[0],2)
     $check.Baseline=[math]::Round($baseline,2)
     if($rise -le $MaxPrivateGrowthMiB){$check.Result='Steady';return $check}
@@ -137,7 +139,7 @@ function Get-WatRecentMemory($instance){
     $climbs=$true
     foreach($i in 0..2){if($medians[$i]-$medians[$i+1] -le $margin){$climbs=$false}}
     $check.Result=if($climbs){'Rising'}else{'Step'}
-    $check.Notice="$label PrivateMiB is $rise above its earlier level of $($check.Baseline)" + $(
+    $check.Notice="$label PrivateMiB is $([math]::Round($rise,2)) above its earlier level of $($check.Baseline)" + $(
         if($climbs){' and rose in each of the last three hours'}else{'. It is not rising steadily. Observe it again before calling it a leak'})
     return $check
 }
@@ -145,18 +147,25 @@ function Get-WatRecentMemory($instance){
 function Get-WatCpuCheck($instance,[double]$limit){
     $label="PID $($instance.ProcessId)"
     $check=[pscustomobject]@{Result='NotAssessed';Short=$false;Average=$null;Recent=$null;Notice=''}
+    $average=$recent=$null
     $count=$instance.CpuValues.Count
     if($count){
         $lastAt=$instance.CpuAt[$count-1]
         # Only the time between the first and last CPU reading counts. Missing readings must not lower the rate.
         $minutes=($lastAt-$instance.CpuAt[0]).TotalMinutes
-        if($minutes -gt 0){$check.Average=[math]::Round(($instance.CpuValues[$count-1]-$instance.CpuValues[0])/$minutes,1)}
+        if($minutes -gt 0){
+            $average=($instance.CpuValues[$count-1]-$instance.CpuValues[0])/$minutes
+            $check.Average=[math]::Round($average,1)
+        }
         if(($instance.Last-$lastAt).TotalMinutes -le $limit){
             for($i=$count-2;$i -ge 0;$i--){
                 $minutes=($lastAt-$instance.CpuAt[$i]).TotalMinutes
                 if($minutes -lt 60){continue}
                 # After a long gap this would be the average of many hours.
-                if($minutes -le 60+$limit){$check.Recent=[math]::Round(($instance.CpuValues[$count-1]-$instance.CpuValues[$i])/$minutes,1)}
+                if($minutes -le 60+$limit){
+                    $recent=($instance.CpuValues[$count-1]-$instance.CpuValues[$i])/$minutes
+                    $check.Recent=[math]::Round($recent,1)
+                }
                 break
             }
         }
@@ -168,8 +177,8 @@ function Get-WatCpuCheck($instance,[double]$limit){
         return $check
     }
     $over=@(
-        if($null -ne $check.Average -and $check.Average -gt $MaxCpuMsPerMinute){"$($check.Average) ms per minute on average"}
-        if($null -ne $check.Recent -and $check.Recent -gt $MaxCpuMsPerMinute){"$($check.Recent) ms per minute in the last hour"}
+        if($null -ne $average -and $average -gt $MaxCpuMsPerMinute){"$($check.Average) ms per minute on average"}
+        if($null -ne $recent -and $recent -gt $MaxCpuMsPerMinute){"$($check.Recent) ms per minute in the last hour"}
     )
     if($over.Count){
         $check.Result='Over'
@@ -208,9 +217,11 @@ function Get-WatInstanceReport($instance,[string[]]$needed,[datetime]$end){
     if($instance.Gaps.Count){
         $interval=Get-WatMedian $instance.Gaps
         $gap=($instance.Gaps | Measure-Object -Maximum).Maximum
-        if($minutes -gt 0){$coverage=[math]::Min(100,100*$instance.Gaps.Count*$interval/$minutes)}
+        # Estimate missing timestamps separately from the share of valid readings at those timestamps.
+        if($minutes -gt 0){$coverage=[math]::Min(100.0,100.0*$instance.Gaps.Count*$interval/$minutes)}
     }
-    $limit=[math]::Max($MaxGapMinutes,[math]::Min(90,1.5*$interval))
+    $limit=$MaxGapMinutes
+    if($interval -gt 40){$limit=[math]::Max($limit,[math]::Min(90.0,1.5*$interval))}
     $label="PID $($instance.ProcessId)"
     $problems=New-Object Collections.Generic.List[string]
     $unmeasured=New-Object Collections.Generic.List[string]
@@ -226,18 +237,18 @@ function Get-WatInstanceReport($instance,[string[]]$needed,[datetime]$end){
         $isNeeded=$needed -contains $name
         $count=0;$change=$null;$lastValid=$null;$share=$null
         # Without a single value, the whole time after the warm-up is one gap.
-        $hole=[math]::Max(0,$window)
+        $hole=[math]::Max(0.0,$window)
         if($instance.Series.ContainsKey($name)){
             $series=$instance.Series[$name]
             $count=$series.Values.Count
-            $hole=[math]::Max(0,[math]::Max($series.Gap,($instance.Last-$series.LastAt).TotalMinutes))
+            $hole=[math]::Max(0.0,[math]::Max($series.Gap,($instance.Last-$series.LastAt).TotalMinutes))
             if($count){$lastValid=$series.LastAt.ToString('O')}
             $change=Get-WatGrowth $series.Values ($minutes/60)
         }
-        if($window -gt 0 -and $interval -gt 0){$share=[math]::Min(100,100*$count*$interval/$window)}
+        if($instance.WarmSamples){$share=100.0*$count/$instance.WarmSamples}
         if($change -and $limits.ContainsKey($name) -and $change.Growth -gt $limits[$name]){
             $growing.Add($name)
-            $growth.Add("$label $name grew by $($change.Growth). The limit is $($limits[$name])")
+            $growth.Add("$label $name grew by $([math]::Round($change.Growth,2)). The limit is $($limits[$name])")
         }
         if($isNeeded){
             if($count -lt $minimumValues){$enough=$false}
@@ -246,13 +257,13 @@ function Get-WatInstanceReport($instance,[string[]]$needed,[datetime]$end){
                 $problems.Add("$label has no valid $name")
             }elseif($hole -gt $limit -and $hole -gt $gap){
                 $problems.Add("$label has no valid $name for $([math]::Round($hole,1)) minutes" + $(if($lastValid){". Last valid at $lastValid"}))
-            }elseif($countable -and !$sparse -and $share -lt $minimumCoverage){
+            }elseif($countable -and $share -lt $minimumCoverage){
                 $problems.Add("$label has a valid $name in only $([math]::Round($share,1))% of the samples")
             }
         }
         if($change -or $isNeeded){
             [pscustomobject][ordered]@{Name=$name
-                First=$(if($change){$change.First});Last=$(if($change){$change.Last});Growth=$(if($change){$change.Growth});PerDay=$(if($change){$change.PerDay})
+                First=$(if($change){$change.First});Last=$(if($change){$change.Last});Growth=$(if($change){[math]::Round($change.Growth,2)});PerDay=$(if($change){$change.PerDay})
                 ValidSamples=$count
                 CoveragePercent=$(if($null -ne $share){[math]::Round($share,1)})
                 LongestGapMinutes=[math]::Round($hole,1)
@@ -308,11 +319,14 @@ Import-Csv -LiteralPath $Path | ForEach-Object {
     if($instance.Samples){$instance.Gaps.Add([math]::Abs(($at-$instance.Last).TotalMinutes))}
     $instance.Samples++
     $instance.Last=$at
-    if($hasCpu -and $row.CpuMs){
-        $instance.CpuValues.Add([double]::Parse($row.CpuMs,$invariant))
+    $warm=($at-$instance.First).TotalMinutes -ge $WarmupMinutes
+    if(($warm -or !$ExcludeWarmupCpu) -and $hasCpu -and $row.CpuMs -and
+        [double]::TryParse($row.CpuMs.Replace(',','.'),[Globalization.NumberStyles]::Float,$invariant,[ref]$number) -and
+        $number -ge 0 -and ![double]::IsInfinity($number)){
+        $instance.CpuValues.Add($number)
         $instance.CpuAt.Add($at)
     }
-    if(($at-$instance.First).TotalMinutes -lt $WarmupMinutes){return}
+    if(!$warm){return}
     $instance.WarmSamples++
     # GetGuiResources returns 0 when it fails. One zero is real only if the other count was read.
     $guiRead=$false
@@ -320,7 +334,7 @@ Import-Csv -LiteralPath $Path | ForEach-Object {
     foreach($name in $present){
         # Export-Csv may use a decimal comma. Blank means the value could not be read. A running process never has 0 bytes, handles or threads.
         if(!$row.$name -or -not [double]::TryParse($row.$name.Replace(',','.'),[Globalization.NumberStyles]::Float,$invariant,[ref]$number)){continue}
-        if(-not ($number -gt 0 -or ($number -eq 0 -and $guiRead -and $guiMetrics -contains $name))){continue}
+        if([double]::IsInfinity($number) -or -not ($number -gt 0 -or ($number -eq 0 -and $guiRead -and $guiMetrics -contains $name))){continue}
         $series=$instance.Series[$name]
         $series.Values.Add($number)
         if($name -eq 'PrivateMiB'){$instance.MemoryAt.Add($at)}

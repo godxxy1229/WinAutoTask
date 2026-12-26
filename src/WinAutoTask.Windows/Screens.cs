@@ -7,6 +7,59 @@ using Microsoft.Win32;
 using WinAutoTask.Core;
 namespace WinAutoTask.Windows;
 
+// The tray begins and retires requests on its UI thread, in delivery order. Workers only read their
+// own OFF guard. An ON can finish while an older DDC query is still running, so its veto must stick.
+public sealed class DisplayRequests
+{
+    readonly List<PendingOff> pending = [];
+
+    public void ObserveOn(string? display)
+    {
+        foreach (var off in pending)
+            if (DisplayTargets.Overlap(display, off.Display)) off.Superseded = true;
+    }
+
+    public PendingOff? Begin(Dispatch job, string inputEpoch)
+    {
+        if (job.Rule.Action == ActionKind.MonitorOn) ObserveOn(job.Rule.Display);
+        if (job.Rule.Action != ActionKind.MonitorOff) return null;
+        var off = new PendingOff(this, job, inputEpoch);
+        pending.Add(off);
+        return off;
+    }
+
+    public sealed class PendingOff : IDisposable
+    {
+        readonly DisplayRequests owner;
+        readonly long? boundary;
+        readonly uint? expected;
+        internal readonly string? Display;
+        internal volatile bool Superseded;
+        public bool CheckInput { get; }
+
+        internal PendingOff(DisplayRequests owner, Dispatch job, string inputEpoch)
+        {
+            this.owner = owner;
+            Display = job.Rule.Display;
+            boundary = job.NoInputSince;
+            // Pin the sample from the pulse that collected the job, before any worker or device delay.
+            // A normal calendar or hotkey OFF has no idle condition (the key release itself is input).
+            CheckInput = job.Rule.Trigger == Trigger.Idle || boundary != null;
+            if (CheckInput && uint.TryParse(inputEpoch, out uint tick)) expected = tick;
+        }
+
+        public bool CanSend(long uptime, uint? lastInput) =>
+            (!CheckInput || lastInput is uint tick && tick == expected &&
+                (boundary is not long since || AgentMessages.IdleSince(uptime, since, tick))) && !Superseded;
+
+        public void Dispose()
+        {
+            Superseded = true;
+            owner.pending.Remove(this);
+        }
+    }
+}
+
 public static class Screens
 {
     [DllImport("user32.dll", SetLastError = true)] static extern nint SendMessageTimeoutW(nint h, uint msg, nint w, nint l, uint flags, uint timeout, out nint result);

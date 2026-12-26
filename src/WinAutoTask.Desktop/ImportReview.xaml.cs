@@ -46,11 +46,15 @@ public sealed record ImportView(int Line, ImportDisposition Status, string Statu
     /// <summary>Filter key. Replacement rows are grouped by change and rejected file items by their status.</summary>
     public string Group => Change?.ToString() ?? Status.ToString();
     /// <summary>The same row with what still has to be checked on this PC. A held schedule says so whether it is on or off.</summary>
-    public ImportView With(DisplayReadiness check, DateTimeOffset now)
+    public ImportView With(DisplayReadiness check, DateTimeOffset now, DateTimeOffset? first = null)
     {
         List<string> notes = [];
         if (check.Held) notes.Add(T("지정 화면 확인 필요") + " · " + (check.Screen == ScreenCheck.Missing ? T("이 PC에 없는 화면") : T("이 PC에서 승인 전")));
-        if (check.OnPlan is { } plan)
+        if (first is { } at)
+            notes.Add(check.OnPlan == null ? T("첫 켜기 {0}", EditPreview.At(at)) : T("첫 끄기 {0}", EditPreview.At(at)));
+        if (check.OnPlan is { Automatic: { } on })
+            notes.Add(T("{0} 자동 켜기 예정", EditPreview.At(on)));
+        else if (check.OnPlan is { } plan)
             notes.Add(plan == default ? check.EveryScreen ? T("모든 화면을 다시 켜는 예약 없음") : T("이 화면을 다시 켜는 예약 없음") :
                 global::WinAutoTask.Desktop.DateText.DisplayOn(plan, now));
         // Displays without unattended approval are summed up above the table, because that applies to all of them at once.
@@ -82,6 +86,8 @@ public sealed record ImportView(int Line, ImportDisposition Status, string Statu
         bool added = row.Added != null;
         string status = row.Status switch
         {
+            _ when row.HeldOff => T("끄기 보류 · 확인 필요"),
+            _ when row.DisabledLocal || row.HistoryIncomplete => T("확인 필요 · 제외"),
             ImportDisposition.Review => added ? T("꺼짐 · 확인 필요") : T("확인 필요 · 제외"),
             ImportDisposition.Conflict => added ? T("꺼짐 · 켜기 불가") : T("켜기 불가 · 제외"),
             ImportDisposition.Duplicate => T("중복 · 제외"),
@@ -89,6 +95,7 @@ public sealed record ImportView(int Line, ImportDisposition Status, string Statu
         };
         string tone = row.Status switch
         {
+            _ when row.DisabledLocal || row.HistoryIncomplete => "Alert",
             ImportDisposition.Enabled => "Good",
             ImportDisposition.Disabled => "Blue",
             ImportDisposition.Review or ImportDisposition.Conflict => "Alert",
@@ -104,8 +111,10 @@ public sealed record ImportView(int Line, ImportDisposition Status, string Statu
     {
         var rule = entry.After ?? entry.Before!;
         string status = entry.Change == ImportChange.Remove ? Label(entry.Change) : Label(entry.Change) + " · " + (rule.Enabled ? T("켜짐") : T("꺼짐"));
-        if (row?.Source.RequiresReview == true) status += " · " + T("확인 필요");
-        string tone = entry.Change == ImportChange.Remove || entry.Held || row?.Source.RequiresReview == true ? "Alert" : entry.Change == ImportChange.Unchanged ? "Muted" : rule.Enabled ? "Good" : "Blue";
+        if (row?.HeldOff == true) status += " · " + T("끄기 보류 · 확인 필요");
+        else if (row?.Source.RequiresReview == true || row?.HistoryIncomplete == true) status += " · " + T("확인 필요");
+        string tone = entry.Change == ImportChange.Remove || entry.Held || row?.Source.RequiresReview == true || row?.HistoryIncomplete == true
+            ? "Alert" : entry.Change == ImportChange.Unchanged ? "Muted" : rule.Enabled ? "Good" : "Blue";
         return new(entry.Line, row?.Status ?? ImportDisposition.Excluded, status, tone, rule.Name.Length > 0 ? rule.Name : rule.Label,
             ScheduleText(rule), Describe(rule), Explain(entry), entry.Change)
             { Details = entry.Change == ImportChange.Update && entry.Before!.Dates.Length > 0 &&
@@ -130,6 +139,8 @@ public sealed record ImportView(int Line, ImportDisposition Status, string Statu
     // The accessible tooltip lists every holiday, including those abbreviated in the row.
     public string Details { get; init; } = "";
     public bool HasDetails => Details.Length > 0;
+    public string SelectedText => string.Join("\n", new[] { Item + " · " + StatusText, Action, Target, Reason, Details }
+        .Where(part => part.Length > 0));
     static string FullDates(Schedule? r) => r == null || r.Dates.Length == 0 ? "" :
         (r.OnlyDates ? T("지정일만") : T("제외일")) + "  " + r.Dates.Replace(",", ", ");
     /// <summary>What a replacement changes in plain words, followed by why a schedule stays off.</summary>
@@ -179,13 +190,13 @@ public sealed record ImportView(int Line, ImportDisposition Status, string Statu
 /// <summary>
 /// Import review. The caller parses the file. Every option change runs ScheduleChanges.Preview again and the table,
 /// counts and apply button always describe exactly what Apply would save. Nothing here talks to the service.
-/// Adding is the default. Matching a JSON file returns Result.Replacement and needs an explicit confirmation
-/// whenever local schedules are deleted or changed.
+/// Adding is the default. Any change to existing schedules needs explicit confirmation.
 /// Screens that this PC does not have can be pointed at local ones. That changes the target only and never approves a screen.
 /// </summary>
 public partial class ImportReview : Window
 {
     readonly State state;
+    readonly Snapshot? basis;
     readonly ImportPlan plan;
     readonly bool isJson;
     readonly bool demo;
@@ -194,6 +205,7 @@ public partial class ImportReview : Window
     // Screen IDs of the file and the local screens chosen for them. Empty until the operator chooses.
     readonly Dictionary<string, string> screenMap = new(StringComparer.Ordinal);
     readonly List<ComboBox> screenBoxes = [];
+    readonly HashSet<Guid> chosenStarts = [];
     sealed record ScreenOption(string? Id, string Text) { public override string ToString() => Text; }
     int held;
     readonly PreferenceChange[] changes;
@@ -210,7 +222,7 @@ public partial class ImportReview : Window
     public ImportPreview? Result { get; private set; }
     public ImportPreview? Current { get; private set; }
     public ImportMode Mode { get; private set; } = ImportMode.Preserve;
-    /// <summary>True when the user chose to make the list match this JSON file. Result.Replacement is then the complete new list.</summary>
+    /// <summary>True when the user chose to match this JSON file, including settings-only changes.</summary>
     public bool MatchFile { get; private set; }
     public bool ApplySettings => changes.Length > 0 && UseSettings.IsChecked == true;
     public IReadOnlyList<PreferenceChange> SettingDifferences => changes;
@@ -220,8 +232,9 @@ public partial class ImportReview : Window
     /// <param name="displayId">Snapshot.DisplayId, used only to say whether unattended use is approved. Null when unknown.</param>
     /// <param name="screens">Screens of this PC. Read once here when the file names a screen and none are given.</param>
     public ImportReview(State state, ImportPlan plan, bool isJson, string fileName, bool demo,
-        string? displayId = null, Screens.ScreenChoice[]? screens = null)
+        string? displayId = null, Screens.ScreenChoice[]? screens = null, Snapshot? basis = null)
     {
+        this.basis = basis;
         this.state = state; this.plan = plan; this.isJson = isJson; this.demo = demo; this.displayId = displayId;
         // Small reviews can update within a frame. Bound both the existing list and the file,
         // since display-on advice also searches schedules already on this PC.
@@ -231,7 +244,7 @@ public partial class ImportReview : Window
         InitializeComponent();
         Width = Math.Min(Width, SystemParameters.WorkArea.Width); Height = Math.Min(Height, SystemParameters.WorkArea.Height);
         SourceInfo.Text = string.Join("  ·  ", new[] { fileName, isJson ? "JSON" : "TXT", isJson ? T("항목 {0}개", plan.Lines.Length) : T("{0}행", plan.Lines.Length), demo ? T("모의 모드") : "" }.Where(s => s.Length > 0));
-        changes = PreferenceChanges.Compare(state.Settings, plan.Settings);
+        changes = PreferenceChanges.Compare(state.Settings, plan.SettingsFor(state.Settings));
         SettingChanges.ItemsSource = changes;
         // No differences: the whole option is hidden. Differences: it is shown unticked with only the changed settings.
         SettingsCard.Visibility = changes.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -266,6 +279,7 @@ public partial class ImportReview : Window
     void Recalculate(object sender, RoutedEventArgs e)
     {
         if (!ready) return;
+        chosenStarts.Clear();
         Mode = ModeKeep.IsChecked == true ? ImportMode.Preserve : ModeEligible.IsChecked == true ? ImportMode.EnableEligible : ImportMode.Disabled;
         bool matchFile = isJson && MethodReplace.IsChecked == true;
         if (matchFile != MatchFile || chips.Count == 0)
@@ -290,6 +304,7 @@ public partial class ImportReview : Window
         Outcome.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
         RunNote.Text = "";
         ConfirmReplace.IsEnabled = false;
+        StartCard.IsEnabled = false;
         if (ConfirmReplace.Visibility == Visibility.Visible) ConfirmReplace.Visibility = Visibility.Hidden;
         ErrorBar.Visibility = UnattendedNote.Visibility = Empty.Visibility = Visibility.Collapsed;
         Chips.Visibility = Table.Visibility = Visibility.Hidden;
@@ -314,12 +329,13 @@ public partial class ImportReview : Window
         using var work = new CancellationTokenSource();
         running = work;
         var mapping = new Dictionary<string, string>(screenMap, StringComparer.Ordinal);
+        var starts = new HashSet<Guid>(chosenStarts);
         var mode = Mode;
         bool settings = ApplySettings, replace = MatchFile;
         ReviewData? data = null;
         try
         {
-            ReviewData Read() => Compute(mapping, mode, settings, replace, work.Token);
+            ReviewData Read() => Compute(mapping, starts, mode, settings, replace, work.Token);
             data = background ? await Task.Run(Read, work.Token) : Read();
         }
         catch (OperationCanceledException) when (work.IsCancellationRequested) { }
@@ -330,7 +346,8 @@ public partial class ImportReview : Window
         if (work.IsCancellationRequested || data == null) { RefreshPreview(null); return; }
 
         // Recheck time-dependent results on Apply. Keep the exact IDs the operator reviewed.
-        if (applying != null && data.Preview.Error == null && rows.SequenceEqual(data.Rows) &&
+        if (applying != null && data.Preview.Request != null && rows.SequenceEqual(data.Rows) &&
+            applying.Starts.SequenceEqual(data.Preview.Starts) &&
             Deadline == data.Deadline && !(Deadline <= DateTimeOffset.UtcNow))
         {
             Current = Result = applying;
@@ -341,6 +358,7 @@ public partial class ImportReview : Window
         ConfirmReplace.IsEnabled = true;
         Chips.Visibility = Table.Visibility = Visibility.Visible;
         Current = data.Preview;
+        ShowStarts(Current);
         Deadline = data.Deadline;
         rows = data.Rows;
         held = data.Held;
@@ -355,44 +373,56 @@ public partial class ImportReview : Window
     }
 
     // Only immutable inputs and the captured options are read here. No dispatcher objects.
-    ReviewData Compute(Dictionary<string, string> mapping, ImportMode mode, bool settings, bool replace, CancellationToken token)
+    ReviewData Compute(Dictionary<string, string> mapping, HashSet<Guid> starts, ImportMode mode, bool settings, bool replace, CancellationToken token)
     {
         var now = DateTimeOffset.Now;
         var zone = TimeZoneInfo.Local;
-        var preview = ScheduleChanges.Preview(state, ScheduleChanges.MapScreens(plan, mapping), isJson, mode, settings, now, zone, replace);
+        var preview = ScheduleChanges.Preview(state, ScheduleChanges.MapScreens(plan, mapping), isJson, mode, settings, now, zone, replace, starts, basis);
         token.ThrowIfCancellationRequested();
         Schedule[] imported = replace && preview.Diff is { } planned
             ? [.. planned.Entries.Where(x => x.After != null).Select(x => x.After!)] : preview.Added;
-        Schedule[] all = replace ? imported : [.. state.Rules, .. imported];
+        Schedule[] all = preview.Request?.Rules ?? (replace ? imported : [.. state.Rules, .. imported]);
         string[] connected = [.. screens.Select(s => s.Id)];
-        var checks = imported.ToDictionary(r => r.Id, r =>
+        // Core already looked up the automatic ON for each timed OFF. Keep the
+        // existing readiness warnings for manual, conditional and disabled options.
+        var otherWays = all.Where(r => r.Action == ActionKind.MonitorOn && (!r.Enabled || !r.Calendar)).ToArray();
+        var checks = new Dictionary<Guid, DisplayReadiness>();
+        var first = new Dictionary<Guid, DateTimeOffset>();
+        foreach (var row in preview.Rows)
         {
             token.ThrowIfCancellationRequested();
-            return DisplayReadiness.Check(r, all, state.VerifiedDisplays, connected, displayId, now, zone);
-        });
+            if (row.Added is not { } rule) continue;
+            if (row.FirstDisplay is { } at) first[rule.Id] = at;
+            bool timedOff = rule is { Enabled: true, Calendar: true, Action: ActionKind.MonitorOff };
+            var check = DisplayReadiness.Check(timedOff && row.FirstDisplay == null ? rule with { Enabled = false } : rule,
+                timedOff ? otherWays : all, state.VerifiedDisplays, connected, displayId, row.FirstDisplay?.AddTicks(-1) ?? now, zone);
+            if (row.FollowingOn is { } on)
+                check = check with { NoWayOn = false, OnPlan = new(on, false, false, false, false) };
+            checks[rule.Id] = check;
+        }
         int unattended = demo ? 0 : checks.Values.Count(c => c.Unattended);
         int locked = checks.Values.Count(c => c.SkippedWhileLocked && !c.Unattended);
         List<string> lockNotes = [];
         if (unattended > 0) lockNotes.Add(T("모니터 예약 {0}건은 PC가 잠겨 있거나 로그인 전이면 건너뜁니다. 잠금 중 제어를 아직 승인하지 않았습니다.", unattended));
         if (locked > 0) lockNotes.Add(T("PC가 잠겨 있으면 건너뛸 예약 {0}건", locked));
-        ImportView Marked(ImportView view, Schedule? rule) =>
-            rule != null && checks.TryGetValue(rule.Id, out var check) ? view.With(check, now) : view;
+        ImportView Marked(ImportView view, Schedule? rule)
+        {
+            if (rule == null || !checks.TryGetValue(rule.Id, out var check)) return view;
+            if (first.TryGetValue(rule.Id, out var at)) return view.With(check, now, at);
+            if (rule is { Enabled: true, Monitor: true, Calendar: true } && !Planner.Incomplete(basis, rule))
+                view = view with { Reason = (T("다음 실행 없음") + "  " + view.Reason).TrimEnd(), Tone = "Alert" };
+            return view.With(check, now);
+        }
         var views = replace && preview.Diff != null ? ReplacementRows(preview, Marked) : preview.Rows.Select(row => Marked(ImportView.From(
             !isJson && row.Added != null && row.Reason == null ? row with { Reason = row.Source.Category } : row), row.Added)).ToArray();
-        // A stable row label can hide an occurrence expiring during computation
-        // or the final file reread. Only newly scheduled work sets a deadline.
-        var affected = replace && preview.Diff is { } diff
-            ? diff.Entries.Where(e => e.Change != ImportChange.Unchanged).Select(e => e.After).OfType<Schedule>()
-            : preview.Added.AsEnumerable();
-        var deadline = affected.Select(r => EditPreview.Next(r, now)).Min();
-        return new(preview, views, checks.Values.Count(c => c.Held), string.Join("\n", lockNotes), deadline);
+        return new(preview, views, checks.Values.Count(c => c.Held), string.Join("\n", lockNotes), preview.Request?.Until);
     }
 
     void ShowPreview()
     {
         foreach (var (key, label, chip) in chips)
         {
-            int count = key == null ? rows.Length : rows.Count(r => r.Group == key);
+            int count = key == null ? rows.Length : rows.Count(r => Matches(r, key));
             string text = label + "  " + count.ToString(Ui.Culture);
             chip.Content = text;
             AutomationProperties.SetName(chip, text);
@@ -400,6 +430,54 @@ public partial class ImportReview : Window
         }
         ShowRows();
         ShowOutcome();
+    }
+    void ShowStarts(ImportPreview preview)
+    {
+        int gaps = preview.Rows.Count(r => r.HeldOff);
+        int uncertain = preview.Rows.Count(r => r.HeldOff && r.HistoryIncomplete);
+        bool options = preview.Starts.Length > 0;
+        StartCard.IsEnabled = true;
+        StartCard.Visibility = gaps > 0 || options ? Visibility.Visible : Visibility.Collapsed;
+        StartHelp.SetResourceReference(TextBlock.ForegroundProperty, gaps > 0 ? "Alert" : "Ink");
+        StartHelp.Text = string.Join(" ", new[]
+        {
+            uncertain > 0 ? T("이전 실행 기록을 확인할 수 없어 끄기 {0}건을 보류합니다. 저장 후 편집에서 먼저 확인하세요.", uncertain) : "",
+            gaps > uncertain ? T("자동 켜기가 빠져 끄기 {0}건을 보류합니다. 이대로 저장하면 편집에서 확인할 때까지 꺼진 상태로 유지됩니다.", gaps - uncertain) : "",
+            options ? T("기존 켜기 예약의 시작일을 앞당기려면 선택하세요. 적용 전에 결과를 다시 확인하세요.") : ""
+        }.Where(t => t.Length > 0));
+
+        // Reuse each choice on recalculation so keyboard focus stays on the check box.
+        chosenStarts.Clear();
+        for (int i = 0; i < preview.Starts.Length; i++)
+        {
+            var choice = preview.Starts[i];
+            var rule = choice.Before;
+            string target = rule.Display == null ? T("모든 화면 (기본)") :
+                screens.FirstOrDefault(s => s.Id == rule.Display) is { } screen ? Editor.ScreenText(screen, state.VerifiedDisplays) :
+                T("이 PC에 없는 화면") + " · " + rule.Display;
+            string label = rule.Name + " · " + target + "\n" +
+                T("시작일 {0} → {1}", rule.Start.ToString("yyyy-MM-dd", Ui.Culture), choice.After.Start.ToString("yyyy-MM-dd", Ui.Culture)) +
+                "  ·  " + T("첫 켜기 {0}", EditPreview.At(choice.Overlap) + " → " + EditPreview.At(choice.First));
+            if (choice.Selected) chosenStarts.Add(rule.Id);
+            if (i == StartOptions.Children.Count)
+            {
+                var option = new CheckBox { Margin = new(0, 8, 0, 0) };
+                option.Click += (_, _) =>
+                {
+                    if (option.IsChecked == true) chosenStarts.Add((Guid)option.Tag);
+                    else chosenStarts.Remove((Guid)option.Tag);
+                    RefreshPreview(null);
+                };
+                StartOptions.Children.Add(option);
+            }
+            var box = (CheckBox)StartOptions.Children[i];
+            box.Tag = rule.Id;
+            box.Content = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap };
+            AutomationProperties.SetName(box, label);
+            box.IsChecked = choice.Selected;
+        }
+        if (StartOptions.Children.Count > preview.Starts.Length)
+            StartOptions.Children.RemoveRange(preview.Starts.Length, StartOptions.Children.Count - preview.Starts.Length);
     }
     /// <summary>One choice for each screen of the file that is missing here. All its schedules follow that choice.</summary>
     void BuildScreenMap()
@@ -461,16 +539,19 @@ public partial class ImportReview : Window
     {
         Chips.Children.Clear();
         chips.Clear();
-        filter = null;
+        filter = MatchFile ? Important : null;
         List<(string? Key, string Label)> keys = [(null, T("전체"))];
         if (MatchFile)
+        {
+            keys.Insert(0, (Important, T("변경 및 확인 필요")));
             keys.AddRange(new[] { ImportChange.Add, ImportChange.Update, ImportChange.Remove, ImportChange.Unchanged }
                 .Select(c => ((string?)c.ToString(), ImportView.Label(c))));
+        }
         keys.AddRange(Enum.GetValues<ImportDisposition>().Where(d => !MatchFile || d is ImportDisposition.Duplicate or ImportDisposition.Excluded)
             .Select(d => ((string?)d.ToString(), ImportView.Label(d))));
         foreach (var (key, label) in keys)
         {
-            var chip = new RadioButton { Style = (Style)FindResource("Chip"), GroupName = "ImportFilter", Tag = key, IsChecked = key == null };
+            var chip = new RadioButton { Style = (Style)FindResource("Chip"), GroupName = "ImportFilter", Tag = key, IsChecked = key == filter };
             chip.Checked += (_, _) => { filter = (string?)chip.Tag; ShowRows(); };
             chips.Add((key, label, chip)); Chips.Children.Add(chip);
         }
@@ -484,10 +565,15 @@ public partial class ImportReview : Window
             .. preview.Rows.Select(row => byLine.TryGetValue(row.Source.Line, out var entry)
                 ? mark(ImportView.From(entry, row), entry.After) : ImportView.From(row))];
     }
+    const string Important = "Important";
+    static bool Matches(ImportView row, string key) => key == Important
+        ? row.Change != ImportChange.Unchanged || row.Tone == "Alert" : row.Group == key;
     void ShowRows()
     {
-        var shown = filter == null ? rows : rows.Where(r => r.Group == filter).ToArray();
+        var shown = filter == null ? rows : rows.Where(r => Matches(r, filter)).ToArray();
         Table.ItemsSource = shown;
+        Table.Visibility = shown.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        Empty.Text = filter == Important ? T("바뀌는 예약 없음") : T("이 상태에 해당하는 행이 없습니다.");
         Empty.Visibility = shown.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
     void ConfirmChanged(object sender, RoutedEventArgs e)
@@ -502,6 +588,8 @@ public partial class ImportReview : Window
         ErrorText.Text = preview.Error ?? "";
         string settingsNote = settings ? "  ·  " + T("설정 {0}건 변경", changes.Length) : "";
         string heldNote = held > 0 ? "  ·  " + T("실행 보류 {0}건", held) : "";
+        int gaps = preview.Rows.Count(r => r.HeldOff);
+        if (gaps > 0) heldNote += "  ·  " + T("끄기 보류 {0}건", gaps);
         if (MatchFile && preview.Diff is { } diff)
         {
             var after = diff.Entries.Where(x => x.After != null).Select(x => x.After!).ToArray();
@@ -514,27 +602,34 @@ public partial class ImportReview : Window
             Apply.Content = diff.Changes > 0 ? T("예약 목록 바꾸기") : settings ? T("설정만 적용") : T("바뀌는 예약 없음");
             Outcome.Text = blocked ? T("이 파일과 같게 맞출 수 없습니다.") :
                 T("추가 {0}건 · 변경 {1}건 · 삭제 {2}건 · 그대로 {3}건", diff.Added, diff.Updated, diff.Removed, diff.Unchanged) + heldNote + settingsNote;
-            RunNote.Text = blocked ? "" : T("적용 후 켜짐 {0}건 · 꺼짐 {1}건", on, after.Length - on) + "  ·  " + T("바꾸기 전에 백업하며 자동화는 계속 일시 중지됩니다.");
+            RunNote.Text = blocked ? "" : diff.Changes == 0 ? T("예약 순서와 기존 백업을 유지합니다.") :
+                T("적용 후 켜짐 {0}건 · 꺼짐 {1}건", on, after.Length - on) + "  ·  " + T("바꾸기 전에 백업하며 자동화는 계속 일시 중지됩니다.");
         }
         else
         {
-            ConfirmReplace.Visibility = Visibility.Collapsed;
+            int adjusted = preview.Starts.Count(s => s.Selected);
+            ConfirmReplace.Visibility = !blocked && adjusted > 0 ? Visibility.Visible : Visibility.Collapsed;
+            ConfirmText.Text = T("기존 켜기 예약 {0}건의 시작일을 앞당기는 데 동의합니다.", adjusted);
+            AutomationProperties.SetName(ConfirmReplace, ConfirmText.Text);
             int on = preview.Added.Count(r => r.Enabled), off = preview.Added.Length - on;
-            Apply.IsEnabled = !blocked && (preview.Added.Length > 0 || settings);
-            Apply.Content = preview.Added.Length > 0 ? T("예약 {0}건 추가", preview.Added.Length) : settings ? T("설정만 적용") : T("추가할 예약 없음");
+            Apply.IsEnabled = preview.Request != null && (adjusted == 0 || ConfirmReplace.IsChecked == true);
+            Apply.Content = adjusted > 0 ? T("시작일 조정 및 적용") :
+                preview.Added.Length > 0 ? T("예약 {0}건 추가", preview.Added.Length) : settings ? T("설정만 적용") : T("추가할 예약 없음");
             Outcome.Text = blocked ? T("이 파일은 적용할 수 없습니다.") : T("예약 {0}건 추가 · 켜짐 {1}건 · 꺼짐 {2}건", preview.Added.Length, on, off) + heldNote + settingsNote;
-            warn = !blocked && on > 0 && !state.Paused;
-            RunNote.Text = blocked ? "" : warn ? T("자동화가 실행 중입니다. 켜진 예약은 적용 직후 실행될 수 있습니다.") :
+            if (!blocked && adjusted > 0) Outcome.Text += "  ·  " + T("기존 켜기 시작일 {0}건 변경", adjusted);
+            warn = !blocked && on + adjusted > 0 && !state.Paused;
+            RunNote.Text = blocked ? "" : preview.Request?.Op == Operation.Settings ? T("예약 순서와 기존 백업을 유지합니다.") :
+                warn ? T("자동화가 실행 중입니다. 켜진 예약은 적용 직후 실행될 수 있습니다.") :
                 state.Paused ? T("자동화는 일시 중지 상태로 유지됩니다. 가져오기로 재개되지 않습니다.") : T("꺼진 예약은 예약 목록에서 검토한 뒤 켜세요.");
         }
-        Outcome.SetResourceReference(TextBlock.ForegroundProperty, blocked ? "Alert" : "Ink");
+        Outcome.SetResourceReference(TextBlock.ForegroundProperty, blocked || gaps > 0 ? "Alert" : "Ink");
         RunNote.SetResourceReference(TextBlock.ForegroundProperty, warn ? "Alert" : "Muted");
         bool waiting = ConfirmReplace.Visibility == Visibility.Visible && ConfirmReplace.IsChecked != true;
         AutomationProperties.SetHelpText(Apply, Outcome.Text + " " + RunNote.Text + (waiting ? " " + ConfirmText.Text : ""));
     }
     void ApplyClick(object sender, RoutedEventArgs e)
     {
-        if (Current is not { Error: null } preview || !Apply.IsEnabled || MatchFile && preview.Replacement == null) return;
+        if (Current is not { Error: null, Request: not null } preview || !Apply.IsEnabled) return;
         RefreshPreview(preview);
     }
 }

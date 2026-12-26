@@ -10,7 +10,7 @@ Set-StrictMode -Version Latest
 $root=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Push-Location $root
 try {
-    if(!$Output){$Output="artifacts\beta26\$Arch"}
+    if(!$Output){$Output="artifacts\beta29\$Arch"}
     $target=[IO.Path]::GetFullPath((Join-Path $root $Output))
     if(!$target.StartsWith(($root+'\artifacts\'),[StringComparison]::OrdinalIgnoreCase) -or (Test-Path -LiteralPath $target)){throw 'Choose a new directory under artifacts.'}
     if(!(Test-Path -LiteralPath $Compiler)){throw 'Install Inno Setup 6 and pass -Compiler or run scripts\Get-Compiler.ps1.'}
@@ -106,12 +106,18 @@ try {
         $images=Join-Path $guides 'images'
         New-Item -ItemType Directory -Path $images -Force | Out-Null
         Copy-Item -LiteralPath 'docs\guide.md','docs\guide.ko.md','docs\compatibility.md','docs\measurement.md','docs\measurement.ko.md' -Destination $guides
-        foreach($image in 'home','editor','start','schedules','import','selection','resume','history',
-            'settings','diagnostics','timeline','cards-dark','cards-narrow','cards-contrast',
-            'timed-pause','skip','editor-dates','match','delay','day-off','waiting-pause','legacy'){
-            foreach($lang in 'en','ko'){
-                Copy-Item -LiteralPath "docs\images\$image-$lang.png" -Destination $images
+        # Keep the offline help self-contained. Copy only referenced screenshots and
+        # fail the build on a missing file, including links inside collapsed sections.
+        $manuals = Get-ChildItem -LiteralPath $app,$guides -File -Filter '*.md'
+        $pictures = foreach($md in $manuals){
+            $content = Get-Content -LiteralPath $md.FullName -Encoding utf8 -Raw
+            foreach($link in [regex]::Matches($content,'\((?:docs/)?images/([\w.-]+\.png)\)')){
+                $link.Groups[1].Value
             }
+        }
+        if(!$pictures){throw 'Missing screenshots in packaged documentation'}
+        foreach($picture in ($pictures | Sort-Object -Unique)){
+            Copy-Item -LiteralPath (Join-Path 'docs\images' $picture) -Destination $images
         }
         if($variant -eq 'Offline'){
             Copy-Item -LiteralPath (Join-Path $packages "microsoft.netcore.app.runtime.$rid\$ver\THIRD-PARTY-NOTICES.TXT") -Destination (Join-Path $app 'DOTNET-NOTICES.txt')

@@ -114,6 +114,7 @@ public static class Transport
                 if (!string.Equals(p.MainModule?.FileName, Sibling("Service"), StringComparison.OrdinalIgnoreCase))
                     throw new UnauthorizedAccessException("모의 엔진 경로 확인 실패");
             }
+            if (request.Op == Operation.Read) request = request with { Version = Request.ReadRevision };
             return await Exchange(pipe, request, deadline.Token, ct).ConfigureAwait(false);
         }
         catch (Exception e) when (CallFault.Mark(e, stage, ct)) { throw; }

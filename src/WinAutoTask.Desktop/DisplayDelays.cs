@@ -44,14 +44,23 @@ public partial class MainWindow
         if (!CanEdit || model is not { } s) return;
         var picker = new DelayPicker(s);
         if (!picker.CreateDialog(this).Ask() || !picker.Ready) return;
-        // Recompute against the moment of confirmation. A run that started meanwhile is never skipped after the fact.
-        var now = DateTimeOffset.Now;
-        var plan = picker.Cancelling ? DisplayDelay.Cancel(s.Data, now, picker.Picked)
-            : picker.Through is { } through ? DisplayDelay.Create(s.Data, now, through, TimeZoneInfo.Local).AsSkip() : null;
-        if (plan is not { Changed: > 0 } || plan.Skipped.Any(o => o.Due <= now))
+        var end = picker.Through;
+        var cancel = picker.Cancelling ? picker.Picked : null;
+        Request? Review(Snapshot view)
+        {
+            var now = EditNow;
+            return DisplayDelay.Confirm(s, now > view.Now ? view with { Now = now } : view, TimeZoneInfo.Local, end, cancel);
+        }
+        if (model is not { } current || Review(current) is not { } request)
         { Info(T("예정 시각이 지났습니다. 일정을 다시 확인하세요.")); return; }
-        await Change(new(Operation.Save) { Rules = plan.Rules, Version = s.Data.Version,
-            Until = picker.Cancelling ? null : plan.Skipped[0].Due });
+        bool stale = false;
+        // Only rebuild the plan if a pending read finished while Change waited to send the save.
+        await Change(request, exactVersion: true, stillReviewed: latest =>
+        {
+            stale = request.Until <= EditNow || !ReferenceEquals(latest, current) && Review(latest) == null;
+            return !stale;
+        });
+        if (stale) Info(T("예정 시각이 지났습니다. 일정을 다시 확인하세요."));
     }
 }
 
@@ -81,12 +90,8 @@ internal sealed class DelayPicker : StackPanel
     /// <summary>What the primary button does with the current choice.</summary>
     internal string ActionLabel => !Cancelling ? T("모니터 끄기 미루기") : active.Length > 0 ? T("미루기 취소") : T("건너뛰기 취소");
 
-    internal static Occurrence? FirstReady(Snapshot snapshot)
-    {
-        foreach (var run in DisplayDelay.Today(snapshot.Data, snapshot.Now, TimeZoneInfo.Local))
-            if (Readiness.Of(run.Rule, snapshot) != RunBlock.Screen) return run;
-        return null;
-    }
+    internal static Occurrence? FirstReady(Snapshot snapshot) =>
+        DisplayDelay.Today(snapshot, TimeZoneInfo.Local) is [var first, ..] ? first : null;
 
     internal DelayPicker(Snapshot snapshot)
     {
@@ -172,7 +177,7 @@ internal sealed class DelayPicker : StackPanel
         else
         {
             Through = hours.Number is { } h && minutes.Number is { } m ? DisplayDelay.EndAt(new(h, m), now, zone) : null;
-            var plan = Through is { } end ? DisplayDelay.Create(snapshot.Data, now, end, zone) : null;
+            var plan = Through is { } end ? DisplayDelay.Create(snapshot, end, zone) : null;
             Ready = plan is { Changed: > 0 };
             summary.Text = plan == null ? T("미래의 유효한 날짜와 시각을 입력하세요.") : Describe(plan, Through!.Value);
         }

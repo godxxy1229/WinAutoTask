@@ -29,7 +29,8 @@ try {
     $proc=Start-Process -WindowStyle Hidden -FilePath $exe -ArgumentList '--sandbox' -PassThru @options
     $env:DOTNET_GCgen0size=$previousPolicy
     $env:WAT_TEST_GC=$previousGc
-    $data=[Text.Encoding]::UTF8.GetBytes('{"Op":"Read"}')
+    # Exercise the current desktop schema, including history pagination and storage size.
+    $data=[Text.Encoding]::UTF8.GetBytes('{"Op":"Read","Version":29}')
     $frame=[byte[]]([BitConverter]::GetBytes($data.Length)+$data)
     $head=[byte[]]::new(4)
     if($Schedules -or $ObserveSeconds){
@@ -50,6 +51,11 @@ try {
         }
         $state=Invoke-SandboxRequest $data
         if(!$state.View.Demo -or !$state.View.Data.Paused -or $state.View.Data.Rules.Count){throw 'Expected a new and paused sandbox'}
+        if ($state.View.HasMoreHistory -ne $false -or $null -eq $state.View.Storage) {throw 'Missing current snapshot fields'}
+        $legacy=Invoke-SandboxRequest ([Text.Encoding]::UTF8.GetBytes('{"Op":"Read"}'))
+        if (!$legacy.View.Demo -or $legacy.View.PSObject.Properties['HasMoreHistory'] -or
+            $legacy.View.PSObject.Properties['Storage']) {throw 'Incompatible legacy snapshot'}
+        Write-Host 'PASS current and legacy snapshot schemas'
     }
     if($Schedules){
         $rules=for($n=0;$n -lt $Schedules;$n++){

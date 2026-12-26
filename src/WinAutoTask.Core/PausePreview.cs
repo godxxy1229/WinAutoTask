@@ -15,7 +15,10 @@ public sealed record PausePreview(Occurrence[] Runs, int Conditional)
         var rules = view.Data.Rules.Where(r => r.Enabled && Readiness.Eligible(r, view)).ToArray();
         var ready = view.Started.AddSeconds(view.Data.Settings.StartWait);
         var after = ready > now ? ready.AddTicks(-1) : now;
-        return new([.. Planner.Range(rules, after, until ?? now + Window, zone)], rules.Count(r => !r.Calendar));
+        var through = until ?? now + Window;
+        var times = rules.SelectMany(r => Planner.Available(view, r, after, zone, 400).TakeWhile(o => o.Due <= through))
+            .OrderBy(o => o.Due).ThenBy(o => o.Rule.Id);
+        return new([.. times], rules.Count(r => !r.Calendar));
     }
 }
 

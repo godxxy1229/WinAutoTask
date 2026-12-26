@@ -98,8 +98,13 @@ public sealed record SetupLayout(string AppDirectory, string DataRoot)
     /// Data kept from before the last version change. Setups up to beta.14 delete every folder that matches IsBackupName
     /// except their own, so this name must never match it.
     /// </summary>
-    public static bool IsPreviousDataName(string name) =>
-        System.Text.RegularExpressions.Regex.IsMatch(name, @"^previous-[0-9A-Za-z.-]+-\d{8}T\d{6}Z(-\d+)*$");
+    public static bool IsPreviousDataName(string name) => PreviousDataVersion(name) != null;
+
+    internal static string? PreviousDataVersion(string name)
+    {
+        var match = System.Text.RegularExpressions.Regex.Match(name, @"^previous-([0-9A-Za-z.-]+)-\d{8}T\d{6}Z(-\d+)*$");
+        return match.Success ? match.Groups[1].Value : null;
+    }
 
     /// <summary>Data that changed after a backup, kept before that backup was restored. No setup may match it as a backup.</summary>
     public static bool IsChangedDataName(string name) =>

@@ -6,16 +6,17 @@ namespace WinAutoTask.Service;
 public sealed partial class Coordinator
 {
     const int TrayReplySeconds = 20, WorkerReplySeconds = 8;
-    sealed class Job(Occurrence o, DateTimeOffset target)
+    sealed class Job(Occurrence o, DateTimeOffset target, JobSession? owner)
     {
-        public Occurrence O = o;
+        public readonly Occurrence O = o;
+        public readonly JobSession? Owner = owner;
         public DateTimeOffset Target = target;
         public bool Sent, Prompt, Deferred, Canceled, DisplayCatchUp;
         public WarningSession? Warning;
         public bool Approved => !Prompt && Warning != null;
         public DateTimeOffset Delivery => Prompt ? Target.AddSeconds(-60) : Target;
         public int SessionId = -1;
-        public long? NoInputSince;
+        public long? NoInputSince { get; init; }
         public DateTimeOffset Expires;
         public CancellationTokenSource Cancel = new();
         public Task<Result>? Work;
@@ -29,8 +30,24 @@ public sealed partial class Coordinator
         if (pending.Count == 0) return false;
         var soon = now.AddSeconds(3);
         foreach (var j in pending.Values)
-            if (j.Sent || j.Work != null || j.Canceled || j.Delivery <= soon) return true;
+        {
+            // A sent cancellation can still get a reply. A deferred or unsent
+            // job parked behind a storage hold cannot, even after its due time.
+            if (j.Sent ? now < j.Expires : !blocked && !j.Canceled && (j.Work != null || j.Delivery <= soon))
+                return true;
+        }
         return false;
+    }
+    // Called after the edit commits. Keep the original claim, token and deadline.
+    // A generation change still withdraws every delivery that could have started.
+    bool CanKeepNotice(Operation change, Job j)
+    {
+        if (change is not (Operation.Save or Operation.Settings) || j.O.Rule.Action != ActionKind.Notice ||
+            j.Sent || j.Work != null || j.Canceled || j.Cancel.IsCancellationRequested || j.Warning != null ||
+            blocked || restricted || !Online || active!.Locked || j.Owner?.Matches(activeTray) != true ||
+            !StillIdle(j) || !State.Rules.Contains(j.O.Rule)) return false;
+        var now = Now;
+        return now >= j.Delivery && !Planner.TooLate(j.Delivery, now) && !ClockDiscontinuity(now, awake(), uptime());
     }
     void Start(Occurrence o, long? noInputSince = null, bool displayCatchUp = false)
     {
@@ -44,15 +61,35 @@ public sealed partial class Coordinator
             store.Finish(o, Result.Unknown("깨우기 예약 도달 · 물리 상태 미확인"), Now);
             return;
         }
-        // A new slot or hotkey can arrive between claiming a recovery and handing it over.
+        JobSession? owner = null;
+        bool interactive = rule.Trigger == Trigger.Hotkey || Readiness.NeedsSession(rule.Action) || rule.Power && rule.Warn;
+        if (interactive || rule.Trigger == Trigger.Idle)
+        {
+            if (!Online || !Identified(activeTray)) { store.Finish(o, Result.Skip(NoConsole), Now); return; }
+            if (active!.Locked && interactive)
+            { store.Finish(o, Result.Skip(LockedConsole), Now); return; }
+            owner = new(activeTray, active.Locked, rule.Trigger == Trigger.Idle ? active.InputEpoch : null);
+            if (rule.Trigger == Trigger.Idle && rule.Action == ActionKind.MonitorOff)
+            {
+                // Pass the actual input tick through the existing recovery guard.
+                long up = uptime();
+                if (!uint.TryParse(active.InputEpoch, out uint tick) || Planner.IdleDelta((uint)up, tick) > up)
+                { store.Finish(o, Result.Skip(AgentMessages.KeepDisplay), Now); return; }
+                noInputSince = up - Planner.IdleDelta((uint)up, tick);
+            }
+        }
+        // A new ON can reach the same pulse as an older, unsent OFF.
+        // Resolve that here, before the tray starts either command.
         if (rule.Monitor && !displayCatchUp)
             foreach (var j in pending.Values)
-                if (j.DisplayCatchUp && !j.Sent && j.Work == null && Planner.SameTarget(rule, j.O.Rule))
+                if (!j.Sent && j.Work == null &&
+                    (j.DisplayCatchUp || rule.Action == ActionKind.MonitorOn && j.O.Rule.Action == ActionKind.MonitorOff) &&
+                    Planner.SameTarget(rule, j.O.Rule))
                     j.Canceled = true;
         var target = o.Due;
         if (rule.Action == ActionKind.RandomShutdown) target = target.AddSeconds(Random.Shared.Next(1, int.Parse(rule.Value) * 60));
         if (rule.Power && rule.Warn) target = target.AddSeconds(60);
-        pending.Add(Guid.NewGuid(), new(o, target)
+        pending.Add(Guid.NewGuid(), new(o, target, owner)
             { Prompt = rule.Power && rule.Warn, NoInputSince = noInputSince, DisplayCatchUp = displayCatchUp });
         NotifyAgent();
     }
@@ -98,8 +135,12 @@ public sealed partial class Coordinator
                     Complete(id, j.Prompt ? Result.Skip("경고 확인 만료") : Result.Unknown("트레이 응답 없음"));
                 continue;
             }
-            if (blocked || j.Canceled || !StillIdle(r))
-            { Complete(id, Result.Skip("중지 또는 유휴 조건 변경")); continue; }
+            // A key can only be handed back on the pulse that submitted it.
+            // Never fall back to an unattended worker after a partial failure.
+            if (r.Trigger == Trigger.Hotkey)
+            { Complete(id, Result.Skip(AgentMessages.Invalid)); continue; }
+            if (blocked || j.Canceled || !StillIdle(j))
+            { Complete(id, Result.Skip(IdleChanged)); continue; }
             if (j.Approved && (!Online || active!.Locked))
             { Complete(id, Result.Skip(Online ? LockedConsole : NoConsole)); continue; }
             if (j.NoInputSince is long boundary && (!Online || !IdleForRecovery(active!, boundary)))
@@ -128,17 +169,16 @@ public sealed partial class Coordinator
                 : Task.Run(() => execute(r, cancel), cancel);
         }
     }
-    Response SessionRequest(Request req, Peer peer)
+    Response SessionRequest(Request req, Peer peer, ConsoleSample sample)
     {
         var now = Now;
-        ObserveRollback(now);
         if (req.Op != Operation.Pulse)
         {
             if (req.Token == null || !pending.TryGetValue(req.Token.Value, out var j) || !j.Sent ||
                 j.Expires < now) return new("회차 만료");
             if (j.Prompt && req.Op == Operation.Confirm && !blocked && !j.Canceled)
             {
-                if (CheckWarning(j, peer, ReadPowerConsole(peer)) is { } reason)
+                if (CheckWarning(j, peer, sample.Token == req.Token ? sample.Console : null) is { } reason)
                 {
                     Complete(req.Token.Value, Result.Skip(reason));
                     return new("회차 만료");
@@ -164,36 +204,43 @@ public sealed partial class Coordinator
             }
             else if (req.Result is { } result && Enum.IsDefined(result.Status))
             {
-                if (j.SessionId != peer.SessionId || j.Warning != null && !j.Warning.Matches(peer)) return new("회차 만료");
+                if (j.SessionId != peer.SessionId || j.Owner?.Matches(peer) == false) return new("회차 만료");
                 var safe = AgentMessages.All.Contains(result.Reason) ? result.Reason : "실행 결과 수신";
                 Complete(req.Token.Value, result with { Reason = safe });
             }
             else return new("유효하지 않은 응답");
             return new();
         }
-        if (req.Version is < -1 or > int.MaxValue || req.Session is not { } s || s.Id != peer.SessionId || s.InputEpoch is not { Length: <= 64 } ||
-            s.IdleSeconds is < 0 or > 315360000 || s.HotkeyError?.Length > 100) return new("잘못된 세션");
-        if (pending.Count != 0) ObservePowerPulse(peer, s, req.Version);
-        active = s; lastAgent = now;
-        agentGeneration = (int)req.Version;
+        var s = req.Session!;
+        ObserveIdleSample(s, now, req.Token != null);
         List<Dispatch> tasks = [];
-        var hotkeys = blocked || restricted || s.Locked ? [] : State.Rules.Where(r => r.Enabled && r.Trigger == Trigger.Hotkey).ToArray();
-        var presses = restricted || s.Locked || req.Version != State.Generation ? [] : Presses(req, now);
+        var hotkeys = PulseBindings(req, peer, s.Locked, out var bindingVersion);
+        var presses = restricted || s.Locked || req.Version != State.Generation || !Identified(peer) ||
+            req.Pressed is not { Length: > 0 } ? [] : Presses(req, now);
         if (!blocked && !s.Locked && req.Version == State.Generation)
         {
             for (int i = 0; i < presses.Length; i++)
             {
+                var press = presses[i];
                 bool claimed = false;
                 try
                 {
-                    SupersedeRecovery(presses[i].Rule);
-                    claimed = store.Claim(presses[i], now);
-                    if (claimed) Start(presses[i]);
+                    // The previous claim or an unlocked console read can take
+                    // the rest of the four seconds. Never reset age at receipt.
+                    if (!FreshPress(press)) continue;
+                    // Fresh operator intent still replaces an older recovery
+                    // if the database is busy and the new claim cannot commit.
+                    SupersedeRecovery(press.Slot.Rule);
+                    claimed = store.Claim(press.Slot, now);
+                    if (!claimed) continue;
+                    if (!FreshPress(press))
+                    { store.Finish(press.Slot, Result.Skip(AgentMessages.Invalid), Now); continue; }
+                    Start(press.Slot);
                 }
                 catch (Exception e) when (e is SqliteException or IOException)
                 {
                     // The tray never sends these presses again. Record that they were not run, but don't run them late.
-                    store.SkipLater(presses.Skip(claimed ? i + 1 : i), now);
+                    store.SkipLater(presses.Skip(claimed ? i + 1 : i).Select(p => p.Slot), now);
                     throw;
                 }
             }
@@ -201,8 +248,9 @@ public sealed partial class Coordinator
             foreach (var (id, j) in pending)
             {
                 if (j.Canceled || j.Sent || j.Work != null) continue;
-                if (j.O.Rule.Trigger == Trigger.Idle && (s.IdleSeconds is not long seconds ||
-                    seconds < j.O.Rule.Minutes * 60L || idleEpoch.GetValueOrDefault(j.O.Rule.Id) != s.Id + "/" + s.InputEpoch)) continue;
+                if (j.O.Rule.Trigger == Trigger.Hotkey && !CanSendKey(presses, j.O))
+                { Complete(id, Result.Skip(AgentMessages.Invalid)); continue; }
+                if (j.Owner?.Matches(peer) == false || !SameInput(j, s)) continue;
                 var due = j.Delivery;
                 if (now < due || Planner.TooLate(due, now)) continue;
                 var r = j.O.Rule;
@@ -219,11 +267,18 @@ public sealed partial class Coordinator
                 { Complete(id, Result.Skip("동시 예약 충돌")); continue; }
                 if (r.Power && r.Warn)
                 {
-                    var current = ReadPowerConsole(peer);
+                    // A different job may have become due during the unlocked read.
+                    if (sample.Token != id) continue;
+                    var current = sample.Console;
                     if (current == null) { Complete(id, Result.Skip(NoConsole)); continue; }
                     if (j.Prompt) j.Warning = new(peer, current.Value);
                     else if (CheckWarning(j, peer, current) is { } reason)
                     { Complete(id, Result.Skip(reason)); continue; }
+                }
+                // A pulse can beat the first tick after a short suspend. Earlier
+                // writes in this request can also consume the delivery window.
+                if (j.Owner != null)
+                {
                     var dispatch = Now;
                     if (dispatch < due || Planner.TooLate(due, dispatch) || ClockDiscontinuity(dispatch, awake(), uptime()))
                     { Complete(id, Result.Skip("실행 시각 경과")); continue; }
@@ -236,10 +291,55 @@ public sealed partial class Coordinator
         }
         // The keys stay registered until the tray hears about a storage wait. A press in that moment is recorded only.
         // A press during a hold that an operator asked for is ignored as before.
-        else if (transient && !fault && !State.Paused && !pauseRequested && highWater == null) store.SkipLater(presses, now);
+        else if (transient && !fault && !State.Paused && !pauseRequested && highWater == null)
+            store.SkipLater(presses.Select(p => p.Slot), now);
         return new(Jobs: tasks.ToArray(), Generation: State.Generation, Hotkeys: hotkeys, Paused: blocked, DoubleClick: State.Settings.DoubleClick,
             CanEdit: peer.Operator, Signal:revision, MonitorOnly:restricted, Alert: ServiceAlert, FastPulse:NeedsFastPolling(now) ||
-                (!blocked && State.Rules.Any(NearIdleDeadline)));
+                (!blocked && State.Rules.Any(NearIdleDeadline))) { HotkeyVersion = bindingVersion };
+    }
+    Schedule[]? bindingSource;
+    Schedule[] bindings = [];
+    Guid bindingId;
+    HotkeyClock? bindingClock;
+    Peer bindingTray;
+    int bindingGeneration;
+    long bindingSince;
+    HotkeyClock HotkeyNow => new(uptime(), awake());
+    // Both generations and rule revisions can repeat after restoring an older DB.
+    // Issue a new identity for each immutable list, even for an in-process restore.
+    Schedule[]? PulseBindings(Request req, Peer peer, bool locked, out Guid? version)
+    {
+        version = null;
+        if (blocked || restricted || locked)
+        {
+            bindingClock = null;
+            return [];
+        }
+        if (!ReferenceEquals(bindingSource, State.Rules))
+        {
+            bindingSource = State.Rules;
+            bindings = bindingSource.Where(r => r.Enabled && r.Trigger == Trigger.Hotkey).ToArray();
+            bindingClock = null;
+        }
+        if (bindings.Length == 0)
+        {
+            // Negotiate timestamp support even on an idle-only installation.
+            if (req.Token != null) version = Guid.Empty;
+            return bindings;
+        }
+        var now = HotkeyNow;
+        if (bindingClock is not { } previous || now.CrossedWake(previous) || !SameTray(bindingTray, peer) ||
+            bindingGeneration != State.Generation || req.Version < 0)
+        {
+            bindingId = Guid.NewGuid();
+            bindingSince = now.Uptime;
+            bindingGeneration = State.Generation;
+            bindingTray = peer;
+        }
+        bindingClock = now;
+        if (req.Token == null) return bindings;
+        version = bindingId;
+        return req.Token == bindingId && req.Version == State.Generation ? null : bindings;
     }
     // The tray supplies whole seconds. Switch to the short interval early enough for a
     // 1.5 s normal pulse and rounding. Never extrapolate elapsed idle time to issue a job.
@@ -247,16 +347,36 @@ public sealed partial class Coordinator
     bool NearIdleDeadline(Schedule rule, int seconds)
     {
         if (!rule.Enabled || rule.Trigger != Trigger.Idle || !Eligible(rule) ||
-            active is not { IdleSeconds: long idle } session || idle < rule.Minutes * 60L - seconds || !Online)
+            active is not { Locked: false, IdleSeconds: long idle } session || idle < rule.Minutes * 60L - seconds || !Online)
             return false;
-        // Locked sessions may still have eligible system or approved display actions.
-        // Continue to sample those thresholds, but stop after this input epoch is claimed.
-        if (session.Locked && (Readiness.NeedsSession(rule.Action) || (rule.Power && rule.Warn))) return false;
         return idleEpoch.GetValueOrDefault(rule.Id) != session.Id + "/" + session.InputEpoch;
     }
-    // A press counts only for the revision that was registered when the key was pressed.
-    Occurrence[] Presses(Request req, DateTimeOffset now) => (req.Pressed ?? []).Distinct().Take(8)
-        .Select(p => p is { Revision: > 0 } ? State.Rules.FirstOrDefault(r => r.Enabled && r.Trigger == Trigger.Hotkey &&
-            r.Id == p.Id && r.Revision == p.Revision) : null)
-        .OfType<Schedule>().Select(r => new Occurrence(r, now, "key/" + req.RequestId.ToString("N"))).ToArray();
+    readonly record struct KeyPress(Occurrence Slot, long At);
+    KeyPress[] Presses(Request req, DateTimeOffset now)
+    {
+        // Only pre-delta trays lack a binding token and a Windows message time.
+        if (req.Token != null && req.Token != bindingId) return [];
+        var key = "key/" + req.RequestId.ToString("N");
+        var result = new List<KeyPress>();
+        foreach (var p in req.Pressed!.OfType<HotkeyPress>().DistinctBy(p => (p.Id, p.Revision)).Take(8))
+        {
+            if (p.Revision <= 0 || req.Token != null && p.PressedAtTick == null) continue;
+            var rule = State.Rules.FirstOrDefault(r => r.Enabled && r.Trigger == Trigger.Hotkey &&
+                r.Id == p.Id && r.Revision == p.Revision);
+            if (rule != null) result.Add(new(new(rule, now, key), p.PressedAtTick ?? bindingClock?.Uptime ?? 0));
+        }
+        return result.ToArray();
+    }
+    bool FreshPress(KeyPress press)
+    {
+        var now = HotkeyNow;
+        return bindingClock is { } pulse && !now.CrossedWake(pulse) &&
+            press.At >= bindingSince && press.At <= pulse.Uptime && now.Fresh(press.At);
+    }
+    bool CanSendKey(KeyPress[] presses, Occurrence slot)
+    {
+        foreach (var press in presses)
+            if (press.Slot == slot) return FreshPress(press);
+        return false;
+    }
 }

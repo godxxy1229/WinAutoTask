@@ -39,6 +39,11 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log, SetupMachine
             case "compact" when command.Storage is { } mode: KeepCause(() => PayloadCompression.Run(layout, log, mode)); break;
             case "rollback":
                 try { Rollback(); }
+                catch (SetupReviewException) when (cause == "none")
+                {
+                    cause = "review";
+                    throw;
+                }
                 finally { Report(); }
                 break;
             case "uninstall": Uninstall(); break;
@@ -105,19 +110,23 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log, SetupMachine
         RequireRecognizableAppDirectory();
         machine.RequireTrustedData();
         log.FileReady = Directory.Exists(layout.DataRoot);
-        if (!forUninstall) RejectDowngrade();
+        if (!forUninstall) CheckVersions();
         machine.ServiceIsOurs();
         machine.RequireOwnTasks();
         log.Write("Checks passed.");
     }
 
-    /// <summary>An older version may not read data that the installed version saved. An unknown version is not blocked.</summary>
-    void RejectDowngrade()
+    /// <summary>Reject a known downgrade or damaged version note. Legacy installations can have neither version.</summary>
+    void CheckVersions()
     {
         // An interrupted update leaves the previous version only in its backup.
-        var installed = machine.ProgramVersion(SetupBackup.Pending(layout)?.AppCopy ?? layout.AppDirectory);
+        var pending = SetupBackup.Pending(layout);
+        var installed = machine.ProgramVersion(pending?.AppCopy ?? layout.AppDirectory);
         if (installed != null && machine.PackageVersion is { } package && package.CompareTo(installed) < 0)
             throw new SetupDowngradeException(installed, package);
+        // Validate the note that preparation will actually use before stopping anything.
+        // An interrupted write in the live folder is repaired from the pending copy.
+        _ = SetupVersion.OfData(pending?.DataCopy ?? layout.DataDirectory);
     }
 
     /// <summary>Before files are copied: stop everything, pause, and back up data and the previous program files.</summary>
@@ -126,15 +135,16 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log, SetupMachine
         Check(false);
         machine.SecureData();
         log.FileReady = true;
+        ServicePolicy? restored = null;
         if (SetupBackup.Pending(layout) is { } interrupted)
         {
             log.Write("A previous setup did not finish. Restoring its backup first.");
             before = interrupted.Before;
             // Leave the old service stopped. It may be the reason for this repair, and it is replaced next.
-            RestorePending(interrupted, preparing: true);
+            restored = RestorePending(interrupted, preparing: true);
         }
         bool hadService = machine.ServiceIsOurs();
-        var policy = hadService ? SavePolicy() : null;
+        var policy = hadService ? restored ?? SavePolicy() : null;
         touched = true;
         try
         {
@@ -179,10 +189,8 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log, SetupMachine
     ServicePolicy SavePolicy()
     {
         var saved = ServicePolicy.Read(layout.DataRoot);
-        if (saved is { Step: RegistrationStep.RestorePolicy }) return saved;
-        // Startup policy was already restored. A later manual disable or stop takes precedence
-        // over the previous snapshot. Only an outstanding start can carry across another repair.
         var policy = machine.CapturePolicy();
+        if (saved is { Step: RegistrationStep.RestorePolicy } && RetryPolicy(saved, policy)) return saved;
         if (saved is { Step: RegistrationStep.Start } && RetryStart(saved, policy))
             policy = policy with { WasRunning = true };
         policy.Save(layout.DataRoot);
@@ -191,6 +199,22 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log, SetupMachine
 
     ServicePolicy PreviousPolicy(SetupBackup backup) =>
         ServicePolicy.Read(backup.Directory) ?? ServicePolicy.Read(layout.DataRoot) ?? ServicePolicy.Default();
+
+    bool RetryPolicy(ServicePolicy saved, ServicePolicy current)
+    {
+        // Setup leaves startup disabled through the last step of RestorePolicy. Recovery
+        // actions may already be back if restoring the flag or startup type failed.
+        // Before a backup exists setup can also be interrupted between disabling and
+        // stopping the original running service, or while clearing its recovery flag.
+        bool preparing = saved.BeforeStart == null;
+        bool blocked = current.Actions.Length == 0 && (!current.OnNonCrash || (preparing && saved.OnNonCrash));
+        bool partial = (!current.OnNonCrash || saved.OnNonCrash) && current.ResetSeconds == saved.ResetSeconds
+            && current.Actions.AsSpan().SequenceEqual(saved.Actions);
+        if (current.Start == ServiceStart.Disabled && (!current.WasRunning || (preparing && saved.WasRunning))
+            && (blocked || partial) && (preparing || saved.BeforeStart == StartupStamp.Read(layout))) return true;
+        log.Write("Service settings or activity changed after setup. Keeping the current service policy and run state.");
+        return false;
+    }
 
     bool RetryStart(ServicePolicy saved, ServicePolicy current)
     {
@@ -313,50 +337,26 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log, SetupMachine
     {
         var backup = SetupBackup.Pending(layout);
         if (backup == null) return;
-        File.Delete(layout.PendingFile);
-        bool kept = CleanUp(() =>
-        {
-            if (ReplacedVersion(backup) is { } version) backup.RecordPrevious(version);
-            if (SetupBackup.KeepPreviousData(layout, backup.Directory) is { } name)
-                log.Write("Data from before the version change is kept separately: " + name);
-        });
+        backup.MarkCommitted(layout, machine.PackageVersion);
         CleanUp(() =>
         {
-            if (Directory.Exists(backup.AppCopy)) Directory.Delete(backup.AppCopy, true);
-            // Until the separate copy exists, an older backup may hold the only data the previous version can read.
-            // Do not evict a rollback source on a failed upgrade or a clock rollback.
-            if (kept) SetupBackup.Prune(layout, SetupLayout.KeptBackups, backup.Directory);
+            if (SetupBackup.KeepPreviousData(layout, backup.Directory, machine, log) is { } name)
+                log.Write("Data from before the version change is kept separately: " + name);
         });
+        // Pruning protects every unfinished source independently, even if the separate copy failed.
+        CleanUp(() => SetupBackup.Prune(layout, SetupLayout.KeptBackups, backup.Directory));
     }
 
-    bool CleanUp(Action step)
+    void CleanUp(Action step)
     {
         try
         {
             step();
-            return true;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or SetupReviewException)
         {
             log.Write("Completed backup cleanup deferred until pruning. " + e.GetType().Name);
-            return false;
         }
-    }
-
-    /// <summary>
-    /// The version whose data this update replaced, "unknown" when nothing recorded it, or null when the version
-    /// did not go up. A reinstall must not push out the copy that an earlier version can still read.
-    /// </summary>
-    string? ReplacedVersion(SetupBackup backup)
-    {
-        var database = new FileInfo(Path.Combine(backup.DataCopy, "state.db"));
-        if (!database.Exists || database.Length == 0) return null;
-        // An older setup can run over newer data without converting it, so the newer of the two wrote the data.
-        var program = machine.ProgramVersion(backup.AppCopy);
-        var data = SetupVersion.OfData(backup.DataCopy);
-        var previous = data?.CompareTo(program) > 0 ? data : program;
-        if (previous == null) return SetupBackup.UnknownVersion;
-        return previous.CompareTo(machine.PackageVersion) < 0 ? previous.ToString() : null;
     }
 
     /// <summary>Notes the newest version that may write this data, before its service starts. Rollback restores the old note.</summary>
@@ -379,6 +379,11 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log, SetupMachine
             if (ServicePolicy.Read(layout.DataRoot) is { } policy && machine.ServiceIsOurs())
             {
                 touched = true;
+                if (policy.Step == RegistrationStep.RestorePolicy && !RetryPolicy(policy, machine.CapturePolicy()))
+                {
+                    policy = policy with { Step = RegistrationStep.TasksOnly };
+                    policy.Save(layout.DataRoot);
+                }
                 RecoverRegistration(policy);
                 return;
             }
@@ -392,7 +397,7 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log, SetupMachine
     }
 
     /// <summary>During a repair keep startup blocked across both the restore and the next backup.</summary>
-    void RestorePending(SetupBackup backup, bool preparing = false)
+    ServicePolicy? RestorePending(SetupBackup backup, bool preparing = false)
     {
         if (SetupLayout.IsUnder(AppContext.BaseDirectory, layout.AppDirectory)) throw new SetupReviewException("Rollback must run from the setup temporary folder.");
         app = "unverified";
@@ -421,7 +426,7 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log, SetupMachine
             if (!ours) machine.RegisterService();
             // Retain only the registration work across a failure after clearing pending.
             // A retry must never replay restored data over later edits.
-            policy.Save(layout.DataRoot);
+            (policy with { BeforeStart = StartupStamp.Read(layout) }).Save(layout.DataRoot);
         }
         else
         {
@@ -431,11 +436,13 @@ public sealed class SetupWorkflow(SetupLayout layout, SetupLog log, SetupMachine
         }
         // Clear this before the service starts. If the start fails and the service runs again later,
         // the next setup must not replace newer schedules with this backup.
-        File.Delete(layout.PendingFile);
+        backup.MarkRestored(layout);
         app = backup.HadService ? "restored" : "not-installed";
         log.Write("Previous state restored from " + Path.GetFileName(backup.Directory) + ".");
         CleanUp(() => backup.PruneChangedData(layout, log));
         if (!preparing && policy != null) RecoverRegistration(policy);
+        if (!preparing) CleanUp(() => backup.PruneDuplicatePrograms(layout));
+        return policy;
     }
 
     internal void StartInstalledService()

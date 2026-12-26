@@ -61,7 +61,22 @@ internal readonly record struct PowerConsole(long SignIn, long Connected, long A
 public sealed partial class Coordinator
 {
     const string NoConsole = "응답 가능한 콘솔 세션 없음", LockedConsole = "PC 잠금으로 건너뜀";
+    const string IdleChanged = "중지 또는 유휴 조건 변경";
     internal Func<Peer, PowerConsole?> ReadPowerConsole { get; set; } = PowerConsole.Read;
+    Peer activeTray;
+    long pulseSequence;
+
+    // Use the pipe identity, never a name or a session number from the request.
+    // PID zero is reserved for trusted in-process callers, as in PowerConsole.Read.
+    static bool Identified(Peer peer) => peer.Agent && peer.SessionId > 0 &&
+        (peer.ProcessId == 0 || peer.ProcessId > 0 && peer.LogonId != 0);
+    static bool SameTray(Peer tray, Peer peer) => peer.SessionId == tray.SessionId &&
+        peer.ProcessId == tray.ProcessId && peer.LogonId == tray.LogonId;
+
+    sealed record JobSession(Peer Tray, bool Locked, string? Input)
+    {
+        public bool Matches(Peer peer) => SameTray(Tray, peer);
+    }
 
     sealed class WarningSession(Peer tray, PowerConsole console)
     {
@@ -70,28 +85,31 @@ public sealed partial class Coordinator
         public string? Revoked;
 
         // Operator permission is evaluated separately and is always false on Confirm.
-        public bool Matches(Peer peer) => peer.SessionId == tray.SessionId &&
-            peer.ProcessId == tray.ProcessId && peer.LogonId == tray.LogonId;
+        public bool Matches(Peer peer) => SameTray(tray, peer);
     }
 
     // Check the previous heartbeat before replacing it. A new tray's first
     // pulse (-1) or a brief lock must revoke approval even if followed by a
     // current, unlocked pulse before the scheduler gets to run.
-    void ObservePowerPulse(Peer peer, Session session, long version)
+    void ObserveJobPulse(Peer peer, Session session, long version)
     {
         foreach (var (id, j) in pending)
         {
-            if (j.Warning is not { } warning || j.Canceled || j.Sent && !j.Prompt) continue;
-            string? reason = session.Locked ? LockedConsole :
-                !warning.Matches(peer) || version != State.Generation ? AgentMessages.Pause :
-                !j.Prompt && !Online ? NoConsole : null;
+            if (j.Owner is not { } owner || j.Canceled || j.Sent && !j.Prompt) continue;
+            // An unchanged notice can await acknowledgment of a schedule edit.
+            // A new connection (-1) is never an acknowledgment.
+            string? reason = session.Locked != owner.Locked ? LockedConsole :
+                !owner.Matches(peer) || version < 0 || version != State.Generation && j.O.Rule.Action != ActionKind.Notice
+                    ? AgentMessages.Pause :
+                !j.Prompt && !Online ? NoConsole :
+                !SameInput(j, session) ? IdleChanged : null;
             if (reason == null) continue;
             if (j.Work == null) Complete(id, Result.Skip(reason));
-            else if (!j.Work.IsCompleted && warning.Revoked == null)
+            else if (!j.Work.IsCompleted && !j.Cancel.IsCancellationRequested)
             {
                 // The worker checks Revoked under gate. SystemActions also
                 // checks the token immediately before issuing the OS request.
-                warning.Revoked = reason;
+                if (j.Warning is { } warning) warning.Revoked = reason;
                 j.Cancel.Cancel();
             }
         }
@@ -105,31 +123,73 @@ public sealed partial class Coordinator
         if (active!.Locked) return LockedConsole;
         if (active.Id != peer.SessionId || agentGeneration != State.Generation || current != warning.Console)
             return AgentMessages.Pause;
+        if (!StillIdle(j)) return IdleChanged;
         return null;
     }
 
-    bool StillIdle(Schedule r) => r.Trigger != Trigger.Idle ||
-        Online && active?.IdleSeconds >= r.Minutes * 60L &&
-        idleEpoch.GetValueOrDefault(r.Id) == active.Id + "/" + active.InputEpoch;
+    // idleEpoch is a deduplication cursor. It can advance to another episode
+    // while a warning is still visible or the worker is checking the console.
+    static bool SameInput(Job j, Session session) => j.O.Rule.Trigger != Trigger.Idle ||
+        j.Owner?.Input is { Length: > 0 } input && input == session.InputEpoch &&
+        session.IdleSeconds >= j.O.Rule.Minutes * 60L;
+    bool StillIdle(Job j) => j.O.Rule.Trigger != Trigger.Idle ||
+        Online && j.Owner?.Matches(activeTray) == true && SameInput(j, active!);
+
+    // Only one power job can hold the slot. Bind the sample to this delivery,
+    // since confirmation and deferral both replace its token.
+    readonly record struct ConsoleSample(Guid Token, PowerConsole? Console);
+    Guid? ConsoleToken(Request req, Peer peer, DateTimeOffset now)
+    {
+        if (pending.Count == 0 || blocked) return null;
+        if (req.Op == Operation.Confirm)
+            return req.Token is { } token && pending.TryGetValue(token, out var job) &&
+                job is { Prompt: true, Sent: true, Canceled: false } && job.Expires >= now &&
+                job.Warning?.Matches(peer) == true ? token : null;
+        if (req.Op != Operation.Pulse || active!.Locked || req.Version != State.Generation) return null;
+        foreach (var (id, j) in pending)
+            if (!j.Sent && !j.Canceled && j.Work == null && (j.Prompt || j.Approved && j.O.Rule.Action == ActionKind.LogOff) &&
+                now >= j.Delivery && !Planner.TooLate(j.Delivery, now)) return id;
+        return null;
+    }
+
+    // WTS is synchronous and cannot be interrupted. Bound both the caller's
+    // wait and the number of outstanding reads. Never cache or reuse a result.
+    int readingConsole;
+    async Task<PowerConsole?> ProbeConsole(Peer peer, CancellationToken cancel = default)
+    {
+        if (cancel.IsCancellationRequested || Interlocked.CompareExchange(ref readingConsole, 1, 0) != 0) return null;
+        var read = Task.Run(() =>
+        {
+            try { return ReadPowerConsole(peer); }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                Audit.Log("Console unavailable " + e.GetType().Name);
+                return null;
+            }
+            finally { Volatile.Write(ref readingConsole, 0); }
+        });
+        try { return await read.WaitAsync(TimeSpan.FromMilliseconds(500), cancel).ConfigureAwait(false); }
+        catch (Exception e) when (e is TimeoutException or OperationCanceledException) { return null; }
+    }
 
     // Task.Run may sit in the pool while a lock, tray exit or console switch
     // occurs. Probe on the worker, then include any pulse received during the
     // probe. Never hold the scheduler lock across a system action (e.g. sleep).
-    Task<Result> RunPower(Job j, CancellationToken cancel)
+    async Task<Result> RunPower(Job j, CancellationToken cancel)
     {
         var warning = j.Warning;
-        if (j.O.Rule.Warn && warning == null) return Task.FromResult(Result.Skip("전원 확인 무효"));
-        var current = cancel.IsCancellationRequested || warning == null ? null : ReadPowerConsole(warning.Tray);
+        if (j.O.Rule.Warn && warning == null) return Result.Skip("전원 확인 무효");
+        var current = warning == null ? null : await ProbeConsole(warning.Tray, cancel).ConfigureAwait(false);
         lock (gate)
         {
             if (cancel.IsCancellationRequested || j.Canceled || blocked)
-                return Task.FromResult(Result.Skip(warning?.Revoked ?? "변경 또는 중지됨"));
-            if (warning != null && CheckWarning(j, warning.Tray, current) is { } reason) return Task.FromResult(Result.Skip(reason));
-            if (!StillIdle(j.O.Rule)) return Task.FromResult(Result.Skip("중지 또는 유휴 조건 변경"));
+                return Result.Skip(warning?.Revoked ?? "변경 또는 중지됨");
+            if (warning != null && CheckWarning(j, warning.Tray, current) is { } reason) return Result.Skip(reason);
+            if (!StillIdle(j)) return Result.Skip(IdleChanged);
             var now = Now;
-            if (ClockDiscontinuity(now, awake(), uptime())) return Task.FromResult(Result.Skip("시각 변경 또는 복귀로 취소"));
-            if (now < j.Target || Planner.TooLate(j.Target, now)) return Task.FromResult(Result.Skip("실행 시각 경과"));
+            if (ClockDiscontinuity(now, awake(), uptime())) return Result.Skip("시각 변경 또는 복귀로 취소");
+            if (now < j.Target || Planner.TooLate(j.Target, now)) return Result.Skip("실행 시각 경과");
         }
-        return execute(j.O.Rule, cancel);
+        return await execute(j.O.Rule, cancel).ConfigureAwait(false);
     }
 }

@@ -1,7 +1,7 @@
 name: Windows release checks
 on:
   push:
-    branches: [main, 'feature/beta26-reliability']
+    branches: [main, 'feature/beta29-reliability']
   pull_request:
   workflow_dispatch:
 
@@ -85,7 +85,7 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/Test-Package.ps1 -Arch $env:WAT_NATIVE_ARCH
-          $app="artifacts/beta26/$env:WAT_NATIVE_ARCH/Offline/app"
+          $app="artifacts/beta29/$env:WAT_NATIVE_ARCH/Offline/app"
           ./scripts/Test-Transport.ps1 -AppDirectory $app -TraceGc
           ./scripts/Test-Transport.ps1 -AppDirectory $app -TraceGc -TestGen0MiB 10
           ./scripts/Test-Transport.ps1 -AppDirectory $app -TraceGc -Schedules 9
@@ -101,23 +101,35 @@ jobs:
         run: |
           dotnet publish baseline/src/WinAutoTask.Service -r win-x64 -c Release --self-contained true -p:RestoreLockedMode=true -o artifacts/old-service
           if ($LASTEXITCODE) {exit 1}
-          ./scripts/Test-SandboxUpgrade.ps1 -PreviousApp artifacts/old-service -CurrentApp artifacts/beta26/arm64/Offline/app
+          ./scripts/Test-SandboxUpgrade.ps1 -PreviousApp artifacts/old-service -CurrentApp artifacts/beta29/arm64/Offline/app
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: 0b14c72ac6157a9e4804c36937a47500f0c8dc78
+          path: baseline-26
+          persist-credentials: false
+      - name: Test beta.26 x64 database, protected restore and restart on the native service
+        shell: pwsh
+        run: |
+          dotnet publish baseline-26/src/WinAutoTask.Service -r win-x64 -c Release --self-contained true -p:RestoreLockedMode=true -o artifacts/previous-service-26
+          if ($LASTEXITCODE) {exit 1}
+          ./scripts/Test-SandboxUpgrade.ps1 -PreviousApp artifacts/previous-service-26 -PreviousVersion '0.2.0-beta.26' -CurrentApp "artifacts/beta29/$env:WAT_NATIVE_ARCH/Offline/app"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Windows-${{ matrix.arch }}
-          path: artifacts/beta26/${{ matrix.arch }}/release/*
+          path: artifacts/beta29/${{ matrix.arch }}/release/*
           if-no-files-found: error
           retention-days: 10
   baseline:
     strategy:
       fail-fast: false
       matrix:
-        beta: [20, 23]
+        beta: [20, 23, 26]
         arch: [x64, arm64]
         include:
           - { arch: x64, os: windows-2025 }
           - { arch: arm64, os: windows-11-arm }
           - { beta: 20, sha: f6e1f74400d15a35aa149051df648240ca9bb379 }
+          - { beta: 26, sha: 0b14c72ac6157a9e4804c36937a47500f0c8dc78 }
           - { beta: 23, sha: db8d16147d44916d004606e48bd017b432a1c9b0 }
     runs-on: ${{ matrix.os }}
     env:
@@ -170,6 +182,16 @@ jobs:
           - { first: Offline, source: clean, os: windows-2022, arch: x64 }
           - { first: Setup, source: clean, os: windows-11-arm, arch: arm64 }
           - { first: Offline, source: clean, os: windows-11-arm, arch: arm64 }
+          - { first: Setup, source: beta.26, prior: running }
+          - { first: Setup, source: beta.26, prior: paused }
+          - { first: Offline, source: beta.26, storage: preserve, prior: running }
+          - { first: Offline, source: beta.26, storage: preserve, prior: paused }
+          - { first: Setup, source: beta.26, os: windows-11-arm, arch: arm64, prior: running }
+          - { first: Setup, source: beta.26, os: windows-11-arm, arch: arm64, prior: paused }
+          - { first: Offline, source: beta.26, os: windows-11-arm, arch: arm64, storage: preserve, prior: running }
+          - { first: Offline, source: beta.26, os: windows-11-arm, arch: arm64, storage: preserve, prior: paused }
+          - { first: Setup, source: beta.26, prior: timed }
+          - { first: Offline, source: beta.26, os: windows-11-arm, arch: arm64, storage: preserve, prior: timed }
           - { first: Setup, source: beta.23, prior: running }
           - { first: Setup, source: beta.23, prior: paused }
           - { first: Offline, source: beta.23, storage: preserve, prior: running }
@@ -250,7 +272,7 @@ jobs:
           SOURCE: ${{ matrix.source }}
           FIRST: ${{ matrix.first }}
         run: |
-          if ($env:SOURCE -in 'beta.20','beta.23') {
+          if ($env:SOURCE -in 'beta.20','beta.23','beta.26') {
             $number = $env:SOURCE.Split('.')[1]
             gh run download $env:GITHUB_RUN_ID --name "Baseline$number-$env:WAT_NATIVE_ARCH" --dir previous
             if ($LASTEXITCODE) { exit 1 }
@@ -364,7 +386,7 @@ jobs:
           BASELINE: ${{ steps.baseline.outputs.installer }}
         run: |
           $options = @{ Release = 'candidate'; First = $env:FIRST; Arch = $env:WAT_NATIVE_ARCH }
-          if ($env:SOURCE -in 'beta.17','beta.20','beta.23') {
+          if ($env:SOURCE -in 'beta.17','beta.20','beta.23','beta.26') {
               if ($env:PRIOR -notin 'running','paused','timed') { throw 'Missing previous automation state' }
               $options.PreviousRunning = $env:PRIOR -eq 'running'
               $options.PreviousTimed = $env:PRIOR -eq 'timed'

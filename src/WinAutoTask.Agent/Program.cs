@@ -36,35 +36,65 @@ sealed class Hotkeys : NativeWindow, IDisposable
     public const string Failed = "일부 단축키를 등록하지 못했습니다.";
     [DllImport("user32.dll")] static extern bool RegisterHotKey(nint h, int id, uint modifiers, uint vk);
     [DllImport("user32.dll")] static extern bool UnregisterHotKey(nint h, int id);
+    [DllImport("user32.dll")] static extern uint GetMessageTime();
+    [DllImport("user32.dll")] static extern nint RegisterSuspendResumeNotification(nint window, uint flags);
+    [DllImport("user32.dll")] static extern bool UnregisterSuspendResumeNotification(nint registration);
+    [DllImport("wtsapi32.dll")] static extern bool WTSRegisterSessionNotification(nint window, uint flags);
+    [DllImport("wtsapi32.dll")] static extern bool WTSUnRegisterSessionNotification(nint window);
+    readonly nint power;
+    readonly bool sessionChanges;
     readonly HotkeyBindings bindings;
     public string? Error => bindings.Incomplete ? Failed : null;
-    readonly Action arrived;
+    readonly Action<Schedule> arrived;
     // arrived is raised on the UI thread as soon as a registered key is pressed.
-    public Hotkeys(Action arrived)
+    public Hotkeys(Action<Schedule> arrived)
     {
         this.arrived = arrived;
         CreateHandle(new CreateParams { Parent = new IntPtr(-3) });
         bindings = new((id, modifiers, key) => RegisterHotKey(Handle, id, modifiers, key), id => UnregisterHotKey(Handle, id));
+        // A short lock or suspend can fit between two unlocked pulses. Reuse the message-only window.
+        sessionChanges = WTSRegisterSessionNotification(Handle, 0); // This session only.
+        power = RegisterSuspendResumeNotification(Handle, 0);
+        if (!sessionChanges) AgentLog.Note("hotkey-session-notifications-unavailable");
+        if (power == 0) AgentLog.Note("hotkey-power-notifications-unavailable");
     }
     // Called on every pulse. Unchanged schedules keep their registration, and failed ones are retried at limited intervals.
-    public void Update(Schedule[] rules) => bindings.Update(rules, Environment.TickCount64);
-    // Empties the list before the request is sent, so the same key pressed again during that request is kept for the next one.
-    public HotkeyPress[] Take()
+    public void Update(Schedule[] rules)
     {
-        var presses = bindings.Pressed;
-        bindings.Sent(presses);
-        return presses;
+        var now = Tray.HotkeyNow;
+        bindings.Observe(now);
+        bindings.Update(rules, now.Uptime);
     }
+    public HotkeyPress[] Take(bool locked, bool includeTime)
+    {
+        var now = Tray.HotkeyNow;
+        bindings.Observe(now);
+        return bindings.Take(now.Uptime, locked, includeTime);
+    }
+    public HotkeyBindings.Delivery? Collect(Schedule rule) => bindings.Collect(rule, Tray.HotkeyNow);
+    public void Discard() => bindings.Discard(SessionActions.Uptime);
+    public void RetryUndelivered() => bindings.RetryUndelivered();
     protected override void WndProc(ref Message m)
     {
-        if (m.Msg == 0x312)
+        const int SessionChange = 0x02B1, PowerBroadcast = 0x0218, Hotkey = 0x0312;
+        const int Suspend = 4, ResumeCritical = 6, Resume = 7, ResumeAutomatic = 18;
+        if (m.Msg == SessionChange || m.Msg == PowerBroadcast && m.WParam is Suspend or ResumeCritical or Resume or ResumeAutomatic)
+            Discard();
+        else if (m.Msg == Hotkey)
         {
-            bindings.Press(m.WParam.ToInt32());
-            if (bindings.Pressed.Length > 0) arrived();
+            var now = Tray.HotkeyNow;
+            bindings.Observe(now);
+            if (bindings.Press(m.WParam.ToInt32(), now.Uptime, GetMessageTime()) is { } rule) arrived(rule);
         }
         base.WndProc(ref m);
     }
-    public void Dispose() { Update([]); DestroyHandle(); }
+    public void Dispose()
+    {
+        if (power != 0) UnregisterSuspendResumeNotification(power);
+        if (sessionChanges) WTSUnRegisterSessionNotification(Handle);
+        Update([]);
+        DestroyHandle();
+    }
 }
 sealed class Tray : ApplicationContext
 {
@@ -80,11 +110,11 @@ sealed class Tray : ApplicationContext
     readonly Dictionary<TrayState, Icon> icons = [];
     readonly System.Windows.Forms.Timer timer = new() { Interval = 600 };
     readonly Hotkeys hotkeys;
+    readonly DisplayRequests displays = new();
+    readonly HotkeyCache bindingCache = new();
     readonly Launcher launcher;
     readonly SerialRequests pulses;
     readonly LinkMonitor link = new("pulse"), watchLink = new("watch");
-    // Presses from a request that never reached the service. They are kept for one early retry only.
-    HotkeyPress[] unsent = [];
     readonly ToolStripMenuItem status = new() { Enabled = false }, home = new(), add = new(), history = new(), settings = new(), toggle = new() { Enabled = false };
     CancellationTokenSource session = new();
     int generation = -1, running, runningScreens;
@@ -111,6 +141,7 @@ sealed class Tray : ApplicationContext
     // A live process can still have a wedged message loop. Don't count time in system sleep.
     [DllImport("kernel32.dll")] static extern bool QueryUnbiasedInterruptTime(out ulong time);
     static long Awake() => QueryUnbiasedInterruptTime(out ulong ticks) ? (long)(ticks / 10000) : Environment.TickCount64;
+    internal static HotkeyClock HotkeyNow => new(SessionActions.Uptime, Awake());
     long lastProgress = Awake();
     readonly System.Threading.Timer watchdog;
     readonly RecentSet<Guid> completed = new(4096);
@@ -126,7 +157,12 @@ sealed class Tray : ApplicationContext
     public Tray()
     {
         pulses = new(Pulse, () => retryWatch && !stopWatching.IsCancellationRequested);
-        hotkeys = new(() => RequestPulse(true));
+        hotkeys = new(rule =>
+        {
+            // An ON key can arrive while an unrelated pulse is still in flight.
+            if (rule.Action == ActionKind.MonitorOn) displays.ObserveOn(rule.Display);
+            RequestPulse(true);
+        });
         launcher = new Launcher(() => Notify(T("설정 화면을 열지 못했습니다."), ToolTipIcon.Error));
         var menu = new ContextMenuStrip();
         menu.Items.AddRange([status, home, add, history, settings, new ToolStripSeparator(), toggle]);
@@ -256,9 +292,10 @@ sealed class Tray : ApplicationContext
     }
     void Invalidate()
     {
+        hotkeys.Discard();
         StopSessionWork();
+        bindingCache.Clear();
         hotkeys.Update([]);
-        unsent = [];
     }
     readonly CancellationTokenSource stopWatching = new();
     bool watching;
@@ -306,9 +343,9 @@ sealed class Tray : ApplicationContext
                 if (!due) { ShowLost(); return false; }
             }
             var info = SessionActions.Read(hotkeys.Error);
-            pressed = [.. unsent.Union(hotkeys.Take())];
-            unsent = [];
-            var req = new Request(Operation.Pulse) { Session = info, Pressed = pressed.Length > 0 ? pressed : null, Version = generation };
+            pressed = hotkeys.Take(info.Locked, bindingCache.SupportsTicks);
+            var req = new Request(Operation.Pulse) { Session = bindingCache.ForPulse(info), Pressed = pressed.Length > 0 ? pressed : null,
+                Version = generation, Token = bindingCache.Version };
             var reply = await Transport.Call(req, false, 2000);
             if (reply.Error != null && reply.Error != "권한 없음") { Lost("reply-error", false); return false; }
             if (link.Failures > 0) watchLink.Hurry();
@@ -326,11 +363,13 @@ sealed class Tray : ApplicationContext
             connected = true;
             lastPulse = Environment.TickCount64;
             if (generation != reply.Generation || paused != reply.Paused || info.Locked) Invalidate();
+            else if (bindingCache.Version != Guid.Empty && reply.HotkeyVersion != bindingCache.Version)
+                hotkeys.Discard(); // A wake, service replacement or new sign-in can preserve the same rules.
             paused = reply.Paused; generation = reply.Generation; doubleClick = reply.DoubleClick;
             alert = string.IsNullOrWhiteSpace(reply.Alert) ? null : reply.Alert;
             // Anyone may open the status page while automation is held. Pausing and resuming stay with operators.
             toggle.Enabled = Held || reply.CanEdit;
-            hotkeys.Update(info.Locked ? [] : reply.Hotkeys ?? []);
+            hotkeys.Update(bindingCache.Resolve(reply, info.Locked));
             timer.Interval=reply.FastPulse?500:1500;
             _=Watch(reply.Signal);
             if (alert != null) Show(alert, TrayState.Warning);
@@ -344,7 +383,7 @@ sealed class Tray : ApplicationContext
             foreach (var job in jobs)
             {
                 if (paused || info.Locked || job.Generation != generation || !completed.Add(job.Token)) continue;
-                _ = Handle(job, session.Token);
+                _ = Handle(job, session.Token, info.InputEpoch);
             }
             await RetryReport();
             return true;
@@ -359,7 +398,7 @@ sealed class Tray : ApplicationContext
             if (tolerate && pressed.Length > 0)
             {
                 // A press that may have been received is never sent again, because it could run twice.
-                if (CallFault.Undelivered(ex)) unsent = pressed;
+                if (CallFault.Undelivered(ex)) hotkeys.RetryUndelivered();
                 else AgentLog.Note("hotkey-unconfirmed");
             }
             return false;
@@ -371,6 +410,8 @@ sealed class Tray : ApplicationContext
         long now = Awake();
         Write(link.Fail(what, now));
         timer.Interval = link.Interval(now, timer.Interval);
+        // Keep the registration ID with an undelivered retry. A restarted
+        // service will reject that ID and send the complete set again.
         if (tolerate) { StopSessionWork(); return; }
         Invalidate();
         toggle.Enabled = false;
@@ -399,7 +440,7 @@ sealed class Tray : ApplicationContext
             AgentLog.Note("report-retry-failed:" + CallFault.Describe(ex));
         }
     }
-    async Task Handle(Dispatch d, CancellationToken sessionToken)
+    async Task Handle(Dispatch d, CancellationToken sessionToken, string inputEpoch)
     {
         var lifetime = CancellationTokenSource.CreateLinkedTokenSource(sessionToken);
         bool handedOff = false, started = false;
@@ -407,7 +448,10 @@ sealed class Tray : ApplicationContext
         try
         {
             if (d.Early) { _ = Notify(T("{0} 10분 전입니다.", T(d.Rule.Label)), ToolTipIcon.Warning); return; }
-            if (d.Prompt)
+            var key = d.Rule.Trigger == Trigger.Hotkey ? hotkeys.Collect(d.Rule) : null;
+            if (d.Rule.Trigger == Trigger.Hotkey && key == null)
+                req = req with { Result = Result.Skip(AgentMessages.Invalid) };
+            else if (d.Prompt)
             {
                 var decision = await Countdown.ShowAsync(d, sessionToken);
                 // The service never runs a power action without a confirmation, so this holds even if the report is lost.
@@ -415,6 +459,9 @@ sealed class Tray : ApplicationContext
                     _ = Notify(T("‘{0}’ 예약의 이번 실행을 취소했습니다. 예약 자체는 그대로 유지됩니다.", T(d.Rule.Label)), ToolTipIcon.Info);
                 req = decision == DialogResult.Abort ? req with { Result = Result.Skip(AgentMessages.Pause) }
                     : decision == DialogResult.Cancel ? req with { Result = Result.Skip(AgentMessages.Cancel) }
+                    // Input can change after the final heartbeat but before the countdown expires.
+                    : decision == DialogResult.OK && d.Rule.Trigger == Trigger.Idle && !SessionActions.SameInput(inputEpoch)
+                        ? req with { Result = Result.Skip(AgentMessages.Invalid) }
                     : new Request(Operation.Confirm) { Token = d.Token, Defer = decision == DialogResult.Retry };
             }
             else
@@ -423,6 +470,7 @@ sealed class Tray : ApplicationContext
                 var left = deadline - DateTimeOffset.UtcNow;
                 if (left <= TimeSpan.Zero) throw new TimeoutException();
                 lifetime.CancelAfter(left);
+                using var off = d.Rule.Monitor ? displays.Begin(d, inputEpoch) : null;
                 if (d.Rule.Action == ActionKind.Notice)
                     req = req with { Result = await ShowNotice(d.Rule.Value, lifetime.Token) };
                 else if (!TryEnter(d.Rule))
@@ -437,7 +485,9 @@ sealed class Tray : ApplicationContext
                     var source = lifetime;
                     handedOff = started = true;
                     var token = source.Token;
-                    var work = Task.Run(() => SessionActions.Execute(d.Rule, deadline, token, d.NoInputSince));
+                    var work = Task.Run(() => key is { } press && !press.Current(HotkeyNow)
+                        ? Task.FromResult(Result.Skip(AgentMessages.Invalid))
+                        : SessionActions.Execute(d.Rule, deadline, token, inputEpoch, off));
                     _ = work.ContinueWith(t =>
                     {
                         if (t.Exception != null && !source.IsCancellationRequested) AgentLog.Note("job-late-error:" + t.Exception.InnerException?.GetType().Name);

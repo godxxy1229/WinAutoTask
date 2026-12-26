@@ -77,6 +77,7 @@ public sealed partial class Coordinator
     const string SpaceIssue = "디스크 여유 공간을 확인할 수 없습니다.";
     bool historyReadFailed, spaceReadFailed;
     bool restricted,lowDisk,transient,pauseRequested;
+    bool pauseSavedDuringWait;
     DateTimeOffset? requestedUntil;
     int attempts,recentFailures;
     static ReadOnlySpan<int> OpenRetryMs => [1_000, 5_000, 5_000, 5_000, 60_000, 120_000, 240_000, 300_000];
@@ -92,13 +93,15 @@ public sealed partial class Coordinator
     DateTimeOffset? lastBackup;
     int? backupRuleCount;
     long nextScan;
+    int scannedRevision;
+    StorageReport? storageReport;
     bool Eligible(Schedule rule)=>!restricted || rule.Calendar && rule.Monitor;
     string? ServiceAlert => spaceReadFailed ? SpaceIssue : lowDisk ? "디스크 여유 공간 부족" :
         transient ? "저장소 응답 대기" : fault ? "저장소 이상 · 전체 실행 차단" :
         highWater != null ? ClockIssue :
         store.Uncertain ? "중지 기록 불일치 · 운영자 확인 필요" :
         restricted && historyReadFailed ? HistoryIssue :
-        maintenanceFailed ? "백업 실패 · 저장소 확인" :
+        maintenanceFailed || store.PublicationFailed ? "백업 실패 · 저장소 확인" :
         State.Paused && ResumeHoldReason(Now) is { } hold ? hold switch
         {
             Readiness.TrayHold => "자동 재개 보류 · 트레이 응답 확인 필요",
@@ -181,12 +184,16 @@ public sealed partial class Coordinator
                 if (!fault || transient)
                 {
                     ObserveStoreWait(e.SqliteErrorCode);
-                    if(!transient) Audit.Log("SQLite contention");
+                    bool firstWait = !transient;
+                    if(firstWait) Audit.Log("SQLite contention");
                     transient=true;
                     if (pauseRequested)
                     {
                         foreach (var j in pending.Values) { j.Canceled = true; j.Cancel.Cancel(); }
-                        Reconcile();
+                        // A pause that started this wait still needs its first
+                        // check. A pause received during it already requested
+                        // one in HandleCore. Retry failed removals in either case.
+                        if (firstWait || sync == null && registration.Errors.Length != 0) Reconcile();
                     }
                     nextProbe=awake()+Math.Min(5000,200L<<attempts);
                     attempts=Math.Min(5,attempts+1);
@@ -215,21 +222,6 @@ public sealed partial class Coordinator
         if(!recoverable)try{store.MarkPaused();}catch(Exception e)when(e is IOException or UnauthorizedAccessException){}
         Audit.Log("Protected stop");
         Reconcile();
-    }
-    // Planner.Range only covers calendar slots. Retire already observed boot and
-    // idle deadlines before the first runnable tick, even inside its two-second
-    // delivery window. Use the same durable keys as Tick.
-    IEnumerable<Occurrence> MissedAtOpen(DateTimeOffset now, long up)
-    {
-        foreach (var rule in State.Rules)
-        {
-            if (!rule.Enabled || rule.Monitor) continue;
-            long limit = rule.Minutes * 60L;
-            if (rule.Trigger == Trigger.AfterBoot && up >= limit * 1000)
-                yield return new(rule, now.AddMilliseconds(limit * 1000 - up), "boot/" + store.Boot + "/" + rule.Minutes);
-            if (rule.Trigger == Trigger.Idle && Online && active is { IdleSeconds: long idle } s && idle >= limit)
-                yield return new(rule, now.AddSeconds(limit - idle), "idle/" + store.Boot + "/" + s.Id + "/" + s.InputEpoch + "/" + limit);
-        }
     }
     bool TryRecover()
     {
@@ -289,17 +281,21 @@ public sealed partial class Coordinator
         }
         if (pauseRequested)
         {
-            store.Save(State with { Paused=true, Until=requestedUntil > Now ? requestedUntil : null,
-                RecoveryFrom=State.RecoverMonitor ? Now : null, Generation=State.Generation+1 }, waitForTray: active != null);
+            if (!store.Save(State with { Paused=true, Until=requestedUntil > Now ? requestedUntil : null,
+                RecoveryFrom=State.RecoverMonitor ? Now : null, Generation=State.Generation+1 }, waitForTray: active != null))
+                return false;
+            pauseSavedDuringWait = true;
             pauseRequested=false;
             requestedUntil=null;
         }
         if (store.Uncertain && State.Paused)
         {
             // A durable pause is safe to show to the operator even when its provenance is unclear.
-            fault=transient=false;
+            fault=transient=pauseSavedDuringWait=false;
             DropRecovery();
-            Anchor(Now);
+            var now = Now;
+            ObserveRollback(now);
+            if (highWater == null) Anchor(now);
             Rebuild(); Reconcile();
             return false;
         }
@@ -308,12 +304,15 @@ public sealed partial class Coordinator
         var time=Now;
         long run=awake(),up=uptime();
         // The PC can also suspend while the writes above wait.
-        ObserveWake(time);
-        ObserveRollback(time, recovering: true);
-        var (waited, ready) = AfterWait(time, run, up);
-        if(highWater==null && time>cursor)Missed(cursor,time,waited,held:ready);
-        if (fault && !restricted && highWater == null)
-            store.SkipBatch(MissedAtOpen(time, up), time, State.Paused ? "전체 일시 중지" : waited);
+        ObserveWake(time, run, up);
+        ObserveRollback(time, up, recovering: true);
+        var conditions = BlockedConditions(time, up);
+        var (waited, ready) = AfterWait(time, run, up, conditions);
+        if (highWater == null)
+        {
+            if (time > cursor) Missed(cursor, time, waited, held: ready);
+            RetireConditions(time, up, State.Paused ? "전체 일시 중지" : waited, conditions, ready);
+        }
         // The same test as the scheduling loop, which could not finish its own check when a write failed right after a wake.
         // clockSample and lastAwake are always taken together, and a failed pass changes neither.
         bool gap = Math.Abs((time - clockSample).TotalMilliseconds - (run - lastAwake)) > 1200;
@@ -334,11 +333,20 @@ public sealed partial class Coordinator
         storeWait=null;
         attempts=0;
         reopenAttempts=0;
-        ContinueRecovery(time,up);
-        Anchor(time);
-        // Pair the clocks with that time. The writes above can wait for the store.
-        (lastAwake,lastUptime)=(run,up);
-        Rebuild();Reconcile();
+        // Keep the trusted wall/uptime pair throughout a rollback, including
+        // recoveries before the clock has caught up.
+        if (highWater == null)
+        {
+            ContinueRecovery(time,up);
+            foreach (var slot in conditions) SupersedeRecovery(slot.Rule);
+            failedCondition = null;
+            Anchor(time, run, up);
+        }
+        Rebuild();
+        // The generation changed, but the requested registration is still empty.
+        if (pauseSavedDuringWait && State.Paused && (sync != null || registration.Errors.Length == 0)) NotifyAgent();
+        else Reconcile();
+        pauseSavedDuringWait = false;
         return true;
     }
     internal int DelayMilliseconds
@@ -415,20 +423,25 @@ public sealed partial class Coordinator
                 pending.Remove(id);
             }
         }
-        if(tick>=nextScan)
+        int revision = store.StorageRevision;
+        if(tick>=nextScan || revision != scannedRevision)
         {
             var listed=store.Snapshots();
-            DateTimeOffset? modified=listed.Length==0?null:File.GetLastWriteTimeUtc(Path.Combine(store.Root,listed[0]));
+            DateTimeOffset? modified = null;
+            try { if (listed.Length > 0) modified = File.GetLastWriteTimeUtc(Path.Combine(store.Root,listed[0])); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
             if (modified!=lastBackup || !listed.SequenceEqual(snapshots))
                 backupRuleCount=store.Unavailable && listed.Length>0 ? store.SnapshotRuleCount(listed[0]) : null;
             snapshots=listed;
+            storageReport = store.StorageDetails(listed.FirstOrDefault());
+            scannedRevision = revision;
             lastBackup=modified;
             nextScan=tick+10000;
         }
         var (mode,detail,_)=Condition();
         return new(mode,detail,(tick-initialTick)/1000,uptime()/1000,cpuPercent,privateBytes,handles,threads,lastBackup,
             op?snapshots:[],recentFailures,op && (State.Paused||fault) && !lowDisk && (!transient || store.Unavailable && persistentOpenIo) &&
-                pending.Count==0 && !backupReserved && backup is not {IsCompleted:false},
+                pending.Count==0 && !backupReserved && backup is not {IsCompleted:false} && !store.PublicationFailed,
             store.LastRecovery, store.LastDisplayRecovery, op && store.Unavailable ? backupRuleCount : null);
     }
     // Shared by diagnostics, --check --strict and the event log. Reason is a fixed token.
@@ -451,14 +464,17 @@ public sealed partial class Coordinator
         {
             var now = Now;
             long run = awake(), up = uptime();
-            ObserveRollback(now);
-            bool unverified = store.Restore(request.BackupName, now, up, highWater != null, storageFault: fault);
-            restricted=fault=transient=maintenanceFailed=pauseRequested=false;
+            ObserveRollback(now, up);
+            bool unverified = store.Restore(request.BackupName, now, up, highWater != null || reviewPending, storageFault: fault);
+            restricted=fault=transient=maintenanceFailed=pauseRequested=pauseSavedDuringWait=false;
             requestedUntil=null;
             nextMaintenance=Now.AddMinutes(5);
             zoneCheck=default;
             highWater = store.ClockReview ? now : null;
             Anchor(now, run, up);DropRecovery();
+            idleBoundary = (up, ClockGap, false);
+            failedCondition = null;
+            reviewPending = false;
             reopen=false;reopenAttempts=0;
             replies.Clear();replyOrder.Clear();afterBoot.Clear();idleEpoch.Clear();notices.Clear();announced.Clear();
             Rebuild();Reconcile();

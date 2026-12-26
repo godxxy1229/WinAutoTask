@@ -96,6 +96,19 @@ public class SlowRetryTests
 public class HealthNoticeFileTests
 {
     const long Now = 1_800_000_000, Up = 50_000;
+
+    static DirectoryInfo NoticeFolder()
+    {
+        var folder = Directory.CreateTempSubdirectory("wat-notice-");
+        // A custom TEMP may grant Modify without DeleteChild. Allow replacement
+        // and cleanup in this directory only, leaving the protected file ACL intact.
+        using var user = WindowsIdentity.GetCurrent();
+        var access = folder.GetAccessControl(AccessControlSections.Access);
+        access.AddAccessRule(new(user.User!, FileSystemRights.DeleteSubdirectoriesAndFiles, AccessControlType.Allow));
+        folder.SetAccessControl(access);
+        return folder;
+    }
+
     static PendingRestart Pending(int attempts) => new(Now - 9000, 2, attempts, Up - 600, Guid.NewGuid());
     static HealthNotice Describe(int code, PendingRestart? pending = null, SlowRetry? retry = null, RetryStep slow = RetryStep.Unavailable, long[]? recent = null, int session = 0) =>
         HealthNoticeFile.Describe(code, pending, retry, slow, recent ?? [], session, Now, Up);
@@ -119,7 +132,7 @@ public class HealthNoticeFileTests
     [Fact]
     public void UsersMayReadButNotChangeTheFile()
     {
-        var folder = Directory.CreateTempSubdirectory("wat-notice-").FullName;
+        var folder = NoticeFolder().FullName;
         try
         {
             var path = Path.Combine(folder, "health-notice");
@@ -143,7 +156,7 @@ public class HealthNoticeFileTests
     [Fact]
     public void FileIsReadableInsideTheClosedDataFolder()
     {
-        var folder = Directory.CreateTempSubdirectory("wat-notice-");
+        var folder = NoticeFolder();
         var original = folder.GetAccessControl(AccessControlSections.Access).GetSecurityDescriptorBinaryForm();
         try
         {

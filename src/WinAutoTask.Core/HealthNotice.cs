@@ -14,7 +14,9 @@ public enum RecoveryState
     /// <summary>The starts failed and no further one follows.</summary>
     Stopped,
     /// <summary>The service process runs without responding and was restarted too often within an hour.</summary>
-    Limited
+    Limited,
+    /// <summary>The check issued a stop but could not publish confirmation. Automatic starts are unsafe.</summary>
+    Unconfirmed
 }
 
 /// <summary>
@@ -25,6 +27,7 @@ public sealed record HealthNotice(long Checked, RecoveryState State = RecoverySt
 {
     // The check rewrites an unchanged file after RefreshSeconds, so an older one means that the check no longer runs.
     public const long RefreshSeconds = 600, StaleSeconds = 900;
+    public const string ConfirmationWarning = "자동 재시작 보류 · 서비스 중지 확인 기록을 저장하지 못했습니다.";
     const int MaxLength = 256;
     static readonly CultureInfo C = CultureInfo.InvariantCulture;
     public static readonly string DefaultPath = Path.Combine(
@@ -45,7 +48,8 @@ public sealed record HealthNotice(long Checked, RecoveryState State = RecoverySt
         for (int i = 0; i < n.Length; i++)
             // The limit keeps every value a valid date and count.
             if (!long.TryParse(f[i], NumberStyles.None, C, out n[i]) || n[i] > int.MaxValue * 8L) return null;
-        return n[0] == 0 || n[1] > (int)RecoveryState.Limited || n[2] > 1000 || n[5] > int.MaxValue ? null
+        return n[0] == 0 || n[1] > (int)RecoveryState.Unconfirmed || n[2] > 1000 || n[5] > int.MaxValue ||
+            n[1] == (int)RecoveryState.Unconfirmed && (n[2] != 0 || n[3] != 0 || n[4] != 0) ? null
             : new(n[0], (RecoveryState)n[1], (int)n[2], n[3], n[4], (int)n[5]);
     }
     /// <summary>Reads the file without locking it. Null when there is none or it cannot be read.</summary>
@@ -69,6 +73,7 @@ public sealed record HealthNotice(long Checked, RecoveryState State = RecoverySt
     {
         RecoveryState.Starting => T("자동 복구 중 · 서비스 시작 대기"),
         RecoveryState.Limited => T("서비스가 반복해서 응답하지 않아 자동 재시작을 잠시 멈췄습니다."),
+        RecoveryState.Unconfirmed => T(ConfirmationWarning),
         _ => T("자동 복구 {0}회 실패 · 서비스 시작 필요", Attempts)
     };
     /// <summary>One line for the tray. Null when the recovery has nothing to add to the connection state.</summary>
@@ -86,6 +91,8 @@ public sealed record HealthNotice(long Checked, RecoveryState State = RecoverySt
         else if (State == RecoveryState.Stopped) times.Add(T("자동 시도 종료"));
         else if (Next > 0) times.Add(T("다음 자동 시도 {0} 이후", At(Next, now)));
         if (times.Count > 0) lines.Add(string.Join(" · ", times));
+        if (State == RecoveryState.Unconfirmed)
+            lines.Add(T("관리자 계정으로 Windows 서비스 목록에서 WinAutoTask의 상태를 확인하고 필요한 경우에만 시작하세요."));
         if (State is RecoveryState.Retrying or RecoveryState.Stopped)
             lines.Add(T("관리자 계정으로 Windows 서비스 목록에서 WinAutoTask를 시작하세요."));
         if (State == RecoveryState.Retrying && !stale)

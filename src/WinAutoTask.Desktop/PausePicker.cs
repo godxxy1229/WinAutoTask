@@ -13,7 +13,7 @@ namespace WinAutoTask.Desktop;
 /// </summary>
 internal sealed class PausePicker : StackPanel
 {
-    sealed record Choice(string Label, Func<DateTimeOffset, DateTimeOffset?> End);
+    sealed record Choice(string Label, Func<DateTimeOffset, DateTimeOffset?> End, bool Today = false);
     const int Listed = 3;
     // The service refuses an end further ahead than this.
     static readonly TimeSpan Limit = TimeSpan.FromDays(2);
@@ -31,6 +31,7 @@ internal sealed class PausePicker : StackPanel
     internal PausePreview Preview { get; private set; } = new([], 0);
     internal string Text => summary.Text + "\n" + details.Text;
     DateTimeOffset? until;
+    DateTimeOffset? selectedMidnight;
     Action? changed;
     /// <summary>What the primary button does with the current choice while a timed pause is changed.</summary>
     internal string ActionLabel => until == null ? T("자동 재개 취소") : T("중지 기간 변경");
@@ -59,7 +60,7 @@ internal sealed class PausePicker : StackPanel
         AutomationProperties.SetName(Length, T("중지 기간"));
         AutomationProperties.SetLiveSetting(summary, AutomationLiveSetting.Polite);
         Children.Add(Length); Children.Add(summary); Children.Add(details);
-        Length.SelectionChanged += (_, _) => Refresh();
+        Length.SelectionChanged += (_, _) => { selectedMidnight = null; Refresh(); };
         timer.Tick += (_, _) => Refresh();
         Loaded += (_, _) => timer.Start();
         Unloaded += (_, _) => timer.Stop();
@@ -69,7 +70,7 @@ internal sealed class PausePicker : StackPanel
     Choice[] Choices(DateTimeOffset now)
     {
         static DateTimeOffset Midnight(DateTimeOffset at) => new(DateTime.SpecifyKind(at.LocalDateTime.Date.AddDays(1), DateTimeKind.Local));
-        Choice manual = new(T("직접 재개할 때까지"), _ => null), today = new(T("오늘까지"), at => Midnight(at));
+        Choice manual = new(T("직접 재개할 때까지"), _ => null), today = new(T("오늘까지"), at => Midnight(at), Today: true);
         if (guarded) return [manual];
         if (current is not { } end) return [manual, new(T("1시간"), at => at.AddHours(1)), today];
         List<Choice> list = [];
@@ -95,20 +96,24 @@ internal sealed class PausePicker : StackPanel
         return dialog;
     }
 
-    /// <summary>
-    /// The previewed end. A length counted from now is calculated again only when that end is about to pass, so it is never
-    /// refused for a stale time. An extension always keeps the end that was shown.
-    /// </summary>
+    internal static string ExpiredNotice => T("선택한 날짜가 바뀌었습니다. 새 종료 시각과 건너뛸 예약을 다시 확인하세요.");
+    // Check again after the final state read. A timer tick can update the preview but can
+    // never give consent for another day. Null is reserved for a deliberate manual pause.
+    internal bool NeedsReview(DateTimeOffset now) => selectedMidnight is { } end && (until != end || End(now) != end);
+
+    /// <summary>Only a relative duration can roll forward. Today and an extension have fixed ends.</summary>
     internal DateTimeOffset? Confirmed()
     {
+        if (selectedMidnight is { } midnight) return midnight.ToUniversalTime();
         var now = clock();
         return (until is { } end && end <= now.AddMinutes(1) ? End(now) : until)?.ToUniversalTime();
     }
 
-    void Refresh()
+    internal void Refresh()
     {
         var now = clock();
         until = End(now);
+        if (choices[Length.SelectedIndex].Today) selectedMidnight ??= until;
         changed?.Invoke();
         Preview = PausePreview.Create(snapshot, now, until, TimeZoneInfo.Local);
         string Run(Occurrence o) => At(o.Due, now, true) + "  " + o.Rule.Label + (o.Rule.Name.Trim() == o.Rule.Label ? "" : " · " + o.Rule.Name);
@@ -120,13 +125,14 @@ internal sealed class PausePicker : StackPanel
         if (current is { } planned)
             head = (until is { } next ? T("자동 재개 {0} → {1}", At(planned, now), At(next, now))
                 : T("{0} 자동 재개를 취소하고 직접 재개할 때까지 중지합니다.", At(planned, now))) + "\n" + head;
+        if (NeedsReview(now)) head = ExpiredNotice + "\n" + head;
         var lines = Preview.Runs.Take(Listed).Select(o => "·  " + Run(o)).ToList();
         if (count > Listed) lines.Add(T("외 {0}건", count - Listed));
         if (count > 0) lines.Add(T("건너뛴 예약은 재개한 뒤에도 실행하지 않습니다."));
         if (Preview.Conditional > 0) lines.Add(T("단축키·유휴 등 조건 예약 {0}건도 중지합니다.", Preview.Conditional));
         if (guarded) lines.Add(T("보호 중에는 자동 재개를 설정할 수 없습니다."));
         // A new end also changes what runs first afterwards, which matters most when the pause gets shorter.
-        if (current != null && until != null && new Dashboard(snapshot with { Data = snapshot.Data with { Until = until } }).First is { } first)
+        if (current != null && until != null && new Dashboard(snapshot with { Now = now, Data = snapshot.Data with { Until = until } }).First is { } first)
             lines.Add(T("재개 후 첫 예약") + " · " + Run(first));
         string body = string.Join("\n", lines);
         if (summary.Text == head && details.Text == body) return;
