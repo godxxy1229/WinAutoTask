@@ -30,6 +30,21 @@ public sealed record DayOffPlan(DayOffItem[] Items, Schedule[] Rules, int Applie
 {
     /// <summary>First run this save would suppress. At that instant the preview must be reviewed again.</summary>
     public DateTimeOffset? Deadline { get; init; }
+    public DisplayImpact[] Recovery { get; init; } = [];
+    public bool NeedsDelayReview { get; init; }
+
+    // A live preview checks the actual claim ledger. Consent to removing individual
+    // dates does not imply consent to a longer overnight gap.
+    public static DayOffPlan Create(Snapshot view, IEnumerable<Guid> ids, IEnumerable<DateOnly> days,
+        TimeZoneInfo zone, bool includeReview = false, bool acceptDelay = false)
+    {
+        var plan = Create(view.Data, ids, days, view.Now, zone, includeReview, view);
+        return plan.NeedsDelayReview && !acceptDelay ? plan with
+        {
+            Rules = view.Data.Rules, Applied = 0, Deadline = null,
+            Error = I18n.T("휴무일을 적용하면 다음 켜기가 늦어집니다. 변경 전후를 확인하세요.")
+        } : plan;
+    }
 
     public int Count(DayOffStatus status) => Items.Count(i => i.Status == status);
 
@@ -70,7 +85,7 @@ public sealed record DayOffPlan(DayOffItem[] Items, Schedule[] Rules, int Applie
     /// Review items are saved only with <paramref name="includeReview"/>.
     /// </summary>
     public static DayOffPlan Create(State state, IEnumerable<Guid> ids, IEnumerable<DateOnly> days,
-        DateTimeOffset now, TimeZoneInfo zone, bool includeReview = false)
+        DateTimeOffset now, TimeZoneInfo zone, bool includeReview = false, Snapshot? basis = null)
     {
         var picked = ids.ToHashSet();
         var wanted = days.Distinct().Order().ToArray();
@@ -104,8 +119,36 @@ public sealed record DayOffPlan(DayOffItem[] Items, Schedule[] Rules, int Applie
         }
         string? error = wanted.Length == 0 ? I18n.T("날짜를 확인하세요.") :
             applied > 0 ? Validation.PreviewError(rules, state.Settings, state) : null;
-        return error == null ? new([.. items], rules, applied, null) { Deadline = deadline }
-            : new([.. items], state.Rules, 0, error);
+        if (error != null) return new([.. items], state.Rules, 0, error);
+        var plan = new DayOffPlan([.. items], rules, applied, null) { Deadline = deadline };
+        if (applied == 0) return plan;
+        var changes = DisplayRecovery.Compare(state, rules, now, zone, basis);
+        if (changes.Length == 0) return plan;
+        plan = plan with { Recovery = changes };
+        bool closure = false;
+        foreach (var impact in changes)
+        {
+            if (!impact.Loss && !impact.Unverified) continue;
+            if (impact.Kind == DisplayImpactKind.Delayed && PairedClosure(impact, items, rules, zone))
+            {
+                closure = true;
+                continue;
+            }
+            return plan with { Applied = 0, Rules = state.Rules, Deadline = null,
+                Error = impact.Describe(zone) + "\n" + I18n.T("휴무일을 적용하지 않았습니다. 켜기 예약을 선택에서 빼거나 끄기 예약도 함께 검토하세요.") };
+        }
+        return plan with { NeedsDelayReview = closure };
+    }
+
+    // A closed business day may deliberately extend the preceding night. Never
+    // allow the extra confirmation to excuse an OFF left running on that morning.
+    static bool PairedClosure(DisplayImpact change, List<DayOffItem> items, Schedule[] rules, TimeZoneInfo zone)
+    {
+        var day = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(change.Before!.Value, zone).Date);
+        if (DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(change.Off!.Value, zone).Date) >= day) return false;
+        return items.Any(i => i.Before is { Enabled: true, Action: ActionKind.MonitorOff } &&
+            i.Before.Display == change.Display && i.After != i.Before && rules.Contains(i.After) &&
+            (i.Added.Contains(day) || i.Removed.Contains(day)));
     }
 
     static DayOffItem Plan(Schedule r, DateOnly[] wanted, DateOnly today, DateTimeOffset now, TimeZoneInfo zone,

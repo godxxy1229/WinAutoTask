@@ -34,14 +34,22 @@ public sealed partial class Store
         using var tx = db.BeginTransaction();
         using var cmd = Command("""
             DELETE FROM meta WHERE k IN ('cursor','clock-accepted','clock-origin-ms','tray-ack','restore-copy','restore-retry',
-                'before-install','protected-snapshot');
+                'before-install','protected-snapshot','snapshot-draft','scheduler-clock','pause-review');
             INSERT OR REPLACE INTO meta VALUES('state',$p0),('clock-review','1'),('restore-unverified',$p2);
             INSERT OR IGNORE INTO meta VALUES('restore-as-of',$p1);
             """, [Json.Write(paused), now.ToUnixTimeMilliseconds(), PendingReview]);
         cmd.Transaction = tx;
         cmd.ExecuteNonQuery();
         tx.Commit();
-        File.Delete(RestoreReview);
+        if (PendingNames().Length != 0)
+        {
+            var intent = Json.Read<RestoreIntent>(File.ReadAllText(RestoreReview));
+            var saved = RestoreCopy(intent.Id);
+            if (intent.Id == Guid.Empty || File.GetAttributes(saved).HasFlag(FileAttributes.ReparsePoint))
+                throw new InvalidDataException("Invalid legacy restore directory");
+            File.Move(RestoreReview, Path.Combine(saved, ReviewFile));
+        }
+        else File.Delete(RestoreReview);
         Audit.Log("Legacy restore requires clock review and explicit schedule enablement");
         return paused;
     }
@@ -112,15 +120,12 @@ public sealed partial class Store
         Put("probe","1");
         return true;
     }
-    static bool IsSnapshot(string path)
-    {
-        var n=Path.GetFileName(path);
-        return n.Length==32 && n.StartsWith("snapshot-",StringComparison.Ordinal) &&
+    static bool IsSnapshotName(string n) =>
+            n.Length==32 && n.StartsWith("snapshot-",StringComparison.Ordinal) &&
             n.EndsWith(".bak",StringComparison.Ordinal) &&
             DateTime.TryParseExact(n[9..^4],"yyyyMMdd-HHmmss-fff",System.Globalization.CultureInfo.InvariantCulture,
-                System.Globalization.DateTimeStyles.None,out _)
-            && !File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint);
-    }
+                System.Globalization.DateTimeStyles.None,out _);
+    static bool IsSnapshot(string path) => IsSnapshotName(Path.GetFileName(path)) && HasFile(path);
     // Must run before CREATE TABLE IF NOT EXISTS. An absent archive on an
     // existing profile is loss of evidence, even if quick_check succeeds.
     void VerifyExistingLedger()
@@ -232,9 +237,8 @@ public sealed partial class Store
         try
         {
             var keep = restoreCopy is { } id ? Path.GetFullPath(RestoreCopy(id)) : null;
-            var copies = new DirectoryInfo(root).EnumerateDirectories("before-restore-*")
-                .Where(d => Guid.TryParseExact(d.Name["before-restore-".Length..], "N", out _) &&
-                    !d.Attributes.HasFlag(FileAttributes.ReparsePoint) && File.Exists(Path.Combine(d.FullName, "state.db")))
+            var copies = RestoreDirectories()
+                .Where(d => !d.Attributes.HasFlag(FileAttributes.ReparsePoint) && File.Exists(Path.Combine(d.FullName, "state.db")))
                 .ToArray();
             if (keep != null && (!copies.Any(d => string.Equals(d.FullName, keep, StringComparison.OrdinalIgnoreCase)) ||
                 !HasFile(Path.Combine(keep, "state.db")))) return;
@@ -244,6 +248,7 @@ public sealed partial class Store
                 // superseded. The initial original and its WAL stay untouched.
                 if (keep == null && dir.Name != $"before-restore-{obsoleteRetry:N}") continue;
                 if (string.Equals(dir.FullName, keep, StringComparison.OrdinalIgnoreCase)) continue;
+                if (HasReview(dir)) continue;
                 var files = dir.GetFileSystemInfos();
                 if (files.Any(f => f is not FileInfo || f.Attributes.HasFlag(FileAttributes.ReparsePoint) ||
                     f.Name is not ("state.db" or "state.db-wal" or "state.db-shm" or "state.db-journal"))) continue;
@@ -254,9 +259,12 @@ public sealed partial class Store
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { Audit.Log("Restore copy cleanup deferred"); }
     }
 
-    IEnumerable<string> SnapshotFiles() => Directory.EnumerateFiles(root, "snapshot-*.bak").Where(IsSnapshot);
-    static long SnapshotOrder(string path, bool listing = false)
+    IEnumerable<string> SnapshotFiles() => Directory.EnumerateFileSystemEntries(root, "snapshot-*.bak").Where(IsSnapshot);
+    volatile string? lastPublished;
+    volatile string? lockedPredecessor;
+    long SnapshotOrder(string path)
     {
+        CheckSnapshotPath(path);
         try
         {
             using var saved = Open(path, SqliteOpenMode.ReadOnly);
@@ -264,24 +272,33 @@ public sealed partial class Store
             read.CommandText = "SELECT v FROM meta WHERE k='snapshot-order'";
             return long.TryParse(read.ExecuteScalar() as string, out var order) ? order : 0;
         }
-        // An inaccessible leftover should not hide a readable publication.
-        // Writers must be able to determine the maximum before assigning it.
-        catch (SqliteException e) when (listing || e.SqliteErrorCode is 1 or 11 or 26) { return -1; }
+        catch (SqliteException e) when (e.SqliteErrorCode is 1 or 11 or 26) { return -1; }
     }
     string? LatestSnapshot(bool listing)
     {
         var files = SnapshotFiles().ToArray();
         if (files.Length == 0) return null;
-        // No SQLite open on the normal diagnostics path. Only legacy
-        // snapshots without publication order need a timestamp tie-break.
-        var latest = files.Length == 1 ? files[0] : files.OrderByDescending(p => SnapshotOrder(p, listing))
+        // A failed read is not evidence of an older backup. The one exception
+        // for display is a predecessor we just failed to remove ourselves.
+        if (listing && files.Length == 2 && lastPublished is { } latestName && lockedPredecessor is { } old &&
+            files.Contains(latestName) && files.Contains(old))
+        {
+            CheckSnapshotPath(latestName);
+            return Path.GetFileName(latestName);
+        }
+        var latest = files.Length == 1 ? files[0] : files.OrderByDescending(SnapshotOrder)
             .ThenByDescending(File.GetLastWriteTimeUtc).ThenByDescending(p => p, StringComparer.Ordinal).First();
+        if (files.Length == 1) CheckSnapshotPath(latest);
         return Path.GetFileName(latest);
     }
     internal string[] Snapshots()
     {
         try { return LatestSnapshot(listing: true) is { } name ? [name] : []; }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or SqliteException) { return []; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or SqliteException or InvalidDataException)
+        {
+            recoveryReviewRequired = true;
+            return [];
+        }
     }
     internal int? SnapshotRuleCount(string name)
     {
@@ -289,6 +306,7 @@ public sealed partial class Store
         {
             var path = Path.Combine(root, name);
             if (name != Path.GetFileName(name) || !IsSnapshot(path)) return null;
+            CheckSnapshotPath(path);
             using var copy = Open(path, SqliteOpenMode.ReadOnly);
             return ValidateSnapshot(copy).Rules.Length;
         }
@@ -354,11 +372,21 @@ public sealed partial class Store
 
     // Throws on failure. The return value indicates that the operator must
     // review and explicitly enable rules because prior claims are unverifiable.
-    internal bool Restore(string name, DateTimeOffset now, long ticks, bool clockHold = false, bool storageFault = false)
+    internal bool Restore(string name, DateTimeOffset now, long ticks, bool clockHold = false, bool storageFault = false,
+        TimeZoneInfo? zone = null)
     {
         if (HasFile(RestorePending)) throw new InvalidDataException("Unresolved restore");
         // Legacy installations may have older snapshots until the first successful backup.
         if (name != Path.GetFileName(name) || !IsSnapshot(Path.Combine(root,name))) throw new InvalidDataException();
+        try
+        {
+            if (LatestSnapshot(listing: false) != name) throw RequireReview();
+            RequireStandalone(Path.Combine(root, name));
+        }
+        catch (Exception e) when (e is not RecoveryReviewException && PublicationError(e))
+        {
+            throw RequireReview(e);
+        }
         bool readable = !Unavailable;
         if (readable)
         {
@@ -373,7 +401,8 @@ public sealed partial class Store
                 readable = false;
             }
         }
-        bool trusted = readable && !storageFault && !Uncertain && File.Exists(marker) == Current.Paused;
+        bool interruptedPause = pausedSlots.Count != 0 || HasFile(PauseSlots) || HasFile(PauseSlots + ".new");
+        bool trusted = readable && !storageFault && !Uncertain && !interruptedPause && File.Exists(marker) == Current.Paused;
         // A retry against the newly restored database cannot recreate lost
         // claims. Keep that boundary across repeated restores and restarts.
         var asOf = (clockHold || ClockReview) && Checkpoint is { } previous && previous < now ? previous : now;
@@ -391,6 +420,7 @@ public sealed partial class Store
         Guid? obsoleteRetry = retry && Guid.TryParseExact(Get("restore-retry"), "N", out var priorRetry) ? priorRetry : null;
         var id = Guid.NewGuid();
         var staged = RestoreStage(id);
+        var inventory = CaptureInventory(name, readable ? Get("protected-snapshot") : null);
         try
         {
             using (var source = Open(Path.Combine(root, name), SqliteOpenMode.ReadOnly))
@@ -408,13 +438,16 @@ public sealed partial class Store
                 // A pre-acceptance backup can still contain the future skips
                 // removed by ResetClock. Merge hard claims first so that even
                 // an overlapping delivery remains excluded by the archive.
+                // Publish a fresh paired checkpoint with a trusted restore. Reusing
+                // the backup's uptime or dropping it would conflate a real reboot
+                // after restore with an adjustment of the current wall clock.
                 prep.CommandText = $"""
                     DELETE FROM runs WHERE $accepted IS NOT NULL AND due>$now AND {GapSkip}
                         AND (SELECT v FROM meta WHERE k='clock-accepted') IS NOT $accepted;
                     UPDATE meta SET v=$state WHERE k='state';
                     DELETE FROM meta WHERE k IN ('cursor','uncertain','recovery','display-recovery','replaced-at','before-install',
                         'tray-ack','restore-copy','restore-retry','restore-unverified','restore-as-of','snapshot-order',
-                        'clock-accepted','protected-snapshot');
+                        'clock-accepted','protected-snapshot','snapshot-draft','scheduler-clock','scheduler-epoch','pause-review');
                     INSERT OR REPLACE INTO meta VALUES('boot',$boot),('clock-origin-ms',$origin);
                     INSERT INTO meta SELECT 'clock-accepted',$accepted WHERE $accepted IS NOT NULL;
                     INSERT INTO meta SELECT 'restore-copy',$copy WHERE $copy IS NOT NULL;
@@ -422,11 +455,17 @@ public sealed partial class Store
                     INSERT INTO meta SELECT 'restore-unverified',$unknown WHERE $unknown IS NOT NULL;
                     INSERT INTO meta SELECT 'restore-as-of',$asOf WHERE $hold;
                     INSERT INTO meta SELECT 'cursor',$now WHERE NOT $hold;
+                    INSERT INTO meta SELECT 'scheduler-clock',$sample WHERE NOT $hold;
+                    INSERT INTO meta SELECT 'scheduler-epoch',{ClockEpoch} WHERE NOT $hold;
                     INSERT OR REPLACE INTO meta SELECT 'clock-review','1' WHERE $hold;
+                    INSERT INTO meta SELECT 'pause-review','' WHERE $pauseReview;
                     """;
                 prep.Parameters.AddWithValue("$boot", readable ? Boot : (now - TimeSpan.FromMilliseconds(ticks)).ToUnixTimeSeconds().ToString());
-                prep.Parameters.AddWithValue("$origin", readable && Get("clock-origin-ms") is { } origin
+                prep.Parameters.AddWithValue("$origin", clockHold && readable && Get("clock-origin-ms") is { } origin
                     ? origin : now.ToUnixTimeMilliseconds() - ticks);
+                prep.Parameters.AddWithValue("$sample", clockHold ? DBNull.Value :
+                    Json.Write(new ClockSample(now.ToUnixTimeMilliseconds(), ticks, Boot, machineBoot,
+                        (zone ?? savedZone ?? TimeZoneInfo.Local).ToSerializedString())));
                 prep.Parameters.AddWithValue("$accepted", !clockHold && accepted != null ? accepted : DBNull.Value);
                 prep.Parameters.AddWithValue("$skip", (int)Outcome.Skipped);
                 prep.Parameters.AddWithValue("$copy", !unverified ? id.ToString("N") : DBNull.Value);
@@ -435,6 +474,7 @@ public sealed partial class Store
                 prep.Parameters.AddWithValue("$now", now.ToUnixTimeMilliseconds());
                 prep.Parameters.AddWithValue("$unknown", unverified ? PendingReview : DBNull.Value);
                 prep.Parameters.AddWithValue("$hold", clockHold);
+                prep.Parameters.AddWithValue("$pauseReview", interruptedPause);
                 prep.Parameters.AddWithValue("$state",Json.Write(s with{Paused=true,Until=null,VerifiedDisplays=[],RecoverMonitor=false,RecoveryFrom=null,
                     Rules=unverified ? s.Rules.Select(r => r with { Enabled=false }).ToArray() : s.Rules,
                     Version=checked(Math.Max(s.Version,Current.Version)+1),Generation=checked(Current.Generation+1)}));
@@ -449,8 +489,11 @@ public sealed partial class Store
             try
             {
                 db?.Dispose();
-                PublishRestore(id);
+                PublishRestore(id, inventory);
                 Load(now, ticks);
+                // The new profile has its own pause ledger. A failed old
+                // batch must never be flushed into it, even in this process.
+                ResetRestoredPause(interruptedPause);
                 Unrestrict();
                 Unavailable = DiskFull = false;
                 unavailableOpens = 0;

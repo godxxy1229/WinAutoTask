@@ -101,6 +101,7 @@ public sealed partial class Coordinator
         highWater != null ? ClockIssue :
         store.Uncertain ? "중지 기록 불일치 · 운영자 확인 필요" :
         restricted && historyReadFailed ? HistoryIssue :
+        store.RecoveryReviewRequired ? Store.RecoveryReviewMessage :
         maintenanceFailed || store.PublicationFailed ? "백업 실패 · 저장소 확인" :
         State.Paused && ResumeHoldReason(Now) is { } hold ? hold switch
         {
@@ -258,14 +259,15 @@ public sealed partial class Coordinator
         if (store.Unavailable)
         {
             if (!store.RetryOpen) { transient=false; return false; }
+            store.ObserveLockedPause(Now);
             var error = store.OpenOrDiagnose(Now,uptime());
             // Once the file can be opened but SQLite keeps failing, leave a
             // manual restore path while slow probes continue. A sharing lock,
             // busy writer or full disk does not qualify. Both paths hold gate.
             persistentOpenIo = OpenRetryMs[openRetry] >= 60_000 && StorageErrors.OpenIo(error);
-            newBoot |= store.NewBoot;
             if (store.Unavailable)
             {
+                newBoot |= store.NewBoot;
                 restricted |= store.DiskFull;
                 transient=store.RetryOpen;
                 if (transient) ScheduleOpenRetry();
@@ -279,6 +281,13 @@ public sealed partial class Coordinator
             }
             if (store.ClockReview) highWater = store.Checkpoint ?? cursor;
         }
+        if (!clockLoaded)
+        {
+            LoadSchedulerClock(Now, uptime());
+            newBoot |= store.NewBoot;
+        }
+        if (store.ClockReview) highWater ??= store.Checkpoint ?? cursor;
+        store.FlushPausedSlots(Now);
         if (pauseRequested)
         {
             if (!store.Save(State with { Paused=true, Until=requestedUntil > Now ? requestedUntil : null,
@@ -386,9 +395,9 @@ public sealed partial class Coordinator
         lock (gate)
         {
             if (fault || transient || highWater != null || !State.Paused || State.Until != null ||
-                store.Checkpoint == cursor) return;
+                store.Checkpoint == cursor || cursor != clockSample) return;
             // Persist the last processed instant, never an unobserved reading from the clock.
-            try { store.Cursor(cursor); }
+            try { store.Cursor(cursor, lastUptime, zone); }
             catch (Exception e) when (e is SqliteException or IOException or UnauthorizedAccessException)
             {
                 Audit.Log("Paused cursor unavailable at stop");
@@ -465,7 +474,7 @@ public sealed partial class Coordinator
             var now = Now;
             long run = awake(), up = uptime();
             ObserveRollback(now, up);
-            bool unverified = store.Restore(request.BackupName, now, up, highWater != null || reviewPending, storageFault: fault);
+            bool unverified = store.Restore(request.BackupName, now, up, highWater != null || reviewPending, storageFault: fault, zone: zone);
             restricted=fault=transient=maintenanceFailed=pauseRequested=pauseSavedDuringWait=false;
             requestedUntil=null;
             nextMaintenance=Now.AddMinutes(5);
@@ -476,15 +485,23 @@ public sealed partial class Coordinator
             failedCondition = null;
             reviewPending = false;
             reopen=false;reopenAttempts=0;
-            replies.Clear();replyOrder.Clear();afterBoot.Clear();idleEpoch.Clear();notices.Clear();announced.Clear();
+            replies.Clear();replyOrder.Clear();afterBoot.Clear();lateBootEdits.Clear();idleEpoch.Clear();notices.Clear();announced.Clear();
             Rebuild();Reconcile();
             if (unverified)
             {
                 Audit.Log("Backup restored paused with schedules disabled. Prior claims could not be verified.");
+                if (store.RecoveryReviewRequired)
+                    return new(Alert: "복구 사본 확인 필요 · 복원 전 실행 기록을 확인할 수 없어 예약을 모두 껐습니다. 보관한 사본과 중복 실행 위험이 있는 시각을 확인한 뒤 필요한 예약만 켜세요.");
                 return new(Alert: "백업 이후 복원 전까지의 실행 기록을 확인할 수 없어 예약을 모두 껐습니다. 중복 실행 위험이 있는 시각을 확인한 뒤 필요한 예약만 켜세요.");
             }
             Audit.Log("Backup restored paused");
-            return new();
+            return new(Alert: store.RecoveryReviewRequired
+                ? "복구 사본 확인 필요 · 백업을 복원하고 자동화를 중지했습니다. 별도로 보관한 사본과 예약을 확인한 뒤 재개하세요." : null);
+        }
+        catch (Store.RecoveryReviewException)
+        {
+            nextScan = 0;
+            return new(Store.RecoveryReviewMessage);
         }
         catch(Exception e)
         {

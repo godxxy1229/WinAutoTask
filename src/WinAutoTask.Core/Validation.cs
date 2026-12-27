@@ -176,22 +176,79 @@ public static class Validation
         }).ToArray();
     }
 
-    static int Excess(Schedule[] rules, Schedule[]? previous)
+    // Reserve the cost of turning every remaining enabled rule off. A revision
+    // can grow by one digit and JSON "false" is one character longer than "true".
+    // No reserve is deducted from the normal 400,000-character allowance.
+    static int OffCost(Schedule[] rules)
+    {
+        int extra = 0;
+        foreach (var rule in rules)
+        {
+            if (!rule.Enabled) continue;
+            extra++;
+            if (rule.Revision is 9 or 99 or 999 or 9_999 or 99_999 or 999_999 or 9_999_999 or 99_999_999 or 999_999_999)
+                extra++;
+        }
+        return extra;
+    }
+
+    // Compare the caller's original records before revision stamping. This
+    // exception cannot be combined with changes to IDs, settings or content.
+    static bool OnlyTurningOff(Schedule[] previous, Schedule[] submitted)
+    {
+        if (previous.Length != submitted.Length) return false;
+        bool changed = false;
+        for (int i = 0; i < previous.Length; i++)
+        {
+            var old = previous[i];
+            if (old == submitted[i]) continue;
+            if (!old.Enabled || submitted[i] != (old with { Enabled = false })) return false;
+            changed = true;
+        }
+        return changed;
+    }
+
+    static int Excess(Schedule[] rules, Schedule[]? previous, Schedule[]? disableRequest = null)
     {
         int length = Json.Write(rules).Length;
         if (length <= RuleJsonLimit) return 0;
-        // A legacy oversized list can be kept for a settings change or reduced in steps.
-        if (previous != null && (rules.SequenceEqual(previous) || length < Json.Write(previous).Length)) return 0;
+        if (previous == null) return length - RuleJsonLimit;
+        // A format-1 export may have been saved at the limit and then turned
+        // off. Reimport into an empty profile gets exactly one character per
+        // disabled row. Revisions are generated locally, never copied from JSON.
+        if (previous.Length == 0 && length - RuleJsonLimit <= rules.Count(r => !r.Enabled)) return 0;
+        if (rules.SequenceEqual(previous) || disableRequest != null && OnlyTurningOff(previous, disableRequest)) return 0;
+
+        // A legacy excess can shrink in steps. Do not let an operator use the
+        // space for a new or re-enabled action while still above the limit.
+        int oldLength = Json.Write(previous).Length;
+        if (length < oldLength && length + OffCost(rules) <= oldLength + OffCost(previous))
+        {
+            var local = previous.ToDictionary(r => r.Id);
+            if (rules.All(r => local.TryGetValue(r.Id, out var old) && (!r.Enabled || old.Enabled))) return 0;
+        }
         return length - RuleJsonLimit;
     }
 
     public static bool Fits(Schedule[] rules) => Excess(rules, null) == 0;
     public static bool Fits(Schedule[] rules, Schedule[] previous) => Excess(rules, previous) == 0;
-    public static string? PreviewError(Schedule[] rules, Preferences settings, State? before = null)
+    public static (Schedule[] Rules, int Excess) PrepareEdit(State before, Schedule[] submitted,
+        Preferences settings, Operation operation)
+    {
+        var stored = WithRevisions(before, submitted);
+        var disable = operation == Operation.Save && settings == before.Settings ? submitted : null;
+        return (stored, Excess(stored, before.Rules, disable));
+    }
+
+    public static string? PreviewError(Schedule[] rules, Preferences settings, State? before = null,
+        Operation operation = Operation.Save)
     {
         if (All(rules, settings) is { } error) return error;
-        int excess = before == null ? Excess(rules, null) : Excess(WithRevisions(before, rules), before.Rules);
-        return excess <= 0 ? null : I18n.T("적용 후 예약 용량이 한도를 {0}자 초과합니다. 예약 수나 예외 날짜를 줄이세요.", excess);
+        int excess = before == null ? Excess(rules, null) : PrepareEdit(before, rules, settings, operation).Excess;
+        if (excess <= 0) return null;
+        if (before != null && rules.Any(r => !r.Enabled && before.Rules.Any(old => old.Id == r.Id && old.Enabled)))
+            return I18n.T("적용 후 예약 용량이 한도를 {0}자 초과합니다. 예약 끄기를 먼저 저장한 뒤 다른 내용을 변경하세요.", excess);
+        return I18n.T("적용 후 예약 용량이 한도를 {0}자 초과합니다. 예약 수나 예외 날짜를 줄이세요.", excess);
     }
 
     public static string? All(Schedule[] rules, Preferences settings) => All(rules, settings, new(settings));

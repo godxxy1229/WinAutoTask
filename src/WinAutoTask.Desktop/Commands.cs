@@ -694,7 +694,18 @@ public partial class MainWindow
             var check = await ReadImport(path);
             if (!data.AsSpan().SequenceEqual(check)) { Info(T("파일이 변경되었습니다. 다시 선택하세요.")); return; }
             if (preview.Request is not { } request) { Info(T("선택된 변경 사항이 없습니다.")); return; }
-            if (!await Change(request, exactVersion: true)) return;
+            bool changed = false;
+            if (!await Change(request, exactVersion: true, stillReviewed: current =>
+                {
+                    changed = !review.SameForecast(current);
+                    return !changed;
+                }))
+            {
+                if (changed) Info(T("미리 보기 결과가 바뀌었습니다. 내용을 다시 확인하세요."));
+                return;
+            }
+            int deferred = preview.Rows.Count(r => r.HeldOff || r.Recovery?.Kind == DisplayImpactKind.Limit);
+            string held = deferred > 0 ? "  ·  " + T("끄기 보류 {0}건", deferred) : "";
             if (request.Op == Operation.Settings)
             {
                 ShowNote(T("설정 {0}건 변경", review.SettingDifferences.Count) + "  ·  " + T("예약 순서와 기존 백업을 유지합니다."));
@@ -704,7 +715,7 @@ public partial class MainWindow
             if (preview.Replacement is { } replacement)
             {
                 SelectPage(1); ShowList();
-                Note(T("교체 전 백업을 저장했습니다. 예약 {0}건을 확인한 뒤 자동화를 재개하세요.", replacement.Length));
+                Note(T("교체 전 백업을 저장했습니다. 예약 {0}건을 확인한 뒤 자동화를 재개하세요.", replacement.Length) + held);
                 return;
             }
             int on = preview.Added.Count(r => r.Enabled);
@@ -716,7 +727,7 @@ public partial class MainWindow
             foreach (var row in List.Items.OfType<RuleRow>().Where(r => ids.Contains(r.Rule.Id))) List.SelectedItems.Add(row);
             if (List.SelectedItem != null) List.ScrollIntoView(List.SelectedItem);
             int adjusted = preview.Starts.Count(s => s.Selected);
-            Note(T("가져오기를 마쳤습니다. 예약 {0}건 추가 · 켜짐 {1}건 · 꺼짐 {2}건", preview.Added.Length, on, preview.Added.Length - on) +
+            Note(T("가져오기를 마쳤습니다. 예약 {0}건 추가 · 켜짐 {1}건 · 꺼짐 {2}건", preview.Added.Length, on, preview.Added.Length - on) + held +
                 (adjusted > 0 ? "  ·  " + T("기존 켜기 시작일 {0}건 변경", adjusted) : "") +
                 (request.Settings != null ? "  ·  " + T("설정 {0}건 변경", review.SettingDifferences.Count) : ""));
         }

@@ -44,7 +44,7 @@ internal sealed record PauseReport(PauseStep Step, string Text)
         if (view.Data.Until is { } end && until == null)
             return new(PauseStep.NotDone, T("{0}까지만 중지되어 있습니다. 직접 재개할 때까지 중지하려면 다시 요청하세요.", Ui.Local(end, "MM.dd HH:mm")) + reason);
         // A failed backup says nothing about the pause. Every other open point keeps the check open.
-        var open = view.Issues.Where(i => i != T("백업 실패 · 저장소 확인")).Distinct().ToArray();
+        var open = view.Issues.Where(i => !ResumePreview.BackupAdvisory(i)).Distinct().ToArray();
         return open.Length > 0 ? new(PauseStep.Checking, T("중지 요청이 접수됐습니다. 남은 확인 · {0}", string.Join(", ", open))) :
             new(PauseStep.Done, (view.Data.Until is { } due ? T("중지 중 · {0}까지", Ui.Local(due, "MM.dd HH:mm")) :
                 T("모두 중지했습니다. 직접 재개할 때까지 예약을 실행하지 않습니다.")) + " " + T("이미 전달된 요청은 취소하지 못할 수 있습니다."));

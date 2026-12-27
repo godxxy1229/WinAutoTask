@@ -204,7 +204,8 @@ public partial class Editor : Window
         var options = new List<ScreenOption> { new(null, T("모든 화면 (기본)")) };
         options.AddRange(screens.Select(s => new ScreenOption(s.Id, ScreenText(s))));
         // A saved screen that is not connected stays selected. It is never replaced by every screen.
-        if (source.Display is { } saved && options.All(o => o.Id != saved)) options.Add(new(saved, T("저장된 화면 · 지금 연결되지 않음")));
+        if (source.Display is { } saved && options.All(o => o.Id != saved))
+            options.Add(new(saved, T("저장된 화면 · 지금 연결되지 않음") + " · " + saved));
         ScreenTarget.ItemsSource = options;
         ScreenTarget.SelectedItem = options.First(o => o.Id == source.Display);
         ScreenTarget.IsEnabled = options.Count > 1;
@@ -234,7 +235,10 @@ public partial class Editor : Window
         }
         if (check.OnPlan is { } plan)
         {
-            if (plan is { Automatic: null, OrderUnknown: false, Hotkey: false, AfterBoot: false, Idle: false })
+            if (plan.Incomplete) lines.Add(T("자동 켜기 시각 미확인"));
+            else if (check.Held || ResumePreview.Uncertain(state, now, basis))
+                lines.Add(T("자동 켜기 시각 미확인"));
+            else if (plan is { Automatic: null, OrderUnknown: false, Hotkey: false, AfterBoot: false, Idle: false })
                 lines.Add(plan.Disabled ? T("다시 켜는 예약이 꺼져 있습니다. 예약 목록에서 켜지 않으면 화면을 직접 켜야 할 수 있습니다.") :
                     check.EveryScreen ? T("모든 화면을 다시 켜는 예약이 없습니다. ‘모니터 켜기’ 예약도 추가하세요. 없으면 화면을 직접 켜야 할 수 있습니다.") :
                     T("이 화면을 다시 켜는 예약이 없습니다. 꺼진 뒤 직접 켜야 할 수 있습니다."));
@@ -342,8 +346,8 @@ public partial class Editor : Window
             Consent.Visibility = V(r.Enabled && Risk(r));
             if (!accept) Consent.IsChecked = false;
             var now = clock?.Invoke() ?? DateTimeOffset.Now;
-            var after = ResumePreview.After(now, readyAt);
-            var check = DisplayReadiness.Check(r, state.Rules, state.VerifiedDisplays, [.. screens.Select(s => s.Id)],
+            var after = ResumePreview.CalendarAfter(state, now, readyAt ?? basis?.Started.AddSeconds(state.Settings.StartWait));
+            var check = DisplayReadiness.Check(r, EditMerge.Replace(state, r), state.VerifiedDisplays, [.. screens.Select(s => s.Id)],
                 displayId, after, TimeZoneInfo.Local, basis);
             ScreenHint.Text = ScreenNotes(r, check, now);
             ScreenHint.SetResourceReference(TextBlock.ForegroundProperty, check.Held || check.NoWayOn ? "Alert" : "Muted");
@@ -371,6 +375,26 @@ public partial class Editor : Window
             // the service start delay is still a valid schedule, but cannot be the next run.
             bool waiting = r.Enabled && next.Length > 0 && next[0].Due <= after;
             var eligible = waiting ? Planner.Available(basis, r, after, TimeZoneInfo.Local, 3).ToArray() : next;
+            if (error == null && r.Action == ActionKind.RandomShutdown)
+            {
+                Help.Text = EditPreview.RandomDelay(r, eligible.Length > 0 ? eligible[0].Due : null);
+                if (check.SkippedWhileLocked) Help.Text += "\n" + T("PC가 잠겨 있거나 로그아웃되어 있으면 건너뜁니다.");
+            }
+            if (error == null)
+            {
+                var changes = DisplayRecovery.ForEdit(state, r, now, TimeZoneInfo.Local, basis, readyAt);
+                var visible = changes.Where(c => c.Kind != DisplayImpactKind.NoOn || c.PreviousOff != null).ToArray();
+                string note = EditPreview.RecoveryText(state, r, visible, now, basis);
+                if (note.Length > 0)
+                {
+                    var target = r.Monitor ? ScreenHint : Help;
+                    target.Text = (target.Text + "\n" + note).TrimStart();
+                    target.Visibility = Visibility.Visible;
+                    target.SetResourceReference(TextBlock.ForegroundProperty,
+                        changes.Any(c => c.Kind != DisplayImpactKind.Scheduled) || check.Held || check.NoWayOn ? "Alert" : "Muted");
+                }
+                if (changes.Any(c => c.Unverified)) error = T("자동 켜기를 확인할 수 없습니다. 예약 또는 날짜 범위를 조정한 후 다시 확인하세요.");
+            }
             ShowPreview(r, now, eligible);
             ShowSkipped(r, now, next, error == null);
             if (error == null && r.Calendar && next.Length == 0 && r.Enabled) error = NoRunReason(r, now);
@@ -378,8 +402,9 @@ public partial class Editor : Window
             if (error == null && r.Calendar && PendingDates) error = T("고른 날짜를 추가하거나 입력란을 비우세요.");
             Error.Text = error ?? "";
             Error.Visibility = V(error != null);
-            SoonNotice.Text = error != null ? "" : waiting ? EditPreview.StartWaitNotice(now, next[0].Due,
-                eligible.Length > 0 ? eligible[0].Due : null, readyAt!.Value) : SoonText(r, check, now, eligible);
+            SoonNotice.Text = error != null ? "" : !waiting ? SoonText(r, check, now, eligible) :
+                state.Paused && next[0].Due <= state.Until ? T("일시 중지로 {0} 실행을 건너뜁니다.", EditPreview.At(next[0].Due)) :
+                EditPreview.StartWaitNotice(now, next[0].Due, eligible.Length > 0 ? eligible[0].Due : null, after.AddTicks(1));
             SoonNotice.Visibility = V(SoonNotice.Text.Length > 0);
             AutomationProperties.SetHelpText(Save, ((error ?? SoonNotice.Text) + "\n" + ScreenHint.Text).Trim());
             Save.IsEnabled = error == null && (Consent.Visibility != Visibility.Visible || Consent.IsChecked == true);
@@ -388,7 +413,8 @@ public partial class Editor : Window
     }
     void ShowPreview(Schedule rule, DateTimeOffset now, Occurrence[] next)
     {
-        string status = !rule.Enabled ? T("예약이 꺼져 있어 실행되지 않습니다.") : state.Paused ? T("자동화가 일시 중지되어 있습니다.") : "";
+        string status = !rule.Enabled ? T("예약이 꺼져 있어 실행되지 않습니다.") :
+            state.Paused ? EditPreview.ForecastNote(state, now, basis) : "";
         PreviewPanel.Visibility = V(rule.Calendar || status != "");
         PausedHint.Text = status;
         PausedHint.Visibility = V(status != "");

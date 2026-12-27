@@ -1,14 +1,17 @@
 # Checks the measurement scripts with synthetic data in a temporary folder.
 # Never queries or changes an installed WinAutoTask, so it is safe on any PC. Works in Windows PowerShell 5.1 and PowerShell 7.
 [CmdletBinding()]
-param()
+param(
+    # Also avoid the local test process's real GUI handles.
+    [switch]$SyntheticOnly
+)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 $invariant=[Globalization.CultureInfo]::InvariantCulture
 function Assert-WatEqual($expected,$actual,[string]$what){
     if([string]$expected -cne [string]$actual){throw "FAIL $what. Expected '$expected', got '$actual'"}
 }
-foreach($name in 'Measure.ps1','Measure-Idle.ps1','Measure-Report.ps1','Measure-Budget.ps1'){
+foreach($name in 'Measure.ps1','Measure-Idle.ps1','Measure-Report.ps1','Measure-Budget.ps1','Measure-Coverage.ps1'){
     $tokens=$null;$errors=$null
     $tree=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $name),[ref]$tokens,[ref]$errors)
     if($errors){throw "FAIL $name does not parse. $($errors[0])"}
@@ -329,24 +332,77 @@ try{
         return $item
     }
     $pairs=New-WatPairs 'pairs'
+    # Both Windows PowerShell and pwsh read the new columns, even when the soak runner is unavailable.
+    $start=$base.ToString('O')
+    $scheduled=Join-Path $folder 'planned.csv'
+    $planned=[IO.File]::ReadAllLines($pairs)
+    $planned[0]+=',PrivateMiB,Handles,GDIObjects,UserObjects,CaptureStartUtc,IntervalSeconds'
+    for($i=1;$i -lt $planned.Length;$i++){$planned[$i]+=",30,200,20,22,$start,600"}
+    [IO.File]::WriteAllLines($scheduled,$planned)
+    $budget=Test-WatBudget 'Pass' $scheduled
+    Assert-WatEqual '73/73/67/100' (@($budget.SampleCoverage.Present,$budget.SampleCoverage.Expected,
+        $budget.SampleCoverage.PostWarmupExpected,$budget.SampleCoverage.WorstTailHourPercent) -join '/') 'inclusive planned coverage'
+    $agent=Test-WatSeries 'Stable' $scheduled Agent @{MinimumHours=12}
+    Assert-WatEqual 'Pass/Steady/6' (@($agent.Assessment,$agent.RecentGrowth,$agent.HourlyMedians.Handles.Count) -join '/') 'planned agent'
+    foreach($broken in @('mixed interval',2,"$start,300"),@('blank interval',2,"$start,"),
+                       @('invalid interval',1,"$start,0"),@('invalid start',1,'morning,600'),
+                       @('mixed start',2,'2026-12-21T00:00:01Z,600')){
+        $copy=$planned.Clone()
+        $copy[$broken[1]]=$copy[$broken[1]].Replace("$start,600",$broken[2])
+        [IO.File]::WriteAllLines($scheduled,$copy)
+        Assert-WatEqual 'Incomplete' (Test-WatBudget 'Incomplete' $scheduled).SampleCoverage.Result $broken[0]
+        [void](Test-WatSeries 'Incomplete' $scheduled Agent @{MinimumHours=12})
+    }
+    [IO.File]::WriteAllLines($scheduled,[string[]]($planned -replace ',600$',',300'))
+    $budget=Test-WatBudget 'Incomplete' $scheduled
+    Assert-WatEqual '73/145/100' (@($budget.SampleCoverage.Present,$budget.SampleCoverage.Expected,$budget.PairedPercent) -join '/') 'legacy paired percentage stays separate'
+    [void](Test-WatSeries 'Incomplete' $scheduled Agent @{MinimumHours=12})
+    # Of 1,460 scheduled slots, 1,400 are after warm-up. Exercise each boundary independently.
+    . "$PSScriptRoot/Measure-Coverage.ps1"
+    $plan=New-WatSamplePlan ([pscustomobject]@{CaptureStartUtc=$start;IntervalSeconds='60'}) @('CaptureStartUtc','IntervalSeconds')
+    $slots=[Collections.Generic.HashSet[long]]::new()
+    for($i=0;$i -lt 1460;$i++){
+        if($i -lt 3 -or ($i -ge 60 -and $i -lt 700 -and $i%10 -eq 0) -or ($i -ge 1400 -and $i%10 -eq 0)){continue}
+        [void]$slots.Add((Get-WatSampleSlot $plan $base.AddMinutes($i)))
+        [void]$slots.Add((Get-WatSampleSlot $plan $base.AddMinutes($i).AddSeconds(29)))
+    }
+    $atLimit=Get-WatSampleCoverage $plan $slots $base.AddMinutes(1459) 24 60
+    Assert-WatEqual 'Pass/95/95/90' (@($atLimit.Result,$atLimit.Percent,$atLimit.PostWarmupPercent,$atLimit.WorstTailHourPercent) -join '/') 'duplicate slots and exact limits'
+    [void]$slots.Remove(4)
+    $low=Get-WatSampleCoverage $plan $slots $base.AddMinutes(1459) 24 60
+    Assert-WatEqual 'Incomplete/95' (@($low.Result,$low.PostWarmupPercent) -join '/') 'whole recording below 95%'
+    [void]$slots.Add(4);[void]$slots.Add(2);[void]$slots.Remove(701)
+    $low=Get-WatSampleCoverage $plan $slots $base.AddMinutes(1459) 24 60
+    Assert-WatEqual 'Incomplete/95' (@($low.Result,$low.Percent) -join '/') 'post-warm-up below 95%'
+    [void]$slots.Add(701);[void]$slots.Add(60);[void]$slots.Remove(1401)
+    $low=Get-WatSampleCoverage $plan $slots $base.AddMinutes(1459) 24 60
+    Assert-WatEqual 'Incomplete/95/88.33' (@($low.Result,$low.PostWarmupPercent,$low.WorstTailHourPercent) -join '/') 'last hour below 90%'
     if ($PSVersionTable.PSVersion -ge [version]'7.4') {
         # Virtual samples check both decision paths. This is not elapsed-time evidence.
         $soak=Join-Path $PSScriptRoot 'Test-Soak.ps1'
         $sample=Join-Path $folder 'synthetic-long.csv'
         $series=[Collections.Generic.List[string]]::new()
-        $series.Add('Utc,ServiceState,Role,ProcessId,PrivateWorkingSetMiB,PrivateMiB,Handles,Threads,GDIObjects,UserObjects,CpuMs,LogicalProcessors,StartedUtc')
+        $series.Add('Utc,ServiceState,Role,ProcessId,PrivateWorkingSetMiB,PrivateMiB,Handles,Threads,GDIObjects,UserObjects,CpuMs,LogicalProcessors,CaptureStartUtc,IntervalSeconds,StartedUtc')
         $start=$base.ToString('O')
         for($minute=0;$minute -le 720*60;$minute+=10){
             $at=$base.AddMinutes($minute).ToString('O')
-            $series.Add("$at,Running,Service,120,20,30,250,15,,,$($minute*50),4,$start")
-            $series.Add("$at,Running,Agent,234,18,24,201,16,20,22,$($minute*25),4,$start")
+            $series.Add("$at,Running,Service,120,20,30,250,15,,,$($minute*50),4,$start,600,$start")
+            $series.Add("$at,Running,Agent,234,18,24,201,16,20,22,$($minute*25),4,$start,600,$start")
             if($minute -eq 72*60 -or $minute -eq 720*60){
                 [IO.File]::WriteAllLines($sample,$series)
                 $hours=[int]($minute/60)
                 $long=& $soak -Path $sample -Hours $hours -RequirePass -Json (Join-Path $folder "synthetic-$hours.json")
                 Assert-WatEqual 'Pass' $long.ResourceContinuity "synthetic $hours hours"
+                Assert-WatEqual (1+6*$hours) $long.Combined.SampleCoverage.Expected "scheduled $hours hours"
                 if($hours -eq 72){
                     Assert-WatEqual 'Incomplete' (& $soak -Path $sample -Hours 720).ResourceContinuity 'early month checkpoint'
+                    $legacy=Join-Path $folder 'no-cadence.csv'
+                    $oldRows=$series -replace 'CaptureStartUtc,IntervalSeconds,','' -replace "$start,600,",''
+                    [IO.File]::WriteAllLines($legacy,[string[]]$oldRows)
+                    $oldReport=& $soak -Path $legacy
+                    Assert-WatEqual 'Incomplete/Pass/NotAssessed' (@($oldReport.ResourceContinuity,$oldReport.Combined.Result,
+                        $oldReport.Combined.SampleCoverage.Result) -join '/') 'legacy report cannot certify a soak'
+                    Assert-WatEqual 'Stable/Stable' ($oldReport.Processes.Result -join '/') 'legacy trends stay readable'
                 }
             }
         }
@@ -380,8 +436,8 @@ try{
                 $high=($case -eq 'shortTail' -and $i -ge 1421) -or ($case -eq 'trailingHour' -and $i -ge 1412) -or
                       ($case -eq 'splitHour' -and $i -ge 1390 -and $i -lt 1410)
                 $ws=if($high){84}else{40}
-                $lines.Add("$at,Running,Service,$id,$ws,90,250,15,,,$cpu,4,$start")
-                $lines.Add("$at,Running,Agent,234,30,42,201,16,$gui,$([math]::Floor($seconds/3)),4,$start")
+                $lines.Add("$at,Running,Service,$id,$ws,90,250,15,,,$cpu,4,$start,180,$start")
+                $lines.Add("$at,Running,Agent,234,30,42,201,16,$gui,$([math]::Floor($seconds/3)),4,$start,180,$start")
             }
             [IO.File]::WriteAllLines($sample,$lines)
             $report=$null
@@ -408,21 +464,91 @@ try{
             $memory=if($case -eq 'shortTail'){'Pass/70/114'}else{'Over/114/114'}
             Assert-WatEqual $memory (@($budget.Result,$budget.HighestHourMiB,$budget.PeakMiB) -join '/') "$case rolling memory"
         }
-        # justBelow90 and gap601 round to the displayed limits but must still fail.
-        foreach($case in @('exact90','Pass',1296,90),@('justBelow90','Incomplete',1295,90),@('below90','Incomplete',1292,89.7),
-                         @('regular92','Pass',1320,91.7),@('delayed92','Pass',1320,91.7),
+        # The original per-metric 90% boundary still applies. Complete pairs now need 95% as well.
+        foreach($case in @('exact90','Incomplete',1296,90),@('justBelow90','Incomplete',1295,90),@('below90','Incomplete',1292,89.7),
+                         @('regular92','Incomplete',1320,91.7),@('delayed92','Incomplete',1320,91.7),
                          @('gap600','Pass',1439,99.9,10),@('gap601','Incomplete',1439,99.9,10),@('gap610','Incomplete',1439,99.9,10.2)){
             $name,$expected,$valid,$share,$gap=$case
             $long=Test-WatCheckpoint $name $expected
-            Assert-WatEqual 'Pass' $long.Combined.Result "$name complete service and agent pairs"
+            $combined=if($gap){'Pass'}else{'Incomplete'}
+            Assert-WatEqual $combined $long.Combined.Result "$name complete service and agent pairs"
             $agent=$long.Processes | Where-Object Role -eq Agent
+            $low=@($agent.Reasons | Where-Object {$_ -match 'valid GDIObjects in only'}).Count
+            Assert-WatEqual ($name -in 'justBelow90','below90') ($low -gt 0) "$name original metric threshold"
             $metric=$agent.Metrics | Where-Object Name -eq GDIObjects
             Assert-WatEqual $valid $metric.ValidSamples "$name valid readings"
             Assert-WatEqual $share $metric.CoveragePercent "$name valid share"
             if($gap){Assert-WatEqual $gap $metric.LongestGapMinutes "$name gap"}
         }
+
+        # The same two-minute timestamps can mean a good recording or half of a one-minute recording.
+        function Test-WatTail([string]$case,[int]$interval,[string]$expected){
+            $lines=[Collections.Generic.List[string]]::new()
+            $lines.Add($series[0])
+            $step=if($case -in 'planned','missing'){2}else{5}
+            for($m=0;$m -le 4320;$m+=$step){
+                if($case -eq 'sparse' -and $m -in 4270,4290){continue}
+                $at=$base.AddMinutes($m).ToString('O')
+                $t=[math]::Max(0,$m-3960)
+                $s=$a=$g=$u=0
+                switch($case){
+                    'rise' {$s=$a=$g=$u=$t}
+                    'sparse' {$a=$t}
+                    'limits' {
+                        $h=[math]::Max(0,[int][math]::Ceiling($t/60)-1)
+                        $s=20*$h
+                        $a=@(0,40,40,80,80,120)[$h]
+                        $g=@(0,5,10,15,15,75)[$h]
+                        $u=@(0,10,20,30,30,75)[$h]
+                    }
+                    'transient' {
+                        if($t -gt 120){$s=360}
+                        if($t -gt 150){$a=360}
+                        if($t -gt 335 -and $t -le 350){$g=360}
+                        if($t){$u=3*(($t-1)%120)}
+                    }
+                    'plateau' {$a=[math]::Min(360,[math]::Max(0,$m-3600))}
+                }
+                $lines.Add("$at,Running,Service,120,20,30,$(250+$s),15,,,$($m*50),4,$start,$interval,$start")
+                $lines.Add("$at,Running,Agent,234,18,24,$(201+$a),16,$(20+$g),$(22+$u),$($m*25),4,$start,$interval,$start")
+            }
+            [IO.File]::WriteAllLines($sample,$lines)
+            $json=Join-Path $folder "tail-$case.json"
+            $threw=$false
+            try{[void](& $soak -Path $sample -RequirePass -Json $json)}
+            catch{
+                if($_.Exception.Message -ne "Resource continuity is $expected at the 72 hour checkpoint."){throw}
+                $threw=$true
+            }
+            $report=Get-Content -Raw -LiteralPath $json | ConvertFrom-Json
+            Assert-WatEqual $expected $report.ResourceContinuity "$case saved verdict"
+            Assert-WatEqual ($expected -ne 'Pass') $threw "$case RequirePass"
+            return $report
+        }
+        $plan=(Test-WatTail planned 120 Pass).Combined.SampleCoverage
+        Assert-WatEqual '2161/2161/100' (@($plan.Present,$plan.Expected,$plan.Percent) -join '/') 'intentional two minutes'
+        $plan=(Test-WatTail missing 60 Incomplete).Combined.SampleCoverage
+        Assert-WatEqual '2161/4321/50.01/50.01/50' (@($plan.Present,$plan.Expected,$plan.Percent,
+            $plan.PostWarmupPercent,$plan.WorstTailHourPercent) -join '/') 'every other scheduled pair missing'
+        $rise=Test-WatTail rise 300 Attention
+        $agent=$rise.Processes[1]
+        Assert-WatEqual 'Stable/Growing/Handles' (@($rise.Processes[0].Result,$rise.Processes[0].RecentGrowth,
+            ($rise.Processes[0].RecentGrowing -join ',')) -join '/') 'service handles in the final six hours'
+        Assert-WatEqual 'GDIObjects,Handles,UserObjects' ($agent.RecentGrowing -join ',') 'all tray counters'
+        Assert-WatEqual '233.5,293.5,353.5,413.5,473.5,533.5' ($agent.HourlyMedians.Handles -join ',') 'hourly handle medians'
+        $limits=Test-WatTail limits 300 Attention
+        Assert-WatEqual 'Steady' $limits.Processes[0].RecentGrowth 'exactly 100 handles'
+        Assert-WatEqual 'UserObjects' ($limits.Processes[1].RecentGrowing -join ',') 'four increases and at most 60% in one jump'
+        $sparse=Test-WatTail sparse 300 Incomplete
+        Assert-WatEqual '83.33/NotAssessed' (@($sparse.Combined.SampleCoverage.WorstTailHourPercent,
+            $sparse.Processes[1].RecentGrowth) -join '/') 'incomplete final hour suppresses new growth check'
+        $transient=Test-WatTail transient 300 Pass
+        Assert-WatEqual 'Steady/Steady' ($transient.Processes.RecentGrowth -join '/') 'steps, spike and sawtooth'
+        $plateau=(Test-WatTail plateau 300 Attention).Processes[1]
+        Assert-WatEqual 'Growing/Steady' (@($plateau.Result,$plateau.RecentGrowth) -join '/') 'existing trend warning survives a flat final six hours'
     }
     $item=Test-WatBudget 'Pass' $pairs
+    Assert-WatEqual 'NotAssessed' $item.SampleCoverage.Result 'legacy CSV has no reliable schedule'
     Assert-WatEqual '0.1667/4/70/70/12/100/NotProvided' (@($item.CpuPercent,$item.LogicalProcessors,$item.HighestHourMiB,$item.PeakMiB,$item.Hours,$item.PairedPercent,$item.Health) -join '/') 'budget details'
     [void](Test-WatBudget 'Incomplete' $pairs @{MinimumHours=72})
     # The number of processors comes from the recording or the operator, never from this PC.
@@ -495,11 +621,15 @@ try{
         }
     }
     $sample=Join-Path $folder 'once.csv'
-    [void](& (Join-Path $PSScriptRoot 'Measure.ps1') -Once -Output $sample -Profile synthetic)
+    [void](& (Join-Path $PSScriptRoot 'Measure.ps1') -Once -Output $sample -Profile synthetic -IntervalSeconds 120)
     $row=@(Import-Csv -LiteralPath $sample)
     Assert-WatEqual 3 $row.Count 'one row per role'
     Assert-WatEqual ('900/13/350/300/' + $startedAt.ToString('O')) (@($row[0].ProcessId,$row[0].PrivateMiB,$row[0].Handles,$row[0].CpuMs,$row[0].StartedUtc) -join '/') 'sampled service row'
     Assert-WatEqual ([Environment]::ProcessorCount) $row[0].LogicalProcessors 'recorded processor count'
+    Assert-WatEqual '120,120,120' ($row.IntervalSeconds -join ',') 'recorded cadence'
+    Assert-WatEqual 1 @($row.CaptureStartUtc | Sort-Object -Unique).Count 'one recorded origin'
+    Assert-WatEqual $true ($row[0].CaptureStartUtc -clike '*Z' -and $row[0].CaptureStartUtc -le $row[0].Utc) 'capture origin precedes sampling'
+    if($SyntheticOnly){Write-Output 'PASS measurement scripts (synthetic only)';return}
 
     # The test process stands in for the agent. It owns one menu and one brush, so both counts must be read.
     if(-not ('WinAutoTaskTestGui' -as [type])){

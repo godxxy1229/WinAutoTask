@@ -102,30 +102,34 @@ public sealed partial class EngineTests
     [InlineData(300000, 1500, 1500, "clock")]
     [InlineData(301500, 1500, 1500, "hold")]
     [InlineData(-60000, 1500, 1500, "hold")]
-    public async Task SlowSaveKeepsElapsedTimeSleepAndClockChangesDistinct(int wallMs, int upMs, int awakeMs, string expected)
+    public void SlowSaveKeepsElapsedTimeSleepAndClockChangesDistinct(int wallMs, int upMs, int awakeMs, string expected)
     {
         Open(false);
-        await engine.DisposeAsync();
-        var running = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        engine = new(db, false, new SandboxRegistrar(), clock, Uptime, async (_, ct) =>
-        {
-            // Removing the sync rule invokes this callback inside the save, after its wall time was read.
-            ct.Register(() =>
-            {
-                clock.Now = clock.Now.AddMilliseconds(wallMs);
-                boot = boot.AddMilliseconds(wallMs - upMs);
-                active += awakeMs;
-            });
-            running.SetResult();
-            await Task.Delay(Timeout.Infinite, ct);
-            return Result.Ok("fake");
-        }, null, () => active);
         var screen = Display with { Time = new(9, 0, 1) };
-        ConfigureDisplay(screen, r with { Id = Guid.NewGuid(), Action = ActionKind.SyncTime });
+        ConfigureDisplay(screen, r with { Id = Guid.NewGuid(), Action = ActionKind.SyncTime, Enabled = false });
         Pulse();
         Step(1000);
-        await running.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        // Place the delay inside the real SQLite save, after its clock sample.
+        // A thread-pool worker starting late must not move this test's clocks.
+        var connection = StoreConnection(db);
+        int delayed = 0;
+        connection.CreateFunction("advance_save", () =>
+        {
+            clock.Now = clock.Now.AddMilliseconds(wallMs);
+            boot = boot.AddMilliseconds(wallMs - upMs);
+            active += awakeMs;
+            return ++delayed;
+        });
+        using var trigger = connection.CreateCommand();
+        trigger.CommandText = """
+            CREATE TEMP TRIGGER slow_save BEFORE INSERT ON meta WHEN new.k='state'
+            BEGIN SELECT advance_save(); END
+            """;
+        trigger.ExecuteNonQuery();
         Assert.Null(Send(Operation.Save, [db.Current.Rules.Single(s => s.Id == screen.Id)]).Error);
+        Assert.Equal(1, delayed);
+        trigger.CommandText = "DROP TRIGGER slow_save";
+        trigger.ExecuteNonQuery();
         Step(wallMs == 500 ? 600 : 100);
         var scheduled = Pulse().Jobs!;
         Assert.Equal(expected == "hold", Read().ClockHold);

@@ -11,7 +11,7 @@ Schedule display power, programs and reminders on Windows. The service keeps tra
 
 ## Choose an installer
 
-This source tree targets **0.2.0-beta.29**. Check **Settings → System → About → System type** and choose one matching installer from the [published releases](https://github.com/godxxy1229/WinAutoTask/releases).
+This source tree targets **0.2.0-beta.32**. Check **Settings → System → About → System type** and choose one matching installer from the [published releases](https://github.com/godxxy1229/WinAutoTask/releases).
 
 | Installer | Windows x64 | Windows 11 Arm64 preview |
 | --- | --- | --- |
@@ -20,7 +20,7 @@ This source tree targets **0.2.0-beta.29**. Check **Settings → System → Abou
 
 Standard asks before adding the matching .NET 10 Desktop Runtime and keeps .NET 8. Offline reuses a compatible runtime or [compresses a private copy](docs/guide.md#installation-storage).
 
-**beta.29** highlights [risks before resuming](docs/images/resume-warning-en.png) and [display-off schedules held during import](docs/images/import-repair-en.png). [Pause and recovery guide](docs/guide.md#using-beta29) · [30-second practice](docs/images/practice-result-en.png)
+**beta.32** shows service, tray and automation status separately. Before importing a display-off schedule, check [when the same display is scheduled to turn on again](docs/images/import-paired-en.png). [Pause and recovery guide](docs/guide.md#using-beta32) · [Resume preview](docs/images/resume-warning-en.png) · [30-second practice](docs/images/practice-result-en.png)
 
 ## Create your first schedule
 

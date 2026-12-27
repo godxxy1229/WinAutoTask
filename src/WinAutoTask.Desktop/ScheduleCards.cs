@@ -176,14 +176,15 @@ public sealed partial class RuleRow
         get
         {
             string action = Rule.Name.Trim() == Rule.Label ? "" : Rule.Label;
-            string day = !Rule.Calendar || !Rule.Enabled ? "" : Date is { } due
+            string day = !Rule.Calendar || !Rule.Enabled || ForecastHold.Length > 0 || ForecastIncomplete ? "" : Date is { } due
                 ? DateText.Local(due, thisYear, "MM.dd (ddd)", compact: Detail.Length > 0) : T("실행 예정 없음");
             if (Detail.Length > 0) return Detail + (day.Length == 0 ? "" : "  ·  " + day);
             return action.Length == 0 ? day : day.Length == 0 ? action : day + "  ·  " + action;
         }
     }
     public string CardName => (Rule.Name == Rule.Label ? "" : Rule.Name + ", ") + $"{Rule.Label}, {Rule.When}, {Status}" +
-        (Detail.Length > 0 ? ", " + Detail : "") + (LastChange.Length > 0 ? ", " + LastChange : "");
+        (Detail.Length > 0 ? ", " + Detail : "") + (Date != null ? ", " + SlotText : "") +
+        (NextOn.Length > 0 ? ", " + NextOn : "") + (LastChange.Length > 0 ? ", " + LastChange : "");
     public WeekDay[] WeekDays => !ShowDays ? [] : Enumerable.Range(0, 7)
         .Select(i => new WeekDay(Ui.Day(i), (Rule.Days & (1 << i)) != 0)).ToArray();
 }

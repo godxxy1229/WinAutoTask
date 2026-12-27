@@ -11,8 +11,11 @@ public sealed partial class Store
     DateTimeOffset readEditsAt;
     // The summary and its drill-down share predicates. An acknowledged display
     // command cannot prove the physical result, but is not a fault by itself.
-    const string Intentional = "status=2 AND reason IN ('skip_until','holiday','pause_all','cancel','paused_change','startup')";
-    const string NeedsAttention = "status=1 OR (status=2 AND NOT (" + Intentional +
+    // Older trays reported a canceled relaunch after potentially closing the
+    // original application. Preserve the stored outcome but flag it for review.
+    static readonly string Intentional = FormattableString.Invariant(
+        $"status=2 AND (reason IN ('skip_until','holiday','pause_all','paused_change','startup') OR (reason='cancel' AND kind<>{(int)ActionKind.RestartApp}))");
+    static readonly string NeedsAttention = "status=1 OR (status=2 AND NOT (" + Intentional +
         ") AND NOT (slot LIKE 'display/%' AND reason IN ('unverified','keep_display'))) " +
         "OR (status=3 AND reason NOT IN ('panel','wake','power_sent','submitted','notice'))";
 
@@ -31,7 +34,7 @@ public sealed partial class Store
     {
         using var cmd = Command($"""
             SELECT status, count(*) FROM (
-                SELECT status,reason,slot FROM runs WHERE status>=0 AND at >= $p0
+                SELECT status,reason,slot,kind FROM runs WHERE status>=0 AND at >= $p0
                 ORDER BY at DESC,rowid DESC LIMIT $p1
             ) WHERE {NeedsAttention} GROUP BY status
             """, [now.AddDays(-1).ToUnixTimeMilliseconds(), HistoryLimit]);

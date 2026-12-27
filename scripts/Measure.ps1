@@ -13,7 +13,6 @@ param(
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 if(Test-Path -LiteralPath $Output){throw 'Choose a new output file.'}
-$timer=[Diagnostics.Stopwatch]::StartNew()
 $prior=@{}
 $failed=0
 $pending=New-Object Collections.Generic.List[object]
@@ -41,6 +40,9 @@ public static class WinAutoTaskGui {
 }
 $csvOptions=@{}
 if($PSVersionTable.PSVersion.Major -lt 6){$csvOptions.NoTypeInformation=$true}
+# Keep the planned start even when the first query fails.
+$captureStart=[datetime]::UtcNow.ToString('O')
+$timer=[Diagnostics.Stopwatch]::StartNew()
 do {
     $now=$timer.Elapsed.TotalSeconds
     $current=@{}
@@ -112,6 +114,8 @@ do {
                 CpuMs=$cpuMs
                 # CpuMs can only be turned into a share of the PC with this number, also on another PC.
                 LogicalProcessors=[Environment]::ProcessorCount
+                CaptureStartUtc=$captureStart
+                IntervalSeconds=$IntervalSeconds
                 StartedUtc=$started
             })
         }

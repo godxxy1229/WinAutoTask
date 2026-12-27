@@ -93,7 +93,7 @@ public sealed partial class Store : IDisposable
         editCache = null;
         var path = Path.Combine(root, "state.db");
         bool legacyRestore = HasFile(RestoreReview);
-        bool PriorData() => legacyRestore || RestorePause || Directory.EnumerateFiles(root, "snapshot-*.bak").Any(IsSnapshot) ||
+        bool PriorData() => legacyRestore || RestorePause || HasRecoveryCopies() || SnapshotFiles().Any() ||
             File.Exists(path + "-wal") || File.Exists(path + "-journal") || File.Exists(path + "-shm");
         bool exists = File.Exists(path);
         bool fresh = !exists || new FileInfo(path).Length == 0;
@@ -121,7 +121,6 @@ public sealed partial class Store : IDisposable
         if (Get("trimmed-through") == null)
             Sql("INSERT OR IGNORE INTO meta SELECT 'trimmed-through',CAST(COALESCE(MAX(at),0) AS TEXT) FROM archive");
         if (legacyRestore) profile = ProtectLegacyRestore(profile, now);
-        RecoverPublication();
         ClockReview = Get("clock-review") == "1";
         LastRecovery = long.TryParse(Get("recovery"), out var last) ? DateTimeOffset.FromUnixTimeMilliseconds(last) : null;
         LastDisplayRecovery = long.TryParse(Get("display-recovery"), out var display) ? DateTimeOffset.FromUnixTimeMilliseconds(display) : null;
@@ -189,6 +188,7 @@ public sealed partial class Store : IDisposable
         Sql(InterruptRuns);
         restoreCopy = Guid.TryParseExact(Get("restore-copy"), "N", out var saved) &&
             Get("restore-unverified") == null ? saved : null;
+        RecoverPublication();
     }
     static SqliteConnection Open(string path, SqliteOpenMode mode = SqliteOpenMode.ReadWriteCreate)
     {
@@ -241,7 +241,14 @@ public sealed partial class Store : IDisposable
     public bool Save(State data, DateTimeOffset? editedAt = null, bool replacement = false, bool waitForTray = false)
         => !Unavailable && SaveState(data, editedAt, replacement, null, waitForTray);
     internal bool CommitEdit(State data, DateTimeOffset now, bool waitForTray, SnapshotDraft? draft, Func<bool>? expired)
-        => !Unavailable && SaveState(data, now, draft != null, null, waitForTray, draft, expired);
+    {
+        if (Unavailable) return false;
+        // Pin the verified file through the transaction. No open or rename
+        // belongs inside the SQLite commit boundary.
+        using var pin = draft?.Pending is { } path
+            ? File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read) : null;
+        return SaveState(data, now, draft != null, null, waitForTray, draft, expired);
+    }
     internal sealed class ExpiredEdit : Exception { }
     bool SaveState(State data, DateTimeOffset? editedAt, bool replacement, string? beforeInstall, bool waitForTray = false,
         SnapshotDraft? draft = null, Func<bool>? expired = null)
@@ -298,7 +305,7 @@ public sealed partial class Store : IDisposable
                     // stale preview nor an aborted DB transaction can rotate the backup.
                     if (draft?.Pending != null)
                     {
-                        using var record = Command("INSERT OR REPLACE INTO meta VALUES('protected-snapshot',$p0)",
+                        using var record = Command("INSERT OR REPLACE INTO meta VALUES('protected-snapshot',$p0),('snapshot-draft',$p0)",
                             [Path.GetFileName(draft.Pending)]);
                         record.Transaction = tx;
                         record.ExecuteNonQuery();
@@ -319,7 +326,11 @@ public sealed partial class Store : IDisposable
                 if (draft != null) draft.Committing = true;
                 restoreTimer = false; // A commit failure may have an ambiguous outcome.
                 tx.Commit();
-                if (draft != null) draft.Committed = true;
+                if (draft != null)
+                {
+                    draft.Committed = true;
+                    if (draft.Pending != null) publicationRetry = draft.Pending;
+                }
                 if (replacement && editedAt.HasValue) ReplacedAt = editedAt;
             }
             else Put("state", Json.Write(updated));
@@ -509,7 +520,8 @@ public sealed partial class Store : IDisposable
                     INSERT OR REPLACE INTO meta(k,v)
                     SELECT 'trimmed-through',CAST(MAX(COALESCE((SELECT CAST(v AS INTEGER) FROM meta WHERE k='trimmed-through'),0), MAX(at)) AS TEXT)
                     FROM runs WHERE rowid IN (SELECT seq FROM expired);
-                    INSERT OR IGNORE INTO archive SELECT id,slot,at FROM runs WHERE rowid IN (SELECT seq FROM expired);
+                    INSERT INTO archive SELECT id,slot,at FROM runs WHERE rowid IN (SELECT seq FROM expired)
+                    ON CONFLICT(id,slot) DO UPDATE SET at=excluded.at WHERE excluded.at>archive.at;
                     DELETE FROM runs WHERE rowid IN (SELECT seq FROM expired);
                     DELETE FROM expired;
                     """;
@@ -530,10 +542,14 @@ public sealed partial class Store : IDisposable
     {
         string file = Path.Combine(root, "snapshot-" + now.ToString("yyyyMMdd-HHmmss-fff",
             System.Globalization.CultureInfo.InvariantCulture) + ".bak");
+        CheckSnapshotPath(file);
         // The coordinator serializes publishers. Stamp the copy itself so the
         // rename commits both data and order, even on clock rollback or crash.
         long order = checked(Math.Max(0, SnapshotFiles().Select(p => SnapshotOrder(p)).DefaultIfEmpty().Max()) + 1);
         string stage = file + ".tmp";
+        CheckSnapshotPath(stage);
+        string? pending = staged ? file + $".{Guid.NewGuid():N}.pending" : null;
+        if (staged) ReserveDraft(source);
         try
         {
             using (var copy = Open(stage))
@@ -546,17 +562,20 @@ public sealed partial class Store : IDisposable
                 if ((string?)checkpoint.ExecuteScalar() != "delete") throw new InvalidDataException("Backup requires a WAL");
                 checkpoint.CommandText = """
                     PRAGMA synchronous=FULL;
-                    DELETE FROM meta WHERE k IN ('restore-copy','restore-retry','protected-snapshot');
+                    DELETE FROM meta WHERE k IN ('restore-copy','restore-retry','protected-snapshot','snapshot-draft');
                     INSERT OR REPLACE INTO meta VALUES('snapshot-order',$order);
+                    INSERT INTO meta SELECT 'snapshot-draft',$draft WHERE $draft IS NOT NULL;
                     """;
                 checkpoint.Parameters.AddWithValue("$order", order);
+                checkpoint.Parameters.AddWithValue("$draft", (object?)Path.GetFileName(pending) ?? DBNull.Value);
                 checkpoint.ExecuteNonQuery();
                 // A protected edit needs a verified draft before it can commit.
                 // Immediate backups proceed straight to the publication check.
                 if (staged) ValidateSnapshot(copy);
             }
-            if (!staged) return new(stage, started);
-            string pending = file + $".{Guid.NewGuid():N}.pending";
+            if (pending == null) return new(stage, started);
+            // Include the finished file before it can become a recoverable draft.
+            CheckRecoveryBudget();
             File.Move(stage, pending);
             return new(pending, started);
         }
@@ -564,6 +583,7 @@ public sealed partial class Store : IDisposable
     }
     void RemoveOlderBackups(string file)
     {
+        lockedPredecessor = null;
         // The new snapshot is committed. A sharing violation here must not turn
         // that success into a backup failure or postpone a protected edit.
         try
@@ -571,12 +591,16 @@ public sealed partial class Store : IDisposable
             foreach (var old in SnapshotFiles())
             {
                 if (string.Equals(old, file, StringComparison.OrdinalIgnoreCase)) continue;
-                try { File.Delete(old); }
+                try { CheckSnapshotPath(old); File.Delete(old); }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-                { Audit.Log("Previous backup cleanup deferred"); }
+                {
+                    lockedPredecessor = old;
+                    Audit.Log("Previous backup cleanup deferred");
+                }
             }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Audit.Log("Backup cleanup deferred"); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
+        { Audit.Log("Backup cleanup deferred"); }
         PruneRestoreCopies();
     }
     public void Dispose() => db?.Dispose();

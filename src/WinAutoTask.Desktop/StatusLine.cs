@@ -17,6 +17,14 @@ public partial class MainWindow
 
     internal string StateLineText => StateLine.Visibility == Visibility.Visible ? StateText.Text : "";
 
+    static void SetStatus(System.Windows.Controls.TextBlock target, string label, string value)
+    {
+        if (target.Text == value && AutomationProperties.GetName(target).Length != 0) return;
+        target.Text = value;
+        AutomationProperties.SetName(target, label + " · " + value);
+        Announce(target);
+    }
+
     void SetPauseAction()
     {
         bool replace = vm?.MayOverridePending == true;
@@ -26,7 +34,8 @@ public partial class MainWindow
         Pause.Tag = stopping || sendingPause || check || !connected ? "\uE72C" : replace || stop ? "\uE769" : "\uE768";
         Pause.Content = stopping || sendingPause ? T("중지 요청 중") : !connected ? T("확인할 수 없음") :
             replace ? T("직접 재개할 때까지 중지") : check ? T("저장 상태 다시 확인") :
-            vm?.ProtectiveStop == true ? T("복구 후에도 중지") : stop ? T("모두 일시 중지") : T("자동화 재개");
+            vm?.ProtectiveStop == true ? T("복구 후에도 중지") : stop ? T("모두 일시 중지") :
+            vm?.Hold != null ? T("직접 재개 검토") : T("자동화 재개");
     }
 
     void UpdateStateLine()
@@ -51,7 +60,7 @@ public partial class MainWindow
             string overdue = vm?.HoldLabel ?? "";
             bool held = vm?.Hold is not (null or Readiness.Checking);
             string pause = !paused.Paused || paused.Rules.Length == 0 && paused.Until == null ? "" : overdue.Length > 0 ? overdue : paused.Until is { } end
-                ? T("중지 중 · {0}까지", Ui.Local(end, end.ToLocalTime().Date == s.Now.ToLocalTime().Date ? "HH:mm" : "MM.dd HH:mm"))
+                ? T("중지 중 · {0}까지", vm!.PauseTime(end))
                 : T("중지 중 · 직접 재개할 때까지");
             if (s.ClockHold) text = T("시각 확인 필요") + " · " + T("시각 변경으로 실행 차단 중");
             else if (d?.Mode is "NeedsOperator" or "Protected" or "Recovering") text = ModeName(d.Mode) + (pause.Length > 0 ? " · " + pause : "");
@@ -65,8 +74,6 @@ public partial class MainWindow
         }
         StateLine.Visibility = VisibleIf(text.Length > 0);
         StateGlyph.Text = glyph;
-        StateText.TextWrapping = connected && !stopping && !sendingPause &&
-            (model?.PendingResumeAt != null || model?.RequestedResumeAt != null) ? TextWrapping.Wrap : TextWrapping.NoWrap;
         if (StateText.Text == text) return;
         StateText.Text = text;
         StateLine.ToolTip = text.Length > 0 ? text : null;
@@ -74,6 +81,9 @@ public partial class MainWindow
         if (text.Length > 0) Announce(StateText);
     }
     /// <summary>A text block has an automation peer. A border has none, so it could never be announced.</summary>
-    static void Announce(System.Windows.Controls.TextBlock text) =>
-        UIElementAutomationPeer.FromElement(text)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+    static void Announce(System.Windows.Controls.TextBlock text)
+    {
+        if (text.IsVisible && AutomationPeer.ListenerExists(AutomationEvents.LiveRegionChanged))
+            UIElementAutomationPeer.CreatePeerForElement(text)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+    }
 }

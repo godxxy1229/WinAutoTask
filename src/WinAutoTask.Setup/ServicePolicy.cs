@@ -19,6 +19,7 @@ internal sealed record StartupStamp(long HistoryWrite, long LogWrite, long LogBy
         {
             var history = new FileInfo(Path.Combine(layout.DataDirectory, "failures"));
             var log = new FileInfo(Path.Combine(layout.DataDirectory, "service.log"));
+            if (Directory.Exists(history.FullName) || Directory.Exists(log.FullName)) return null;
             return new(history.LastWriteTimeUtc.Ticks, log.LastWriteTimeUtc.Ticks, log.Exists ? log.Length : 0);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
@@ -32,13 +33,20 @@ internal sealed record ServicePolicy(ServiceStart Start, bool WasRunning, uint R
     // the state from before setup, even when it follows a failed registration recovery.
     public RegistrationStep Step { get; init; }
     public StartupStamp? BeforeStart { get; init; }
+    public string? Attempt { get; init; }
+    // A missing stamp while restoring is not evidence that preparation just began.
+    public bool Restoring { get; init; }
+    public bool ReviewStop { get; init; }
 
     // Older backups record service presence only. Their rollback always started the previous service.
     internal static ServicePolicy Default(bool running = true) => new(ServiceStart.Automatic, running,
         (uint)SetupLayout.RecoveryReset.TotalSeconds, true,
         SetupLayout.RecoveryDelays.Select(d => new RecoveryAction(true, (uint)d.TotalMilliseconds)).ToArray());
 
-    internal bool ShouldStart => WasRunning && Start != ServiceStart.Disabled;
+    internal bool ShouldStart => WasRunning && Start != ServiceStart.Disabled && !ReviewStop;
+
+    internal bool SameRecovery(ServicePolicy other) => ResetSeconds == other.ResetSeconds &&
+        OnNonCrash == other.OnNonCrash && Actions.AsSpan().SequenceEqual(other.Actions);
 
     // Outside Data (which rollback replaces) and the timestamped backups (which older helpers prune).
     // This also covers the interval before a backup exists and recovery after the pending marker is cleared.

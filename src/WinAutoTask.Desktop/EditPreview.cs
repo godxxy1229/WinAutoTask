@@ -6,13 +6,40 @@ namespace WinAutoTask.Desktop;
 /// <summary>What the reviewed result can do. The service also checks the first deadline when it commits.</summary>
 internal sealed record EditPreview(string Text, DateTimeOffset? Deadline, bool Expired)
 {
+    internal bool RecoveryBlocked { get; init; }
+    internal bool ReviewRecovery { get; init; }
     internal static string At(DateTimeOffset t) => Ui.Local(t, "yyyy-MM-dd HH:mm:ss");
+
+    internal static string ForecastNote(State state, DateTimeOffset now, Snapshot? basis) =>
+        ResumePreview.Uncertain(state, now, basis) ? T("재개 시각 미정 · 지금 재개한다고 가정한 일정입니다. 재개 전에 다시 확인하세요.") :
+        state.Paused && state.Until is { } end ? T("{0}에 재개하면 그 시각까지의 예약은 건너뜁니다. 실제 재개가 늦어지면 일정이 달라집니다.", At(end)) :
+        T("예약 시각만 비교합니다. 화면이 실제로 켜지는지는 확인할 수 없습니다.");
+
+    internal static string RecoveryText(State state, Schedule rule, DisplayImpact[] changes, DateTimeOffset now, Snapshot? basis)
+    {
+        var previous = state.Rules.FirstOrDefault(r => r.Id == rule.Id);
+        List<string> lines = [];
+        if (previous is { Monitor: true } && rule.Monitor && previous.Display != rule.Display)
+            lines.Add(T("대상 화면 변경 · {0} → {1}", DisplayImpactText.Target(previous.Display), DisplayImpactText.Target(rule.Display)));
+        lines.AddRange(changes.Select(c => c.Describe(TimeZoneInfo.Local)));
+        if (lines.Count > 0) lines.Add(ForecastNote(state, now, basis));
+        return string.Join("\n", lines);
+    }
+
+    internal static string RandomDelay(Schedule rule, DateTimeOffset? due)
+    {
+        if (!int.TryParse(rule.Value, out int minutes) || minutes is < 1 or > 100000) return T("지연 상한 (분)");
+        string range = due is { } at ? At(at.AddSeconds(1)) + " ~ " + At(at.AddSeconds(minutes * 60 - 1))
+            : T("예약 시각에서 1초 이상 {0}분 미만 지연", minutes);
+        return rule.Warn ? T("경고 시작 범위 · {0}. 경고 후 60초 동안 취소하거나 한 번 연기할 수 있습니다.", range)
+            : T("종료 예정 범위 · {0}. 취소 창 없이 실행합니다.", range);
+    }
 
     internal static string ActionText(Schedule r)
     {
         List<string> parts = [r.Label];
         if (r.Value.Length > 0) parts.Add(r.Value);
-        if (r.Monitor) parts.Add(r.Display ?? T("모든 화면 (기본)"));
+        if (r.Monitor) parts.Add(DisplayImpactText.Target(r.Display));
         if (r.Power) parts.Add(r.Warn ? T("실행 전 확인") : T("확인 없이 실행"));
         if (r.Elevated) parts.Add(T("관리자 권한"));
         if (r.Force) parts.Add(T("강제 종료 허용"));
@@ -76,7 +103,7 @@ internal sealed record EditPreview(string Text, DateTimeOffset? Deadline, bool E
         {
             var from = dashboard.Timed ? state.Until!.Value : view.Now;
             var ready = view.Started.AddSeconds(state.Settings.StartWait);
-            var after = ResumePreview.After(from, ready);
+            var after = ResumePreview.CalendarAfter(view);
             if (result.Enabled && !expired)
             {
                 if (!Readiness.Eligible(result, view)) lines.Add(T("복구 후 모니터 예약만 실행"));
@@ -84,7 +111,11 @@ internal sealed record EditPreview(string Text, DateTimeOffset? Deadline, bool E
                 else if (!result.Calendar) lines.Add(T("조건 충족 시") + " · " + result.When);
                 else if (deadline is { } skipped && skipped > from && skipped < ready)
                     lines.Add(StartWaitNotice(view.Now, skipped, Next(result, after, view), ready));
+                else if (deadline is { } paused && paused <= from)
+                    lines.Add(T("일시 중지로 {0} 실행을 건너뜁니다.", At(paused)) + "\n" +
+                        (Next(result, after, view) is { } at ? T("첫 실행 가능 시각 · {0}", At(at)) : T("다음 실행 없음")));
                 else lines.Add(Next(result, after, view) is { } next ? T("예상 시각") + " · " + At(next) : T("다음 실행 없음"));
+                if (result.Action == ActionKind.RandomShutdown) lines.Add(RandomDelay(result, Next(result, after, view)));
             }
             if (timing)
             {
@@ -101,6 +132,16 @@ internal sealed record EditPreview(string Text, DateTimeOffset? Deadline, bool E
                 if (preview.Conditional > 0) lines.Add(T("조건 예약 {0}건은 조건이 충족되면 실행되므로 시각을 미리 표시하지 않습니다.", preview.Conditional));
             }
         }
-        return new(string.Join("\n", lines), deadline, expired);
+        var changes = DisplayRecovery.ForEdit(state, result, view.Now, TimeZoneInfo.Local, view);
+        var note = RecoveryText(state, result, changes, view.Now, view);
+        if (note.Length > 0) lines.Add(note);
+        foreach (var c in changes)
+        foreach (var at in new[] { c.Off, c.PreviousOff, c.Before, c.After })
+            if (at != null && (deadline == null || at < deadline)) deadline = at;
+        return new(string.Join("\n", lines), deadline, expired)
+        {
+            RecoveryBlocked = changes.Any(c => c.Unverified),
+            ReviewRecovery = changes.Any(c => c.Loss || c.Kind is DisplayImpactKind.FirstMoved or DisplayImpactKind.Conditional)
+        };
     }
 }

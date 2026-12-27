@@ -11,7 +11,7 @@ Windows PC에서 모니터 전원, 프로그램 실행, 알림 등을 예약합�
 
 ## 설치 파일 선택
 
-이 소스는 **0.2.0-beta.29** 후보입니다. Windows **설정 → 시스템 → 정보 → 시스템 종류**를 확인한 뒤 [공개된 릴리스](https://github.com/godxxy1229/WinAutoTask/releases)에서 맞는 파일 하나를 선택하세요.
+이 소스는 **0.2.0-beta.32** 후보입니다. Windows **설정 → 시스템 → 정보 → 시스템 종류**를 확인한 뒤 [공개된 릴리스](https://github.com/godxxy1229/WinAutoTask/releases)에서 맞는 파일 하나를 선택하세요.
 
 | 설치 방식 | Windows x64 | Windows 11 Arm64 시험판 |
 | --- | --- | --- |
@@ -20,7 +20,7 @@ Windows PC에서 모니터 전원, 프로그램 실행, 알림 등을 예약합�
 
 일반판은 필요할 때 동의 후 같은 아키텍처의 .NET 10 Desktop Runtime을 추가합니다. .NET 8은 유지됩니다. 오프라인판은 기존 런타임을 사용하거나 앱 전용 런타임을 [압축해 설치](docs/guide.ko.md#설치-저장-공간)합니다.
 
-**beta.29**에서 [재개 전 주의할 작업](docs/images/resume-warning-ko.png)과 [가져올 때 보류된 모니터 끄기](docs/images/import-repair-ko.png)를 확인할 수 있습니다. [중지·복구 안내](docs/guide.ko.md#beta29-사용-팁) · [30초 연습](docs/images/practice-result-ko.png)
+**beta.32**에서는 홈에서 서비스·트레이 응답과 자동화 상태를 따로 확인합니다. 가져오기 전에 [같은 화면의 다음 켜기 시각](docs/images/import-paired-ko.png)을 확인하세요. [중지·복구 안내](docs/guide.ko.md#beta32-사용-팁) · [재개 전 확인](docs/images/resume-warning-ko.png) · [30초 연습](docs/images/practice-result-ko.png)
 
 ## 첫 예약 만들기
 

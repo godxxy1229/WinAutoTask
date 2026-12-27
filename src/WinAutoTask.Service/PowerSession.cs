@@ -142,54 +142,91 @@ public sealed partial class Coordinator
     {
         if (pending.Count == 0 || blocked) return null;
         if (req.Op == Operation.Confirm)
-            return req.Token is { } token && pending.TryGetValue(token, out var job) &&
-                job is { Prompt: true, Sent: true, Canceled: false } && job.Expires >= now &&
+            return req.Result == null && req.Token is { } token && pending.TryGetValue(token, out var job) &&
+                job is { Prompt: true, Sent: true, Canceled: false } && !job.Cancel.IsCancellationRequested && job.Expires > now &&
                 job.Warning?.Matches(peer) == true ? token : null;
         if (req.Op != Operation.Pulse || active!.Locked || req.Version != State.Generation) return null;
         foreach (var (id, j) in pending)
-            if (!j.Sent && !j.Canceled && j.Work == null && (j.Prompt || j.Approved && j.O.Rule.Action == ActionKind.LogOff) &&
-                now >= j.Delivery && !Planner.TooLate(j.Delivery, now)) return id;
+            if ((j.Prompt || j.Approved && j.O.Rule.Action == ActionKind.LogOff) && ReadyForTray(j, peer, active, now))
+                return EarlierTrayWork(j, req, peer, now) ? null : id;
         return null;
     }
 
-    // WTS is synchronous and cannot be interrupted. Bound both the caller's
-    // wait and the number of outstanding reads. Never cache or reuse a result.
+    static readonly TimeSpan ConsoleLimit = TimeSpan.FromMilliseconds(500);
     int readingConsole;
-    async Task<PowerConsole?> ProbeConsole(Peer peer, CancellationToken cancel = default)
+    async Task<PowerConsole?> ProbeConsole(Peer peer, CancellationToken cancel = default, long? queued = null)
     {
-        if (cancel.IsCancellationRequested || Interlocked.CompareExchange(ref readingConsole, 1, 0) != 0) return null;
-        var read = Task.Run(() =>
+        long start = queued ?? clock.GetTimestamp();
+        if (cancel.IsCancellationRequested || clock.GetElapsedTime(start) >= ConsoleLimit ||
+            Interlocked.CompareExchange(ref readingConsole, 1, 0) != 0) return null;
+
+        // WTS is synchronous and cannot be interrupted. Only the reader releases
+        // the slot. Measure at capture, even if the caller resumes much later.
+        PowerConsole? Read()
         {
-            try { return ReadPowerConsole(peer); }
+            try
+            {
+                if (cancel.IsCancellationRequested || clock.GetElapsedTime(start) >= ConsoleLimit) return null;
+                var sample = ReadPowerConsole(peer);
+                return clock.GetElapsedTime(start) < ConsoleLimit ? sample : null;
+            }
             catch (Exception e) when (e is not OutOfMemoryException)
             {
                 Audit.Log("Console unavailable " + e.GetType().Name);
                 return null;
             }
             finally { Volatile.Write(ref readingConsole, 0); }
-        });
-        try { return await read.WaitAsync(TimeSpan.FromMilliseconds(500), cancel).ConfigureAwait(false); }
+        }
+
+        // A blocked pool must not starve the read behind the synchronous Pulse.
+        Task<PowerConsole?> read;
+        try { read = Task.Factory.StartNew(Read, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default); }
+        catch (TaskSchedulerException)
+        {
+            Volatile.Write(ref readingConsole, 0);
+            return null;
+        }
+        try
+        {
+            var left = ConsoleLimit - clock.GetElapsedTime(start);
+            // WaitAsync rounds down to whole milliseconds. The reader enforces the exact limit.
+            var wait = TimeSpan.FromMilliseconds(Math.Max(0, Math.Ceiling(left.TotalMilliseconds)));
+            var sample = await read.WaitAsync(wait, clock, cancel).ConfigureAwait(false);
+            return cancel.IsCancellationRequested ? null : sample;
+        }
         catch (Exception e) when (e is TimeoutException or OperationCanceledException) { return null; }
     }
 
     // Task.Run may sit in the pool while a lock, tray exit or console switch
     // occurs. Probe on the worker, then include any pulse received during the
     // probe. Never hold the scheduler lock across a system action (e.g. sleep).
-    async Task<Result> RunPower(Job j, CancellationToken cancel)
+    async Task<Result> RunWorker(Job j, CancellationToken cancel, long queued)
     {
         var warning = j.Warning;
-        if (j.O.Rule.Warn && warning == null) return Result.Skip("전원 확인 무효");
-        var current = warning == null ? null : await ProbeConsole(warning.Tray, cancel).ConfigureAwait(false);
+        var rule = j.O.Rule;
+        if (rule.Power && rule.Warn && warning == null) return Result.Skip("전원 확인 무효");
+        var current = warning == null ? null : await ProbeConsole(warning.Tray, cancel, queued).ConfigureAwait(false);
         lock (gate)
         {
             if (cancel.IsCancellationRequested || j.Canceled || blocked)
                 return Result.Skip(warning?.Revoked ?? "변경 또는 중지됨");
             if (warning != null && CheckWarning(j, warning.Tray, current) is { } reason) return Result.Skip(reason);
             if (!StillIdle(j)) return Result.Skip(IdleChanged);
+            if (j.NoInputSince is long boundary && (!Online || !IdleForRecovery(active!, boundary)))
+                return Result.Skip(AgentMessages.KeepDisplay);
+            if (!ScreenApproved(rule)) return Result.Skip(AgentMessages.ScreenApproval);
+            if (rule.Monitor && ApprovedDisplays() == null) return Result.Skip(AgentMessages.LayoutChanged);
+            if (j.DisplayCatchUp && DisplayDueSoon(rule, Now, WorkerReplySeconds)) return Result.Skip("동시 예약 충돌");
             var now = Now;
             if (ClockDiscontinuity(now, awake(), uptime())) return Result.Skip("시각 변경 또는 복귀로 취소");
             if (now < j.Target || Planner.TooLate(j.Target, now)) return Result.Skip("실행 시각 경과");
         }
-        return await execute(j.O.Rule, cancel).ConfigureAwait(false);
+        if (cancel.IsCancellationRequested) return Result.Skip(warning?.Revoked ?? "변경 또는 중지됨");
+        try { return await execute(rule, cancel).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            // The executor may already have handed the request to Windows.
+            return Result.Unknown(AgentMessages.DeliveryUnknown);
+        }
     }
 }

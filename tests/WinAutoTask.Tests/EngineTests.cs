@@ -9,6 +9,11 @@ sealed class TestClock : TimeProvider
     public DateTimeOffset Now = new(2027, 1, 1, 8, 59, 59, TimeSpan.Zero);
     public override DateTimeOffset GetUtcNow() => Now;
     public override TimeZoneInfo LocalTimeZone => TimeZoneInfo.Utc;
+    public TimeProvider Monotonic { get; set; } = TimeProvider.System;
+    public override long TimestampFrequency => Monotonic.TimestampFrequency;
+    public override long GetTimestamp() => Monotonic.GetTimestamp();
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+        Monotonic.CreateTimer(callback, state, dueTime, period);
 }
 
 public sealed partial class EngineTests : IAsyncLifetime

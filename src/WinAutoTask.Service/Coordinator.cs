@@ -34,8 +34,13 @@ public sealed partial class Coordinator : IAsyncDisposable
     readonly Queue<Guid> replyOrder = new();
     readonly Dictionary<Guid, Job> pending = [];
     DateTimeOffset zoneCheck;
+    readonly long startedUptime;
+    long resumedUptime = -1;
+    readonly HashSet<Guid> lateBootEdits = [];
     readonly HashSet<Guid> afterBoot = [];
-    readonly Dictionary<Guid, string> idleEpoch = [];
+    // Compare values from the pulse directly. Formatting a durable key is only
+    // necessary for a new occurrence, not every time the scheduler wakes up.
+    readonly Dictionary<Guid, (int Session, string Input)> idleEpoch = [];
     readonly PriorityQueue<Occurrence, DateTimeOffset> queue = new();
     readonly Func<long> uptime;
     readonly Func<Schedule, CancellationToken, Task<Result>> execute;
@@ -79,6 +84,7 @@ public sealed partial class Coordinator : IAsyncDisposable
         this.awake = awake ?? (() => clock.GetUtcNow().ToUnixTimeMilliseconds());
         started = Now;
         Anchor(started);
+        startedUptime = lastUptime;
         idleBoundary = (lastUptime, ClockGap, State.Rules.Length == 0);
         ObserveStart();
         restricted=store.Limited;
@@ -89,15 +95,27 @@ public sealed partial class Coordinator : IAsyncDisposable
         historyReadFailed = historyUnavailable;
         spaceReadFailed = spaceUnknown;
         StartRecovery(failures, spaceLow);
-        if (!fault && highWater == null)
+        if (store.RetryOpen)
+        {
+            try { store.ObserveLockedPause(started); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { Protect(false); }
+        }
+        if (!fault)
         {
             try
             {
-                if (!State.Paused && old.HasValue && old < started) Missed(old.Value, started, "서비스 중단 중 지나감");
-                store.Cursor(started);
-                if (failures > 0 && !blocked && !restricted) store.RecordRecovery(started);
+                LoadSchedulerClock(started, lastUptime);
+                newBoot = store.NewBoot;
+                if (highWater == null)
+                {
+                    if (!State.Paused && old.HasValue && old < started) Missed(old.Value, started, "서비스 중단 중 지나감");
+                    store.Cursor(started, lastUptime, zone);
+                    if (failures > 0 && !blocked && !restricted) store.RecordRecovery(started);
+                }
             }
             catch (Microsoft.Data.Sqlite.SqliteException e) { StorageError(e); }
+            catch (IOException e) { StorageError(e); }
+            catch (UnauthorizedAccessException) { Protect(false); }
         }
         nextMaintenance = started.AddMinutes(5);
         // One verified backup, also across a service restart. A manual backup or
@@ -133,6 +151,7 @@ public sealed partial class Coordinator : IAsyncDisposable
         if(transient)list.Add("저장소 응답 대기");
         if (fault) list.Add("저장소 이상 · 전체 실행 차단");
         if (store.Uncertain) list.Add("중지 기록 불일치 · 운영자 확인 필요");
+        if (store.RecoveryReviewRequired) list.Add(Store.RecoveryReviewMessage);
         if (maintenanceFailed || store.PublicationFailed) list.Add("백업 실패 · 저장소 확인");
         if (highWater != null) list.Add(ClockIssue);
         if (pending.Values.Any(j => j.Canceled)) list.Add("진행 중인 작업 취소 확인 필요");
@@ -149,7 +168,12 @@ public sealed partial class Coordinator : IAsyncDisposable
         var snapshot = State with { Paused = blocked || restricted };
         syncSince = uptime();
         registration = new(["Windows 예약 대조 중"], -1);
-        sync = Task.Run(() => registrar.Apply(snapshot));
+        // The sealed sandbox registrar never touches Windows or blocks. Keep
+        // the same completion path without making its result depend on pool
+        // availability. Real scheduler work always stays outside the gate.
+        sync = registrar is SandboxRegistrar
+            ? Task.FromResult(registrar.Apply(snapshot))
+            : Task.Run(() => registrar.Apply(snapshot));
     }
     void CheckBackground(DateTimeOffset now)
     {
@@ -236,8 +260,9 @@ public sealed partial class Coordinator : IAsyncDisposable
         string? error = ValidateRules(rules, req.Settings ?? before.Settings);
         if (error == null && !ReferenceEquals(rules, before.Rules))
         {
-            rules = Validation.WithRevisions(before, rules);
-            if (!Validation.Fits(rules, before.Rules)) error = "설정 용량 초과";
+            var edit = Validation.PrepareEdit(before, rules, req.Settings ?? before.Settings, req.Op);
+            rules = edit.Rules;
+            if (edit.Excess > 0) error = "설정 용량 초과";
         }
         return new(before, rules, error);
     }
@@ -316,6 +341,8 @@ public sealed partial class Coordinator : IAsyncDisposable
                     return new("백업 진행 중 · 나중에 확인하세요.");
                 }
             }
+            catch (AggregateException e) when (e.GetBaseException() is Store.RecoveryReviewException)
+            { return new(Store.RecoveryReviewMessage); }
             catch { return new("백업 실패 · 저장소 확인"); }
             if (staging == null) return new();
             using var draft = staging.Result;
@@ -406,10 +433,23 @@ public sealed partial class Coordinator : IAsyncDisposable
             }
             if (req.Op != Operation.Pause && req.Version != State.Version || edit != null && !ReferenceEquals(edit.Before, State))
                 return new("설정이 변경됐습니다. 새로 고친 뒤 다시 시도하세요.");
+            long beforeVersion = State.Version;
             changing = true;
             string? error;
             try { error = Change(req, now, prepared, edit); }
             catch (Store.ExpiredEdit) { error = "예정 시각이 지났습니다. 일정을 다시 확인하세요."; }
+            catch (Exception e) when (State.Version != beforeVersion &&
+                e is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException)
+            {
+                // Under gate only this edit can publish a new version. Keep changing set
+                // until recovery records the operator decision, then cache the warning.
+                if (e is Microsoft.Data.Sqlite.SqliteException sql) StorageError(sql);
+                else if (e is IOException io) StorageError(io);
+                else Protect(false);
+                error = req.Op == Operation.Resume
+                    ? "자동화 재개 설정이 저장됐습니다. 저장소가 복구되면 예약이 실행될 수 있습니다. 다시 요청하지 말고 새로 고침 후 자동화 상태와 실행 기록을 확인하세요."
+                    : "변경 사항은 저장됐지만 후속 처리가 완료됐는지 확인할 수 없습니다. 다시 요청하지 말고 새로 고침 후 자동화 상태와 실행 기록을 확인하세요.";
+            }
             catch (Microsoft.Data.Sqlite.SqliteException e) when (e.SqliteErrorCode == 5) { throw; }
             catch { changing = false; throw; }
             changing = false;
@@ -425,7 +465,8 @@ public sealed partial class Coordinator : IAsyncDisposable
         pauseRequested = true;
         store.MarkPaused();
     }
-    string ClockIssue => store.ClockReview ? "시스템 시각 변경 · 운영자 확인 필요" : "시계 역행 · 기존 시각까지 대기";
+    string ClockIssue => !store.ClockReview ? "시계 역행 · 기존 시각까지 대기" :
+        store.PauseReview ? "중지 중 지난 예약 불확실 · 시각과 예약 확인 필요" : "시스템 시각 변경 · 운영자 확인 필요";
     void ObserveRollback(DateTimeOffset now, long? up = null, bool recovering = false)
     {
         if (store.ClockReview || store.Unavailable) return;
@@ -446,7 +487,7 @@ public sealed partial class Coordinator : IAsyncDisposable
         else if (highWater != null || now >= clockSample.AddSeconds(-2)) return;
         highWater = clockSample;
         DropRecovery();
-        if (!store.ClockReview) store.Cursor(clockSample);
+        if (!store.ClockReview) store.Cursor(clockSample, lastUptime, zone);
         foreach (var (id, job) in pending.ToArray())
         {
             job.Cancel.Cancel();
@@ -547,9 +588,30 @@ public sealed partial class Coordinator : IAsyncDisposable
             || pending.Values.Any(j => !StillApplies(j.O.Rule));
         next = next with { Generation = State.Generation + (reset ? 1 : 0) };
         var priorRules = State.Rules;
+        bool resuming = State.Paused && !next.Paused;
         Func<bool>? expired = req.Op is Operation.Save or Operation.Settings or Operation.Replace or Operation.Resume && req.Until.HasValue
             ? () => req.Until <= Now : null;
         if (!store.CommitEdit(next, now, reset && active != null, prepared, expired)) return "저장소 응답 대기";
+        // A save can block across the deadline. Only committed work is armed.
+        if (resuming || priorRules != next.Rules)
+        {
+            long committed = uptime();
+            if (resuming)
+            {
+                resumedUptime = committed;
+                // An idle threshold may have passed inside the SQLite commit,
+                // before the first fresh agent sample reaches the service.
+                idleBoundary = (committed, "전체 일시 중지",
+                    idleBoundary.FirstEnable && committed == idleBoundary.Tick && active == null);
+                var released = Now;
+                // A slow release can cross a calendar deadline too. Do not
+                // turn a clock leap during the write into a long pause.
+                if (released > now && (released - now).TotalMilliseconds - (committed - up) < 300_000 &&
+                    queue.TryPeek(out _, out var deadline) && deadline <= released)
+                    Missed(now, released, "전체 일시 중지");
+            }
+            if (priorRules != next.Rules) UpdateBootRules(priorRules, next.Rules, committed);
+        }
         pauseRequested = false;
         requestedUntil = null;
         if (prepared != null) nextMaintenance = now.AddDays(1);
@@ -568,13 +630,12 @@ public sealed partial class Coordinator : IAsyncDisposable
         if (highWater == null)
         {
             Anchor(now, run, up);
-            store.Cursor(now);
+            store.Cursor(now, up, zone);
         }
         if (priorRules != next.Rules)
         {
-            // Keep only unchanged input / boot triggers. A new duration is a new condition.
+            // Keep only unchanged input triggers.
             var unchanged = next.Rules.Where(r => r.Enabled && !r.Calendar && priorRules.Contains(r)).Select(r => r.Id).ToHashSet();
-            afterBoot.RemoveWhere(id => !unchanged.Contains(id));
             foreach (var id in idleEpoch.Keys)
                 if (!unchanged.Contains(id)) idleEpoch.Remove(id);
         }
@@ -595,8 +656,13 @@ public sealed partial class Coordinator : IAsyncDisposable
     }
     void Missed(DateTimeOffset from, DateTimeOffset to, string why, bool resumed = false, Occurrence[]? held = null)
     {
-        store.SkipBatch(Planner.Range(State.Rules, from, to, zone, includeSkips: true).Where(o => held?.Contains(o) != true), to,
-            State.Paused ? "전체 일시 중지" : why, zone, resumed && !blocked);
+        if (State.Paused || why == "전체 일시 중지")
+        {
+            ObservePause(from, to, zone);
+            store.FlushPausedSlots(to);
+            return;
+        }
+        store.SkipBatch(CalendarGap(from, to, zone).Where(o => held?.Contains(o) != true), to, why, zone, resumed && !blocked);
     }
     public void Tick()
     {
@@ -609,8 +675,11 @@ public sealed partial class Coordinator : IAsyncDisposable
             if (fault || transient)
             {
                 // Remember a leap even if the clock is corrected before the
-                // next permitted probe. Do not write during the backoff.
+                // next permitted probe. Do not write SQLite during backoff.
                 ObserveRollback(now, up);
+                if (clockLoaded && transient && !store.Unavailable && (State.Paused || pauseRequested) && highWater == null && !reviewPending &&
+                    queue.TryPeek(out _, out var deadline) && deadline <= now)
+                    ObservePause(cursor, now, zone);
                 if (!TryRecover()) return;
                 // Its writes can be slow. Go on from the current time so that delay is not taken for a clock gap.
                 now = Now;
@@ -626,15 +695,16 @@ public sealed partial class Coordinator : IAsyncDisposable
                 RetireConditions(now, up, State.Paused ? "전체 일시 중지" : ClockGap);
                 highWater = null; Anchor(now, monotonic, up); Rebuild(); Reconcile();
             }
-            if (now >= zoneCheck)
+            if (now >= zoneCheck || clock != TimeProvider.System)
             {
                 if (clock == TimeProvider.System) TimeZoneInfo.ClearCachedData();
                 var local = clock.LocalTimeZone;
-                if (zone.Id != local.Id || !zone.HasSameRules(local))
+                if (!SameZone(zone, local))
                 {
                     // Rebuild for local time without masking a simultaneous sleep or clock jump.
+                    if (State.Paused && now > cursor) Missed(cursor, now, "전체 일시 중지");
                     zone = local;
-                    cursor = now;
+                    if (now > cursor) cursor = now;
                     DropRecovery();
                     Rebuild();
                     Reconcile();
@@ -654,19 +724,19 @@ public sealed partial class Coordinator : IAsyncDisposable
             // Only an indefinite pause has no automatic transition to runnable work.
             // Changes, due slots and controlled shutdown still persist the cursor.
             var interval = State.Paused && State.Until == null ? TimeSpan.FromMinutes(5) : TimeSpan.FromSeconds(30);
-            if (store.Checkpoint == null || now - store.Checkpoint >= interval || hadSlots) store.Cursor(now);
-            if (store.PublicationFailed && !backupReserved && backup == null && monotonic >= nextPublishRetry)
+            if (store.Checkpoint == null || now - store.Checkpoint >= interval || hadSlots) store.Cursor(now, up, zone);
+            if (!backupReserved && backup == null && highWater == null)
             {
-                // Revalidate and publish the committed stage. A new maintenance
-                // snapshot must not displace it while the destination is locked.
-                nextPublishRetry = monotonic + 60_000;
-                backup = store.RetryPublicationAsync();
-            }
-            else if (!store.PublicationFailed && now >= nextMaintenance && !backupReserved && backup == null && highWater == null &&
-                !ProtectedSnapshot(now) && !DeferMaintenance(now, monotonic))
-            {
-                backup = store.BackupAsync(now, true);
-                nextMaintenance = now.AddHours(24);
+                bool due = now >= nextMaintenance && !ProtectedSnapshot(now) && !DeferMaintenance(now, monotonic);
+                if (store.PublicationFailed)
+                {
+                    // Trim on schedule even when the committed copy cannot be renamed.
+                    bool retry = monotonic >= nextPublishRetry;
+                    if (retry) nextPublishRetry = monotonic + 60_000;
+                    if (due || retry) backup = store.MaintainPendingAsync(due ? now : null, retry);
+                }
+                else if (due) backup = store.BackupAsync(now, true);
+                if (due) nextMaintenance = now.AddHours(24);
             }
             if (!demo && sync == null && up >= nextRegistrationCheck) Reconcile();
         }

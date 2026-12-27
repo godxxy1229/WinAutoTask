@@ -4,7 +4,7 @@ param(
     [ValidateSet('x64','arm64')][string]$Arch='x64',
     [ValidatePattern('\S')][string]$Screens='artifacts/screens'
 )
-if(!$Output){$Output="artifacts\beta29\$Arch"}
+if(!$Output){$Output="artifacts\beta32\$Arch"}
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 

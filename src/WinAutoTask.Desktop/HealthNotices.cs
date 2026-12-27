@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Windows;
 using WinAutoTask.Core;
 using WinAutoTask.Windows;
 using static WinAutoTask.Core.I18n;
@@ -11,53 +10,61 @@ public partial class MainWindow
 {
     /// <summary>Replaces the file and the service state in the offscreen check.</summary>
     internal Func<(HealthNotice? Notice, bool ServiceRunning, int Session)>? ReadHealth { get; set; }
-    (HealthNotice? Notice, bool ServiceRunning, int Session) LastFinding()
+    (HealthNotice? Notice, bool ServiceRunning, int Session) LastFinding(bool checkService)
     {
         if (Testing && ReadHealth is { } hook) return hook();
-        if (demo || HealthNotice.Load() is not { } notice) return default;
-        using var self = Process.GetCurrentProcess();
-        return (notice, Transport.ServicePid() > 0, self.SessionId);
-    }
-    /// <summary>
-    /// Puts the recovery state above the connection message and keeps the full text on the diagnostics page.
-    /// Without a finding the message is returned unchanged.
-    /// </summary>
-    internal string WithHealth(string message)
-    {
-        var (notice, running, session) = LastFinding();
-        var now = DateTimeOffset.Now;
-        var recovery = notice?.Recovery(running, now) ?? [];
-        ModeDetail.TextWrapping = TextWrapping.Wrap;
-        ModeDetail.Text = string.Join("\n", recovery.Concat(notice?.Tray(session, now) ?? []));
-        return string.Join("\n", recovery.Append(message));
-    }
-    /// <summary>
-    /// Adds the reason for a missing tray to the diagnostics page. Call it after ShowDiagnostics, which resets the text.
-    /// A connected tray adds nothing.
-    /// </summary>
-    internal void ShowTrayHealth(Snapshot s)
-    {
-        if (s.AgentOnline) return;
-        var (notice, _, session) = LastFinding();
-        var lines = notice?.Tray(session, DateTimeOffset.Now).ToList() ?? [];
-        if (lines.Count == 0) return;
-        if (Readiness.Find(s, RunBlock.Tray, null, TimeZoneInfo.Local) is { } risk)
-            lines.Add(T("켜진 예약 {0}건은 트레이가 있어야 실행됩니다.", risk.Count));
-        if (NextAction.Tag as string == "tray")
+        if (demo) return default;
+        bool running = false;
+        if (checkService)
         {
-            // Relaunching the tray under the same elevated token would fail again.
-            if (vm?.InstallReview == true) NextDetail.Text += "\n" + lines[0];
-            else
-            {
-                NextTitle.Text = lines[0];
-                NextDetail.Text = string.Join(" ", lines.Skip(1));
-            }
-            NextAction.Content = T("진단");
-            NextAction.Tag = "tray-rights";
-            System.Windows.Automation.AutomationProperties.SetHelpText(NextAction, NextDetail.Text);
+            try { running = Transport.ServicePid() > 0; }
+            catch (Exception) { }
         }
-        if (ModeDetail.Text.Length > 0) lines.Insert(0, ModeDetail.Text);
-        ModeDetail.TextWrapping = TextWrapping.Wrap;
-        ModeDetail.Text = string.Join("\n", lines);
+        var notice = HealthNotice.Load();
+        if (checkService || notice is not { ElevatedSession: > 0 }) return (notice, running, 0);
+        using var self = Process.GetCurrentProcess();
+        return (notice, running, self.SessionId);
+    }
+    // Only consult the local recovery notice on a failed read. A service error is already an answer.
+    string WithHealth(string message, out bool serviceRunning)
+    {
+        var (notice, running, _) = LastFinding(checkService: true);
+        serviceRunning = running;
+        var now = DateTimeOffset.Now;
+        string recovery = RecoveryStatus.Recovery(notice, running, now);
+        if (running)
+        {
+            message = T("서비스는 실행 중이지만 응답하지 않습니다. 자동으로 다시 확인합니다.");
+        }
+        else if (message.Length == 0 && recovery.Length == 0)
+            message = demo && !Testing ? T("같은 폴더에 모의 엔진이 필요합니다.") :
+                T("서비스와 연결할 수 없습니다. 설치 및 실행 상태를 확인하세요.");
+        return recovery.Length == 0 ? message : message.Length == 0 ? recovery : recovery + "\n" + message;
+    }
+
+    DateTimeOffset? trayRequested;
+    TrayReading TrayHealth(Snapshot s, TrayReading tray, ref NextStep? step)
+    {
+        if (s.Demo || s.AgentOnline)
+        {
+            trayRequested = null;
+            return tray;
+        }
+        var (notice, _, session) = LastFinding(checkService: false);
+        var now = DateTimeOffset.Now;
+        bool needsTray = step?.Key is "tray" or "tray-check";
+        if (notice != null && notice.Checked <= now.ToUnixTimeSeconds() &&
+            (s.LastAgentResponse == null || s.LastAgentResponse.Value.ToUnixTimeSeconds() < notice.Checked) &&
+            notice.Tray(session, now) is [var title, var advice])
+        {
+            string check = T("마지막 점검 {0}", RecoveryStatus.At(DateTimeOffset.FromUnixTimeSeconds(notice.Checked), now));
+            if (needsTray) step = new("tray-rights", title, advice, T("진단 보기"));
+            return new(title, check, Advice: advice);
+        }
+        if (trayRequested is not { } at) return tray;
+        string pending = T("시작 요청됨 · 응답 대기");
+        string detail = T("요청 시각 {0} · 트레이가 새로 실행됐는지는 확인되지 않았습니다. 시작을 반복하지 마세요.", RecoveryStatus.At(at, now));
+        if (needsTray) step = new("tray-check", pending, detail, T("상태 새로 고침"));
+        return new(pending, T("요청 시각 {0}", RecoveryStatus.At(at, now)), Advice: detail);
     }
 }

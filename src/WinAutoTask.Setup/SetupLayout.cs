@@ -103,7 +103,8 @@ public sealed record SetupLayout(string AppDirectory, string DataRoot)
     internal static string? PreviousDataVersion(string name)
     {
         var match = System.Text.RegularExpressions.Regex.Match(name, @"^previous-([0-9A-Za-z.-]+)-\d{8}T\d{6}Z(-\d+)*$");
-        return match.Success ? match.Groups[1].Value : null;
+        var release = match.Groups[1].Value;
+        return release == SetupBackup.UnknownVersion || SetupVersion.ParseMarker(release) != null ? release : null;
     }
 
     /// <summary>Data that changed after a backup, kept before that backup was restored. No setup may match it as a backup.</summary>

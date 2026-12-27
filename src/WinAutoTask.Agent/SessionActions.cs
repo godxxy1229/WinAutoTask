@@ -58,6 +58,7 @@ internal static class SessionActions
     }
     public static bool SameInput(string inputEpoch) =>
         uint.TryParse(inputEpoch, out uint expected) && LastTick() == expected;
+    public static void ResetIdle() => stamp = 0;
     public static Session Read(string? error)
     {
         if (!Available || LastTick() is not uint tick)
@@ -77,43 +78,23 @@ internal static class SessionActions
     }
 
     static readonly SemaphoreSlim inputGate = new(1, 1);
-    static async Task<Result> InputAction(Rule rule, CancellationToken ct)
+    static async Task<Result> InputAction(Rule rule, ActionGuard guard)
     {
         if (!inputGate.Wait(0)) return Result.Skip(Busy);
         try
         {
             var hwnd = GetForegroundWindow();
-            if (hwnd == 0 || IsLocked()) return Result.Skip(Invalid);
-            ct.ThrowIfCancellationRequested();
-            if (rule.Action == ActionKind.Click) return Click(rule, hwnd);
-            if (InputKeys.Sequence(rule.Value) is not { } seq) return Result.Fail(Invalid);
-            for (int n = 0; n < seq.Count; n++)
-            {
-                if (n != 0) await Task.Delay(seq.DelayMs, ct);
-                if (!Available || GetForegroundWindow() != hwnd) return Result.Skip(Invalid);
-                Stack<int> held = [];
-                try
-                {
-                    foreach (int k in seq.Keys)
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        if (!Send(new() { Type = 1, Key = (ushort)k })) return Result.Fail(Permission);
-                        held.Push(k);
-                    }
-                    await Task.Delay(15, ct);
-                }
-                finally
-                {
-                    while (held.TryPop(out int k)) Send(new() { Type = 1, Key = (ushort)k, Flags = 2 });
-                }
-            }
-            return Result.Ok(Done);
+            if (hwnd == 0) return Result.Skip(Invalid);
+            bool SameWindow() => GetForegroundWindow() == hwnd;
+            if (rule.Action == ActionKind.Click) return Click(rule, guard, SameWindow);
+            return await ActionSteps.Keys(guard, rule.Value, SameWindow,
+                (key, up) => Send(new() { Type = 1, Key = (ushort)key, Flags = up ? 2u : 0u }), Task.Delay);
         }
         finally { inputGate.Release(); }
     }
     // The cursor is moved once. If it is anywhere else at the last check, the user may be moving it, so nothing is clicked.
     // The button events carry no coordinates and act at the cursor.
-    static Result Click(Rule rule, nint window)
+    static Result Click(Rule rule, ActionGuard guard, Func<bool> sameWindow)
     {
         if (ClickTarget.Parse(rule.Value) is not { } point || ClickTarget.Survey() is not { } screens) return Result.Skip(Invalid);
         if (ClickTarget.Refusal(point, rule.PhysicalClick, screens) is { } reason)
@@ -121,23 +102,31 @@ internal static class SessionActions
             if (reason == ClickScale) AgentLog.Note("click-held:scale");
             return Result.Skip(reason);
         }
-        if (!ClickTarget.InPixels(() => SetCursorPos(point.X, point.Y) && GetForegroundWindow() == window && Available
-            && GetCursorPos(out var cursor) && cursor == point)) return Result.Skip(Invalid);
-        if (!Send(new() { MouseFlags = 2 })) return Result.Fail(Permission);
-        return Send(new() { MouseFlags = 4 }) ? Result.Ok(Done) : Result.Unknown(AgentMessages.Timeout);
+        return ClickTarget.ClickInPixels(() => ActionSteps.Click(guard, sameWindow,
+            () => SetCursorPos(point.X, point.Y),
+            () => GetCursorPos(out var cursor) && cursor == point,
+            up => Send(new() { MouseFlags = up ? 4u : 2u })));
     }
 
     const uint Synchronize = 0x00100000, QueryLimited = 0x1000, TerminateAccess = 0x0001;
-    const int MaxTargets = 32, CloseWaitMs = 10000, KillWaitMs = 2000;
+    const int MaxTargets = 32;
     [DllImport("kernel32.dll", SetLastError = true)] static extern SafeProcessHandle OpenProcess(uint access, bool inherit, int pid);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool QueryFullProcessImageNameW(SafeProcessHandle h, int flags, char[] buffer, ref int size);
     [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(SafeProcessHandle h, uint milliseconds);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool TerminateProcess(SafeProcessHandle h, uint code);
     // Only one elevation prompt may be pending. A timed-out prompt stays with the user and is never answered here.
     static readonly SemaphoreSlim elevation = new(1, 1);
-    sealed record Target(int Id, SafeProcessHandle Handle, bool CanTerminate)
+    sealed record Target(Process App, SafeProcessHandle Handle, bool CanTerminate) : ActionSteps.IAppTarget, IDisposable
     {
         public bool Exited => Handle.IsClosed || WaitForSingleObject(Handle, 0) == 0;
+        public bool RequestClose()
+        {
+            try { return App.CloseMainWindow(); }
+            catch (InvalidOperationException) { return false; }
+            catch (System.ComponentModel.Win32Exception) { return false; }
+        }
+        public bool Terminate() => CanTerminate && TerminateProcess(Handle, 1);
+        public void Dispose() { Handle.Dispose(); App.Dispose(); }
     }
     static string? ImagePath(SafeProcessHandle handle)
     {
@@ -152,19 +141,17 @@ internal static class SessionActions
         return null;
     }
     // Opens a handle per matching process. The handle keeps the process ID from being reused while we work with it.
-    // Access failures are isolated to that process and reported separately.
-    static List<Target> FindTargets(string file, CancellationToken ct, out bool denied)
+    static List<Target> FindTargets(string file, CancellationToken ct, out string? unresolved)
     {
-        denied = false;
+        unresolved = null;
         List<Target> targets = [];
-        Process[] list;
-        try { list = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(file)); }
-        catch (InvalidOperationException) { return targets; }
+        Process?[] list = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(file));
         try
         {
-            foreach (var proc in list)
+            for (int i = 0; i < list.Length; i++)
             {
                 ct.ThrowIfCancellationRequested();
+                var proc = list[i]!;
                 int pid;
                 try
                 {
@@ -182,22 +169,25 @@ internal static class SessionActions
                 }
                 if (handle.IsInvalid)
                 {
-                    if (Marshal.GetLastPInvokeError() == 5) denied = true;
+                    int error = Marshal.GetLastPInvokeError();
+                    if (error != 87) unresolved = error == 5 ? Permission : Invalid;
                     handle.Dispose();
                     continue;
                 }
                 string? image = ImagePath(handle);
-                if (image == null) { denied |= WaitForSingleObject(handle, 0) != 0; handle.Dispose(); continue; }
-                if (!string.Equals(image, file, StringComparison.OrdinalIgnoreCase) || targets.Count >= MaxTargets) { handle.Dispose(); continue; }
-                targets.Add(new(pid, handle, canTerminate));
+                if (image == null && WaitForSingleObject(handle, 0) != 0) unresolved = Permission;
+                if (!string.Equals(image, file, StringComparison.OrdinalIgnoreCase)) { handle.Dispose(); continue; }
+                if (targets.Count >= MaxTargets) { unresolved = Invalid; handle.Dispose(); continue; }
+                targets.Add(new(proc, handle, canTerminate));
+                list[i] = null; // Target owns both handles until the batch ends.
             }
         }
         catch
         {
-            foreach (var t in targets) t.Handle.Dispose();
+            foreach (var t in targets) t.Dispose();
             throw;
         }
-        finally { foreach (var p in list) p.Dispose(); }
+        finally { foreach (var p in list) p?.Dispose(); }
         return targets;
     }
     static async Task<bool> WaitExit(List<Target> targets, int milliseconds, CancellationToken ct)
@@ -209,30 +199,6 @@ internal static class SessionActions
             await Task.Delay(100, ct);
         }
         return true;
-    }
-    static void RequestClose(Target target)
-    {
-        try
-        {
-            using var proc = Process.GetProcessById(target.Id);
-            proc.CloseMainWindow();
-        }
-        catch (ArgumentException) { }
-        catch (InvalidOperationException) { }
-        catch (System.ComponentModel.Win32Exception) { }
-    }
-    // Returns null when every target has exited and the caller may continue.
-    static async Task<Result?> CloseTargets(Rule r, List<Target> targets, CancellationToken ct)
-    {
-        foreach (var t in targets) RequestClose(t);
-        if (await WaitExit(targets, CloseWaitMs, ct)) return null;
-        ct.ThrowIfCancellationRequested();
-        if (!r.Force || !Available) return Result.Unknown(AgentMessages.Timeout);
-        bool refused = false;
-        foreach (var t in targets.Where(t => !t.Exited))
-            refused |= !t.CanTerminate || !TerminateProcess(t.Handle, 1);
-        if (await WaitExit(targets, KillWaitMs, ct)) return null;
-        return refused ? Result.Fail(Permission) : Result.Unknown(AgentMessages.Timeout);
     }
     // A launch is watched briefly. A stub that hands off to a running instance, a quick tool or a crash at startup ends inside it.
     // The watch returns early on exit and always leaves time to report before the service deadline. Anything that prevents
@@ -268,51 +234,51 @@ internal static class SessionActions
             return AgentMessages.Launch(null, null);
         }
     }
-    static async Task<Result> ApplicationAction(Rule r, DateTimeOffset deadline, CancellationToken ct)
+    static async Task<Result> ApplicationAction(Rule r, ActionGuard guard)
     {
         string file = Path.GetFullPath(r.Value);
         if (!File.Exists(file) || file.StartsWith(AppContext.BaseDirectory, StringComparison.OrdinalIgnoreCase)) return Result.Fail(Missing);
         if (r.Action is ActionKind.CloseApp or ActionKind.RestartApp)
         {
-            var targets = FindTargets(file, ct, out bool denied);
+            var targets = FindTargets(file, guard.Token, out var unresolved);
             try
             {
-                if (targets.Count == 0 && denied) return Result.Skip(Permission);
-                if (targets.Count == 0 && r.Action == ActionKind.CloseApp) return Result.Skip(Missing);
-                if (targets.Count > 0)
-                {
-                    if (!Available) return Result.Skip(Pause);
-                    if (await CloseTargets(r, targets, ct) is { } stopped) return stopped;
-                }
+                if (await ActionSteps.CloseTargets(guard, targets, r.Force, r.Action == ActionKind.RestartApp,
+                    (ms, token) => WaitExit(targets, ms, token), unresolved) is { } stopped) return stopped;
                 if (r.Action == ActionKind.CloseApp) return Result.Ok(Done);
             }
-            finally { foreach (var t in targets) t.Handle.Dispose(); }
+            finally { foreach (var t in targets) t.Dispose(); }
         }
-        ct.ThrowIfCancellationRequested();
-        if (!Available) return Result.Skip(Pause);
-        if (r.Elevated && !elevation.Wait(0)) return Result.Skip(Busy);
+        if (r.Elevated && !elevation.Wait(0)) return guard.Interrupted(Result.Skip(Busy));
         Process? started;
         try
         {
-            started = Process.Start(new ProcessStartInfo(file)
+            var info = new ProcessStartInfo(file)
             {
                 WorkingDirectory = Path.GetDirectoryName(file)!,
                 UseShellExecute = r.Elevated,
                 Verb = r.Elevated ? "runas" : ""
-            });
+            };
+            if (guard.Begin() is { } blocked) return blocked;
+            try { started = Process.Start(info); }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or UnauthorizedAccessException
+                or FileNotFoundException or DirectoryNotFoundException)
+            {
+                guard.Record(false, LaunchUnverified);
+                throw;
+            }
+            guard.Record(true, LaunchUnverified);
         }
         finally { if (r.Elevated) elevation.Release(); }
         // The process object is disposed right after the watch, which also removes its exit wait registration.
         // No process object means ShellExecute handed the request to an existing process.
         using (started)
-            return started == null ? AgentMessages.Launch(null, null) : await WatchLaunch(started, deadline, ct).ConfigureAwait(false);
+            return started == null ? AgentMessages.Launch(null, null) : await WatchLaunch(started, guard.Deadline, guard.Token).ConfigureAwait(false);
     }
-    // deadline is when the report must be ready. ct is cancelled at that time or when the session changes.
-    public static async Task<Result> Execute(Rule r, DateTimeOffset deadline, CancellationToken ct,
-        string inputEpoch, DisplayRequests.PendingOff? off)
+    public static async Task<Result> Execute(Rule r, ActionGuard guard, DisplayRequests.PendingOff? off)
     {
-        ct.ThrowIfCancellationRequested();
-        if (!Available || Validation.Rule(r) != null) return Result.Skip(Invalid);
+        if (guard.Check() is { } stopped) return stopped;
+        if (Validation.Rule(r) != null) return Result.Skip(Invalid);
         switch (r.Action)
         {
             case ActionKind.MonitorOn or ActionKind.MonitorOff:
@@ -320,33 +286,40 @@ internal static class SessionActions
                 bool CanSend()
                 {
                     uint? last = off?.CheckInput == true ? LastTick() : null;
-                    ct.ThrowIfCancellationRequested();
-                    return DateTimeOffset.UtcNow < deadline && (on || off?.CanSend(Uptime, last) == true);
+                    return on || off?.CanSend(Uptime, last) == true;
                 }
-                if (!CanSend()) return Result.Skip(on ? AgentMessages.Timeout : KeepDisplay);
-                // Target repeats the check after its final topology lookup, immediately before SetVCPFeature.
-                return r.Display is { } screen
-                    ? Screens.Target(screen, on, () => Available && CanSend())
-                    : Screens.Request(on);
-            case ActionKind.Keys or ActionKind.Click: return await InputAction(r, ct);
-            case ActionKind.CloseApp or ActionKind.RestartApp or ActionKind.Launch: return await ApplicationAction(r, deadline, ct);
+                if (r.Display is not { } screen) return guard.Begin(CanSend, KeepDisplay) ?? Screens.Request(on);
+                if (!CanSend()) return Result.Skip(KeepDisplay);
+                // Target calls back after the final topology lookup, just before SetVCPFeature.
+                Result? blocked = null;
+                var result = Screens.Target(screen, on, () => (blocked = guard.Begin(CanSend, KeepDisplay)) == null);
+                return blocked ?? result;
+            case ActionKind.Keys or ActionKind.Click: return await InputAction(r, guard);
+            case ActionKind.CloseApp or ActionKind.RestartApp or ActionKind.Launch: return await ApplicationAction(r, guard);
             case ActionKind.Volume:
-                int percent = int.Parse(r.Value);
-                return AgentMessages.Volume(percent, Audio.Set(percent / 100f));
+                return Audio.Set(int.Parse(r.Value), guard);
             case ActionKind.Sound:
+            {
                 if (!File.Exists(r.Value)) return Result.Fail(Missing);
                 // Mute and level are read before playback and never changed. Without an output the WAV is not played.
                 var output = Audio.Read();
                 if (output == null) return AgentMessages.Sound(null);
-                ct.ThrowIfCancellationRequested();
-                using (var player = new SoundPlayer(r.Value))
-                using (ct.Register(player.Stop)) { player.PlaySync(); }
-                ct.ThrowIfCancellationRequested();
+                using var player = new SoundPlayer(r.Value);
+                bool playing = false;
+                using var stop = guard.Token.Register(() => { if (Volatile.Read(ref playing)) player.Stop(); });
+                if (guard.Begin() is { } silent) return silent;
+                Volatile.Write(ref playing, true);
+                try
+                {
+                    guard.Token.ThrowIfCancellationRequested();
+                    player.PlaySync();
+                }
+                finally { Volatile.Write(ref playing, false); }
+                guard.Token.ThrowIfCancellationRequested();
                 return AgentMessages.Sound(output);
+            }
             case ActionKind.LogOff:
-                // Close the interval between the service's idle check and the console action.
-                if (r.Trigger == Trigger.Idle && !SameInput(inputEpoch)) return Result.Skip(Invalid);
-                ct.ThrowIfCancellationRequested();
+                if (guard.Begin() is { } held) return held;
                 return ExitWindowsEx(0, 0) ? Result.Unknown(Submitted) : Result.Fail(Fail);
             default: return Result.Skip(Invalid);
         }

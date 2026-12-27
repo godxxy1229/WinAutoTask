@@ -152,7 +152,7 @@ internal sealed class EditReview : StackPanel
         {
             Preview = EditPreview.Create(current, r, Timing);
             var error = WinAutoTask.Core.Validation.PreviewError(EditMerge.Replace(current.Data, r), current.Data.Settings, current.Data);
-            Reopen = error != null || Preview.Expired || !merge.Deleted &&
+            Reopen = error != null || Preview.Expired || Preview.RecoveryBlocked || !merge.Deleted &&
                 (r.Enabled && !ScheduleChanges.CanQuickEnable(r) || r.Display != null && !DisplayTargets.Approved(current.Data.VerifiedDisplays, r.Display));
             action = r == merge.Current ? T("현재 예약 유지") : Reopen ? T("편집 열기") :
                 merge.Deleted ? T("새 예약 검토") : EditConfirmation.Required(merge.Current, r) ? T("실행 전 확인") :
@@ -174,6 +174,13 @@ internal sealed class EditReview : StackPanel
 internal static class EditConfirmation
 {
     internal static bool Required(Schedule? current, Schedule result) =>
+        ChangedDisplay(current, result) ||
+        NeedsConfirmation(current, result);
+
+    static bool ChangedDisplay(Schedule? current, Schedule result) =>
+        current is { Monitor: true, Enabled: true, Calendar: true } && current != result with { Name = current.Name };
+
+    static bool NeedsConfirmation(Schedule? current, Schedule result) =>
         result.Enabled && (current?.Enabled == false || result.Trigger == WinAutoTask.Core.Trigger.Hotkey &&
             (current == null || current.Trigger != result.Trigger || current.Hotkey != result.Hotkey ||
                 current.Action != result.Action || current.Display != result.Display)) ||
@@ -181,11 +188,18 @@ internal static class EditConfirmation
 
     internal static bool Ask(Window owner, Schedule? current, Schedule result, EditPreview preview, bool deleted)
     {
+        if (preview.RecoveryBlocked)
+        {
+            Dialogs.Info(owner, preview.Text, T("자동 켜기 시각 미확인"));
+            return false;
+        }
+        if (!deleted && !preview.ReviewRecovery && !NeedsConfirmation(current, result)) return true;
         bool enabling = current?.Enabled == false && result.Enabled;
         string title = deleted ? T("꺼진 새 예약 추가") : enabling ? T("예약 켜기 확인") : T("예약 확인");
         string body = result.Name + "\n" + result.When + " · " + EditPreview.ActionText(result) + "\n" + preview.Text;
         if (current?.SkipUntil != null && result.SkipUntil == null) body += "\n" + T("건너뛰기 해제");
-        string label = deleted ? T("삭제된 예약과 별개로 꺼진 새 예약을 추가합니다.") :
+        string label = preview.ReviewRecovery ? T("대상 화면과 변경 후 켜기 시각을 확인했습니다. 필요하면 화면을 직접 켭니다.") :
+            deleted ? T("삭제된 예약과 별개로 꺼진 새 예약을 추가합니다.") :
             enabling ? T("이 동작과 대상, 실행 조건으로 예약을 켭니다.") : T("동작과 대상, 실행 조건을 확인했습니다.");
         var check = new CheckBox { Content = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap } };
         AutomationProperties.SetName(check, label);

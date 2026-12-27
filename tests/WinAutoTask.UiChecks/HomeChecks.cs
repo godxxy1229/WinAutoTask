@@ -88,44 +88,27 @@ partial class Program
         }
     }
 
-    /// <summary>Next steps, overdue pauses, older dates and the count of further runs on synthetic snapshots.</summary>
-    static void CheckHealthNotice(MainWindow w)
+    static void CheckHealthNotice()
     {
-        var now = DateTimeOffset.Now;
+        var now = new DateTimeOffset(new DateTime(2028, 1, 10, 9, 0, 11, DateTimeKind.Local));
         var t = now.ToUnixTimeSeconds();
-        var notice = new HealthNotice(t, RecoveryState.Retrying, 5, t-60, t+3540, 3);
-        var info = w.ModeDetail.Text;
-        var title = w.NextTitle.Text;
-        var detail = w.NextDetail.Text;
-        var tag = w.NextAction.Tag;
-        var caption = w.NextAction.Content;
-        var help = System.Windows.Automation.AutomationProperties.GetHelpText(w.NextAction);
-        try
-        {
-            w.ReadHealth = () => (notice, false, 3);
-            string offline = w.WithHealth("offline");
-            if (!offline.Contains("5") || !offline.EndsWith("offline") || !w.ModeDetail.Text.Contains("13"))
-                throw new Exception("Missed the last recovery or elevated session");
-            w.ReadHealth = () => (notice, true, 4);
-            if (w.WithHealth("online") != "online" || w.ModeDetail.Text.Length > 0)
-                throw new Exception("Stale recovery or wrong session");
-            w.ReadHealth = () => (notice, true, 3);
-            w.NextAction.Tag = "tray";
-            w.ShowTrayHealth(new(new State(),now,now,false,true,false,[],[],"",0,null));
-            if (w.NextAction.Tag as string != "tray-rights" || !w.ModeDetail.Text.Contains("13") ||
-                !korean && Hangul(w.ModeDetail.Text + offline)) throw new Exception("Elevation advice missing");
-        }
-        finally
-        {
-            w.ReadHealth = null;
-            w.ModeDetail.Text = info;
-            w.NextTitle.Text = title;
-            w.NextDetail.Text = detail;
-            w.NextAction.Tag = tag;
-            w.NextAction.Content = caption;
-            System.Windows.Automation.AutomationProperties.SetHelpText(w.NextAction, help);
-        }
-        Console.WriteLine("PASS updated schedule summary, offline recovery and elevated tray guidance");
+        var notice = new HealthNotice(t - 11, RecoveryState.Retrying, 5, t - 1000, t + 3540, 3);
+        string Read(HealthNotice n) => RecoveryStatus.Recovery(n, false, now);
+        string retry = Read(notice);
+        string due = Read(notice with { Next = t - 1 });
+        string ended = Read(notice with { State = RecoveryState.Stopped, Next = 0 });
+        string stale = Read(notice with { Checked = t - 901, State = RecoveryState.Stopped, Next = 0 });
+        string unconfirmed = Read(new(t, RecoveryState.Unconfirmed));
+        if (!retry.Contains(T("서비스 시작 {0}회 실패", 5)) || !retry.Contains("09:59:11") ||
+            !Read(notice with { Checked = t - 900 }).Contains("09:59:11") ||
+            !due.Contains(T("재시도 결과 미확인")) || !Read(notice with { Next = t }).Contains(T("재시도 결과 미확인")) ||
+            !ended.Contains(T("자동 시도 종료")) || !unconfirmed.Contains(T(HealthNotice.ConfirmationWarning)) ||
+            stale.Contains("09:59:11") || !stale.Contains("08:45:10") ||
+            RecoveryStatus.Recovery(notice, true, now).Length > 0 || Read(notice with { Checked = t + 1 }).Contains("09:59:11"))
+            throw new Exception($"Recovery evidence confused: {retry} / {due} / {ended} / {stale} / {unconfirmed}");
+        foreach (var text in new[] { retry, due, stale, unconfirmed })
+            if (text.Contains(T("자동 시도 종료")) || text.Contains(T("관리자 계정으로 Windows 서비스 목록에서 WinAutoTask를 시작하세요.")) ||
+                !korean && Hangul(text)) throw new Exception("Unsafe or untranslated recovery action: " + text);
     }
 
     static void CheckHomeText()
@@ -153,12 +136,13 @@ partial class Program
         Expect(installed with { BeforeInstall = "timed" }, "resume", T("시간제 중지 → 직접 재개할 때까지 중지"), "upgrade from timed pause", "10:00");
         var sync = At(9, ActionKind.SyncTime, 30);
         var display = At(11, ActionKind.MonitorOff);
-        Expect(Make([notice, display], agent: false), "tray", T("다음 알림을 표시할 수 없습니다"), "missing tray before a notice", "10:00 Lobby 10");
-        Expect(Make([display], agent: false), "tray", T("다음 예약을 실행할 수 없습니다"), "missing tray before a display run", "11:00");
-        Expect(Make([sync, notice], agent: false), "tray", T("트레이를 시작하세요"), "an unattended run first", "10:00");
+        string unseen = T("트레이") + " · " + T("첫 응답 미확인");
+        Expect(Make([notice, display], agent: false), "tray", unseen, "missing tray before a notice", "10:00 Lobby 10");
+        Expect(Make([display], agent: false), "tray", unseen, "missing tray before a display run", "11:00");
+        Expect(Make([sync, notice], agent: false), "tray", unseen, "an unattended run first", "10:00");
         Expect(Make([sync, At(18, ActionKind.Shutdown)], agent: false), null, null, "unattended work without a tray");
         Expect(Make([display], agent: false, verified: [device]), null, null, "a verified unattended display");
-        Expect(Make([notice with { Trigger = Trigger.Hotkey, Hotkey = "Ctrl.Alt.M" }], agent: false), "tray", T("트레이를 시작하세요"), "a hotkey");
+        Expect(Make([notice with { Trigger = Trigger.Hotkey, Hotkey = "Ctrl.Alt.M" }], agent: false), "tray", unseen, "a hotkey");
         Expect(Make([notice], locked: true), "locked", null, "a locked PC with a connected tray", "10:00");
         Expect(Make([notice], agent: false, locked: true), "tray", null, "a missing tray with an old lock flag");
         Expect(Make([notice with { Start = notice.Start.AddDays(3) }], locked: true), null, null, "a locked PC with a run days ahead");

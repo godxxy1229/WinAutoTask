@@ -42,6 +42,23 @@ public sealed partial class Coordinator
         idleSample = (session, up - age, true, versioned);
     }
 
+    void UpdateBootRules(Schedule[] before, Schedule[] rules, long committed)
+    {
+        var previous = before.Where(r => r.Enabled && r.Trigger == Trigger.AfterBoot).ToDictionary(r => r.Id);
+        var enabled = rules.Where(r => r.Enabled && r.Trigger == Trigger.AfterBoot).ToDictionary(r => r.Id);
+        afterBoot.RemoveWhere(id => !enabled.TryGetValue(id, out var rule) ||
+            !previous.TryGetValue(id, out var old) || old.Minutes != rule.Minutes);
+        lateBootEdits.RemoveWhere(id => !enabled.ContainsKey(id));
+        foreach (var rule in enabled.Values)
+        {
+            // Unrelated edits must not disarm an already active condition.
+            if (previous.TryGetValue(rule.Id, out var old) &&
+                old with { Name = rule.Name, Revision = rule.Revision } == rule) continue;
+            if (rule.Minutes * 60_000L <= committed) lateBootEdits.Add(rule.Id);
+            else lateBootEdits.Remove(rule.Id);
+        }
+    }
+
     // A condition has no calendar cursor. Build the same durable key for a
     // normal claim, a pause boundary and a retry after a failed write.
     Occurrence? DueCondition(Schedule rule, DateTimeOffset now, long up, Session? session, out string? missed)
@@ -50,8 +67,11 @@ public sealed partial class Coordinator
         long seconds = rule.Minutes * 60L;
         if (rule.Trigger == Trigger.AfterBoot && up >= seconds * 1000 && !afterBoot.Contains(rule.Id))
         {
-            var due = now.AddMilliseconds(seconds * 1000 - up);
-            if (due <= started) missed = ClockGap;
+            long deadline = seconds * 1000;
+            var due = now.AddMilliseconds(deadline - up);
+            if (deadline <= startedUptime) missed = ClockGap;
+            else if (deadline <= resumedUptime) missed = "전체 일시 중지";
+            else if (lateBootEdits.Contains(rule.Id)) missed = "설정 변경 또는 대기";
             return new(rule, due, $"boot/{store.Boot}/{rule.Minutes}");
         }
         // Only a positive unlocked report can arm a rule. Never extrapolate
@@ -59,8 +79,7 @@ public sealed partial class Coordinator
         if (rule.Trigger != Trigger.Idle || session?.IdleSeconds is not long idle || idle < seconds ||
             idleSample is not { } sample || !ReferenceEquals(sample.Source, session))
             return null;
-        string epoch = session.Id + "/" + session.InputEpoch;
-        if (idleEpoch.GetValueOrDefault(rule.Id) == epoch) return null;
+        if (idleEpoch.GetValueOrDefault(rule.Id) == (session.Id, session.InputEpoch)) return null;
 
         // Compare on the boot clock. Conversion to wall time is only for
         // history, exclusions and the ordinary two-second delivery window.
@@ -73,14 +92,14 @@ public sealed partial class Coordinator
         // measured from the positive pulse, even if that pulse was delayed.
         if (missed == null && rule.Power && rule.Warn && !Planner.TooLate(threshold, now))
             threshold = lastAgent.AddSeconds(seconds - idle);
-        return new(rule, threshold, $"idle/{store.Boot}/{epoch}/{seconds}");
+        return new(rule, threshold, $"idle/{store.Boot}/{session.Id}/{session.InputEpoch}/{seconds}");
     }
 
     void MarkCondition(Schedule rule)
     {
         if (rule.Trigger == Trigger.AfterBoot) afterBoot.Add(rule.Id);
         if (rule.Trigger == Trigger.Idle && active is { } session)
-            idleEpoch[rule.Id] = session.Id + "/" + session.InputEpoch;
+            idleEpoch[rule.Id] = (session.Id, session.InputEpoch);
     }
 
     // A stale tray report is evidence for a skip only. Never advance its
@@ -153,6 +172,9 @@ public sealed partial class Coordinator
         void Add(Occurrence o, string? missed = null)
         {
             register |= Registrar.RequiresNextSlot(o.Rule, cursor);
+            // A local time can recur after rollback or a change of zone. A spent
+            // key must not reserve a target against another live occurrence.
+            if (store.HasClaim(o)) { MarkCondition(o.Rule); return; }
             var skip = DateRules.Exclusion(o.Rule, o.Due, zone) ??
                 (blocked ? "전체 일시 중지" : missed) ??
                 (gap || Planner.TooLate(o.Due, now) ? "실행 시각 경과" :
@@ -162,11 +184,20 @@ public sealed partial class Coordinator
             // Even a failed write must not bring back an older screen state after a storage wait.
             SupersedeRecovery(o.Rule);
         }
+        List<Occurrence>? paused = null;
         while (queue.TryPeek(out var o, out var when) && when <= now)
         {
             queue.Dequeue();
-            Add(o);
+            if (State.Paused) (paused ??= []).Add(o);
+            else Add(o);
             Enqueue(o.Rule, when);
+        }
+        if (paused != null)
+        {
+            // Keep the queue's order for simultaneous skips. Persist the
+            // cursor only after the whole batch succeeds.
+            store.ObservePausedSlots(paused, zone);
+            store.FlushPausedSlots(now);
         }
         // Keep polling during negotiation. A rounded handshake pulse is
         // sufficient to retire blocked work, never to start or spend a live slot.
@@ -178,16 +209,33 @@ public sealed partial class Coordinator
 
         if (reportedPowerThrough is { } end && (Planner.TooLate(now, end) || Planner.TooLate(end, now)))
             reportedPowerThrough = null;
-        if (due == null && recovery == null && stillApplies == null) return false;
+        if (due == null && recovery == null && stillApplies == null) return paused != null;
         // Complete only removes dictionary entries. No execution or new delivery during cleanup.
         foreach (var (id, job) in pending)
         {
             if (job.O.Rule.Monitor && FinishedDisplay(job, now) is { } result) Complete(id, result);
             else if (job.Prompt && job.Sent && now >= job.Expires) Complete(id, Result.Skip("경고 확인 만료"));
-            else if (job.O.Rule.Power && job.Work == null && !job.Sent && Planner.TooLate(job.Delivery, now))
+            else if (job.Work == null && !job.Sent && Planner.TooLate(job.Delivery, now))
                 Complete(id, Result.Skip("실행 시각 경과"));
+            else if (job.Work == null && job.Sent && now > job.Expires)
+                Complete(id, Result.Unknown("트레이 응답 없음"));
         }
-        if (due == null) return false;
+        if (due == null) return paused != null;
+        try { ClaimDue(due, now); }
+        catch (Microsoft.Data.Sqlite.SqliteException e) when (e.SqliteErrorCode == 5)
+        {
+            // The unspent set was fixed before the first write. A successful
+            // claim must not undo its peer's collision on the next probe.
+            foreach (var (slot, skip) in due)
+                if (skip == null && slot.Rule.Calendar && slot.Rule.Monitor && Conflicts(slot, due))
+                    (interruptedDisplays ??= []).Add(slot);
+            throw;
+        }
+        return true;
+    }
+
+    void ClaimDue(List<(Occurrence Slot, string? Skip)> due, DateTimeOffset now)
+    {
         foreach (var (slot, skip) in due)
         {
             // A failed write leaves the trigger eligible for the recovery pass. A duplicate
@@ -205,7 +253,6 @@ public sealed partial class Coordinator
             else if (Conflicts(slot, due)) store.Finish(slot, Result.Skip(SlotCollision), now);
             else Start(slot);
         }
-        return true;
     }
 
     bool Conflicts(Occurrence slot, List<(Occurrence Slot, string? Skip)> due)

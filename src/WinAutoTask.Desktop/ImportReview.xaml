@@ -158,6 +158,12 @@
      </StackPanel>
     </Border>
     <TextBlock x:Name="UnattendedNote" Style="{StaticResource Sub}" Margin="0,0,0,8" Visibility="Collapsed"/>
+    <Border x:Name="RecoveryPanel" Background="{DynamicResource Tint}" CornerRadius="8" Padding="14,10" Margin="0,0,0,10" Visibility="Collapsed">
+     <StackPanel>
+      <TextBlock Text="{l:T '다음 화면 켜기'}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+      <TextBlock x:Name="RecoveryText" Margin="0,5,0,0" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+     </StackPanel>
+    </Border>
     <WrapPanel x:Name="Chips" AutomationProperties.Name="{l:T '상태별 보기'}"/>
     <Border x:Name="ErrorBar" Background="{DynamicResource Hint}" CornerRadius="8" Padding="14,10" Margin="0,4,0,8" Visibility="Collapsed">
      <TextBlock x:Name="ErrorText" TextWrapping="Wrap" Foreground="{DynamicResource Alert}" FontWeight="SemiBold" AutomationProperties.LiveSetting="Assertive"/>
@@ -226,7 +232,7 @@
     </WrapPanel>
     <StackPanel VerticalAlignment="Center">
      <TextBlock x:Name="Outcome" TextWrapping="Wrap" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite"/>
-     <TextBlock x:Name="RunNote" Style="{StaticResource Sub}" Margin="0,2,0,0"/>
+     <TextBlock x:Name="RunNote" Style="{StaticResource Sub}" Margin="0,2,0,0" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
      <!-- Replacing deletes or changes local schedules only after this is ticked for the changes shown above. -->
      <CheckBox x:Name="ConfirmReplace" Visibility="Collapsed" Margin="0,8,0,0" Checked="ConfirmChanged" Unchecked="ConfirmChanged">
       <TextBlock x:Name="ConfirmText" TextWrapping="Wrap" FontWeight="SemiBold"/>

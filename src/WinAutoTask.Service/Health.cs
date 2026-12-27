@@ -91,12 +91,14 @@ internal static class Health
 
     public static async Task<int> Check()
     {
-        int code = await CheckOnce();
+        var observation = new HealthObservation();
+        int code = await CheckOnce(observation);
         // Code 4 rejects a caller other than the installed health task.
         if (code != 4) Publish(code);
         // Keep the existing external code for a recovery requiring operator attention.
         if (code == HealthNoticeFile.Unconfirmed) code = 3;
         Measurement.HealthExit(code);
+        observation.Publish();
         return code;
     }
     // Leaves the finding where the tray and the settings window can read it while the service is down. Never changes the result.
@@ -124,7 +126,7 @@ internal static class Health
             AgentLaunch.Find(AgentLaunch.Read(ReadLines(AgentPath)), session, signIn)?.Exit == AgentExit.Elevated ? session : 0;
     }
 
-    static async Task<int> CheckOnce()
+    static async Task<int> CheckOnce(HealthObservation observation)
     {
         using (var id = WindowsIdentity.GetCurrent())
             if (!id.IsSystem) return 4;
@@ -139,33 +141,62 @@ internal static class Health
         {
             // Stopping, paused or starting: an operator, the installer or SCM owns the transition.
             // Stopped: the same, unless this check requested the stop and its restart is still pending.
-            if (control.Status == ServiceControllerStatus.Stopped) return FinishRestart(control);
+            if (control.Status == ServiceControllerStatus.Stopped) return FinishRestart(control, observation);
             if (control.Status != ServiceControllerStatus.Running) return 0;
         }
         catch (InvalidOperationException) { return 1; }
         DropPending("service is running");
         int pid = Transport.ServicePid();
         if (pid <= 0 || !Directory.Exists(Root)) return 1;
-        var checkpoint = Path.Combine(Root, "health.txt");
+        return await Probe(pid, Path.Combine(Root, "health.txt"), observation,
+            timing => Transport.Call(new(Operation.Health), false, 4500, default, timing), EnsureAgent,
+            (now, first) => Recover(control, pid, now, first, observation));
+    }
+
+    internal static async Task<int> Probe(int pid, string checkpoint, HealthObservation observation,
+        Func<CallTiming, Task<Response>> call, System.Action ensureAgent, Func<long, bool, int> recover)
+    {
+        var timing = observation.Timing;
+        timing.Begin = Stopwatch.GetTimestamp();
         try
         {
-            var response = await Transport.Call(new(Operation.Health), false, 4500);
+            var response = await call(timing);
+            timing.End = Stopwatch.GetTimestamp();
+            observation.At = Now;
+            observation.Stage = CallStage.Read;
+            observation.Result = response.Error == null ? ProbeResult.Reply : ProbeResult.ErrorReply;
             try { if (File.Exists(checkpoint)) File.Delete(checkpoint); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return 2; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                observation.CheckpointError = true;
+                return 2;
+            }
             // A storage fault answers the pipe. A restart would not repair it, so the service handles it itself.
             if (response.Error != null) return 2;
-            EnsureAgent();
+            ensureAgent();
             return 0;
         }
-        catch (Exception)
+        catch (Exception error)
         {
+            timing.End = Stopwatch.GetTimestamp();
             long now = Now;
             int failures = HealthPolicy.NextFailures(ReadText(checkpoint), pid, now);
-            try { File.WriteAllText(checkpoint, HealthPolicy.Checkpoint(pid, failures, now)); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return 2; }
-            if (failures < HealthPolicy.FailuresBeforeRestart) return 1;
-            try { return Recover(control, pid, now, failures == HealthPolicy.FailuresBeforeRestart); }
-            catch (Exception e) when (IsRecoveryError(e)) { return RecoveryError(e); }
+            observation.At = now;
+            observation.Failures = failures;
+            try
+            {
+                try { File.WriteAllText(checkpoint, HealthPolicy.Checkpoint(pid, failures, now)); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    observation.CheckpointError = true;
+                    return 2;
+                }
+                if (failures < HealthPolicy.FailuresBeforeRestart) return 1;
+                observation.Stages |= RecoveryStage.Entered;
+                try { return recover(now, failures == HealthPolicy.FailuresBeforeRestart); }
+                catch (Exception e) when (IsRecoveryError(e)) { return RecoveryError(e); }
+            }
+            finally { observation.Fault(error); }
         }
     }
     static bool IsRecoveryError(Exception e) =>
@@ -177,7 +208,7 @@ internal static class Health
         return 1;
     }
 
-    static int Recover(ServiceController control, int pid, long now, bool first)
+    static int Recover(ServiceController control, int pid, long now, bool first, HealthObservation observation)
     {
         Audit.Open(Root);
         if (InMaintenance()) return 0;
@@ -221,10 +252,13 @@ internal static class Health
         int refused = 0;
         try
         {
+            observation.Stages |= RecoveryStage.Stop;
             control.Stop(false);
+            observation.Stages |= RecoveryStage.StopReturned;
         }
         catch (InvalidOperationException e)
         {
+            observation.Stages |= RecoveryStage.StopRefused;
             refused = ErrorCode(e);
             if (refused == 0) refused = -1;
             control.Refresh();
@@ -235,7 +269,7 @@ internal static class Health
                 return 1;
             }
         }
-        if (refused == 0 && ConfirmStop(control, pending, pid) is int failure) return failure;
+        if (refused == 0 && ConfirmStop(control, pending, pid, observation) is int failure) return failure;
         Audit.Log("Health: service unresponsive. Graceful restart requested.");
         bool exited = process.WaitForExit(refused == 0 ? 15000 : 2000);
         if (!exited)
@@ -245,12 +279,17 @@ internal static class Health
                 (control.Status == ServiceControllerStatus.Running || refused == 0 && control.Status == ServiceControllerStatus.StopPending))
             {
                 Audit.Log("Health: graceful stop timed out. Ending process.");
-                try { process.Kill(false); }
+                try
+                {
+                    observation.Stages |= RecoveryStage.Force;
+                    process.Kill(false);
+                    observation.Stages |= RecoveryStage.ForceReturned;
+                }
                 catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
                 {
                     if (refused != 0) return 1;
                 }
-                if (refused != 0 && ConfirmStop(control, pending, pid) is int forcedFailure) return forcedFailure;
+                if (refused != 0 && ConfirmStop(control, pending, pid, observation) is int forcedFailure) return forcedFailure;
                 exited = process.WaitForExit(10000);
             }
             if (!exited)
@@ -267,12 +306,13 @@ internal static class Health
         catch (System.ServiceProcess.TimeoutException) { }
         control.Refresh();
         if (control.Status != ServiceControllerStatus.Stopped) return 1;
-        return InMaintenance() ? DropPending("maintenance") : FinishRestart(control);
+        observation.Stages |= RecoveryStage.Stopped;
+        return InMaintenance() ? DropPending("maintenance") : FinishRestart(control, observation);
     }
 
     // Called only after an accepted STOP or a successful forced end. Publication
     // errors must never fall through to the refused-STOP path.
-    static int? ConfirmStop(ServiceController control, PendingRestart pending, int pid) =>
+    static int? ConfirmStop(ServiceController control, PendingRestart pending, int pid, HealthObservation observation) =>
         ConfirmStop(Restart, pending, () =>
         {
             control.Refresh();
@@ -289,18 +329,24 @@ internal static class Health
             if (control.Status is ServiceControllerStatus.Running or ServiceControllerStatus.StopPending)
                 throw new InvalidOperationException("Service process identity unavailable.");
             return control.Status == ServiceControllerStatus.Stopped;
-        }, RecoveryEvent);
+        }, RecoveryEvent, observation);
 
-    internal static int? ConfirmStop(HealthRestartFiles files, PendingRestart pending, Func<bool> stillOwned, Action<string> alert)
+    internal static int? ConfirmStop(HealthRestartFiles files, PendingRestart pending, Func<bool> stillOwned, Action<string> alert,
+        HealthObservation? observation = null)
     {
         try
         {
-            if (files.Confirm(pending, stillOwned)) return null;
+            if (files.Confirm(pending, stillOwned))
+            {
+                if (observation != null) observation.Stages |= RecoveryStage.Confirmed;
+                return null;
+            }
             Audit.Log("Health: stop confirmation superseded. No action.");
             return 1;
         }
         catch (Exception e) when (IsRecoveryError(e))
         {
+            if (observation != null) observation.Stages |= RecoveryStage.ConfirmationError;
             Audit.Log("Health: stop accepted but restart confirmation could not be published. " + e.GetType().Name);
             try { files.LostConfirmation(pending); }
             catch (Exception write) when (IsRecoveryError(write)) { Audit.Log("Health: confirmation warning unavailable."); }
@@ -311,7 +357,7 @@ internal static class Health
     }
 
     // Starts the stopped service only when the last stop was requested by this check and nothing has changed since.
-    static int FinishRestart(ServiceController control)
+    static int FinishRestart(ServiceController control, HealthObservation observation)
     {
         if (!File.Exists(PendingPath)) return 0;
         try
@@ -341,12 +387,12 @@ internal static class Health
             }
             // Maintenance can begin while this run is under way.
             if (InMaintenance()) return DropPending("maintenance");
-            return StartPending(control, pending!, retry);
+            return StartPending(control, pending!, retry, observation);
         }
         catch (Exception e) when (IsRecoveryError(e)) { return RecoveryError(e); }
     }
 
-    static int StartPending(ServiceController control, PendingRestart pending, SlowRetry? retry)
+    static int StartPending(ServiceController control, PendingRestart pending, SlowRetry? retry, HealthObservation observation)
     {
         // Recheck after staging, then replace just before SCM. A blocked write
         // costs no attempt, but a start that ends this process still counts.
@@ -356,10 +402,16 @@ internal static class Health
             return !InMaintenance() && control.Status == ServiceControllerStatus.Stopped &&
                 (int)control.StartType == pending.StartMode && (retry == null || HourlyRecovery());
         })) return Restart.Current() == pending ? DropPending("service state changed") : 1;
+        observation.Stages |= RecoveryStage.Charged;
         try
         {
+            observation.StartedAt = Now;
+            observation.Stages |= RecoveryStage.Start;
             control.Start();
+            observation.Stages |= RecoveryStage.StartReturned;
             control.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(30));
+            observation.RunningAt = Now;
+            observation.Stages |= RecoveryStage.Running;
             Restart.Started();
             Audit.Log("Health: service restarted.");
             return 1;

@@ -8,6 +8,7 @@ public readonly record struct DisplayOnPlan(DateTimeOffset? Automatic, bool Hotk
 {
     /// <summary>A future on slot exists, but the off condition could be met after it.</summary>
     public bool OrderUnknown { get; init; }
+    public bool Incomplete { get; init; }
 
     // For a conditional off, the search starts at the preview boundary only to exclude expired on slots.
     // It cannot establish that any of the remaining slots follow the off event.
@@ -15,6 +16,7 @@ public readonly record struct DisplayOnPlan(DateTimeOffset? Automatic, bool Hotk
         Snapshot? view = null)
     {
         DateTimeOffset? next = null;
+        bool incomplete = Planner.Incomplete(view, off);
         bool hotkey = false, boot = false, idle = false, disabled = false;
         foreach (var on in rules)
         {
@@ -22,6 +24,7 @@ public readonly record struct DisplayOnPlan(DateTimeOffset? Automatic, bool Hotk
             if (on.Id == off.Id || on.Action != ActionKind.MonitorOn || on.Display != off.Display) continue;
             if (on.Calendar)
             {
+                if (on.Enabled && Planner.Incomplete(view, on)) { incomplete = true; continue; }
                 var slot = Planner.Available(view, on, after, zone).FirstOrDefault();
                 if (slot.Rule == null) continue;
                 if (!on.Enabled) disabled = true;
@@ -34,8 +37,8 @@ public readonly record struct DisplayOnPlan(DateTimeOffset? Automatic, bool Hotk
                 idle |= on.Trigger == Trigger.Idle;
             }
         }
-        return new(off.Calendar ? next : null, hotkey, boot, idle, disabled && next == null)
-            { OrderUnknown = !off.Calendar && next != null };
+        return new(off.Calendar && !incomplete ? next : null, hotkey, boot, idle, !incomplete && disabled && next == null)
+            { OrderUnknown = !incomplete && !off.Calendar && next != null, Incomplete = incomplete };
     }
 }
 
@@ -74,7 +77,9 @@ public sealed record DisplayReadiness(ScreenCheck Screen, bool Unattended, bool 
         DisplayOnPlan? plan = null;
         if (rule.Enabled && rule.Action == ActionKind.MonitorOff)
         {
-            if (!rule.Calendar) plan = DisplayOnPlan.After(rule, now, all, zone, view);
+            if (view != null) now = ResumePreview.CalendarAfter(view.Data, now, view.Started.AddSeconds(view.Data.Settings.StartWait));
+            if (Planner.Incomplete(view, rule)) plan = new DisplayOnPlan { Incomplete = true };
+            else if (!rule.Calendar) plan = DisplayOnPlan.After(rule, now, all, zone, view);
             else if (Planner.Available(view, rule, now, zone).Cast<Occurrence?>().FirstOrDefault() is { } off)
                 plan = DisplayOnPlan.After(rule, off.Due, all, zone, view);
         }

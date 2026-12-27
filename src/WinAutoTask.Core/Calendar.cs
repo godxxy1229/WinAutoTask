@@ -99,15 +99,41 @@ public static class Planner
     public static uint IdleDelta(uint now, uint input) => unchecked(now - input);
 
     internal const string DisplayGroup = "display";
+    static bool ProgramTarget(Schedule rule) =>
+        rule.Action is ActionKind.CloseApp or ActionKind.Launch or ActionKind.RestartApp;
+
     public static string? ConflictGroup(Schedule r) =>
         r.Monitor ? DisplayGroup : r.Power ? "power" :
-        r.Action is ActionKind.CloseApp or ActionKind.Launch or ActionKind.RestartApp ? "app:" + r.Value.ToUpperInvariant() :
+        ProgramTarget(r) ? "app:" + r.Value.ToUpperInvariant() :
         r.Action == ActionKind.Volume ? "volume" : null;
 
-    // True when both schedules act on the same thing. Monitor schedules for two different screens do not.
-    public static bool SameTarget(Schedule a, Schedule b) =>
-        a.Monitor && b.Monitor ? DisplayTargets.Overlap(a.Display, b.Display)
-            : ConflictGroup(a) is { } group && group == ConflictGroup(b);
+    // This runs for each pair in a simultaneous batch. Avoid allocating two
+    // upper-case strings plus two prefixed keys for every comparison.
+    public static bool SameTarget(Schedule a, Schedule b)
+    {
+        if (a.Monitor) return b.Monitor && DisplayTargets.Overlap(a.Display, b.Display);
+        if (a.Power) return b.Power;
+        if (a.Action == ActionKind.Volume) return b.Action == ActionKind.Volume;
+        return ProgramTarget(a) && ProgramTarget(b) && SameProgram(a.Value, b.Value);
+    }
+
+    static bool SameProgram(string first, string second)
+    {
+        if (first == second) return true;
+        if (System.Text.Ascii.IsValid(first) && System.Text.Ascii.IsValid(second))
+            return System.Text.Ascii.EqualsIgnoreCase(first, second);
+        // Preserve the exact invariant upper-case grouping for non-ASCII
+        // paths as well. Valid schedule values contain at most 512 UTF-16 units.
+        if (first.Length <= 512 && second.Length <= 512)
+        {
+            Span<char> a = stackalloc char[first.Length];
+            Span<char> b = stackalloc char[second.Length];
+            int la = first.AsSpan().ToUpperInvariant(a);
+            int lb = second.AsSpan().ToUpperInvariant(b);
+            if (la >= 0 && lb >= 0) return a[..la].SequenceEqual(b[..lb]);
+        }
+        return first.ToUpperInvariant() == second.ToUpperInvariant();
+    }
 
     public static bool Overlap(Schedule a, Schedule b) => Overlap(a, b, null, null);
 

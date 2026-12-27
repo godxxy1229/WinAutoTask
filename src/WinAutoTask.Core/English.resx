@@ -277,6 +277,7 @@
   <data name="설정 변경 또는 대기" xml:space="preserve"><value>Modified or waiting</value></data>
   <data name="설정 열기" xml:space="preserve"><value>Open settings</value></data>
   <data name="설정 용량 초과" xml:space="preserve"><value>Configuration is too large.</value></data>
+  <data name="적용 후 예약 용량이 한도를 {0}자 초과합니다. 예약 끄기를 먼저 저장한 뒤 다른 내용을 변경하세요." xml:space="preserve"><value>The schedule limit would be exceeded by {0} characters. Turn the schedules off and save before making other changes.</value></data>
   <data name="설정 저장" xml:space="preserve"><value>Save settings</value></data>
   <data name="설정 화면을 열지 못했습니다." xml:space="preserve"><value>Could not open the settings window.</value></data>
   <data name="설정도 적용 · 시작 대기 {0}초, 더블클릭 {1}, 사전 알림 {2}, 한영 제외 {3}" xml:space="preserve"><value>Also apply settings · start delay {0} s, double-click {1}, early notice {2}, ignore Korean/English key {3}</value></data>
@@ -1300,4 +1301,155 @@
   <data name="저장 결과를 기다리는 중입니다. 직접 재개할 때까지 모든 예약을 중지합니다." xml:space="preserve"><value>A save is still pending. Pause all schedules until you resume manually.</value></data>
   <data name="Windows 서비스 연결됨  ·  트레이 {0}" xml:space="preserve"><value>Windows service connected  ·  Tray {0}</value></data>
   <data name="운영자만 장비 승인 상태를 확인할 수 있음" xml:space="preserve"><value>Only operators can check display approval</value></data>
+  <data name="런타임 위치 확인 불가" xml:space="preserve"><value>Runtime location unknown</value></data>
+  <data name="주요 런타임 파일 압축 확인 불가" xml:space="preserve"><value>Could not verify compression of key runtime files</value></data>
+  <data name="주요 런타임 파일 압축 상태 다름" xml:space="preserve"><value>Key runtime files use different compression modes</value></data>
+  <data name="주요 런타임 파일 압축 안 함" xml:space="preserve"><value>Key runtime files are uncompressed</value></data>
+  <data name="주요 런타임 파일 {0}" xml:space="preserve"><value>Key runtime files use {0}</value></data>
+  <data name="지난 자동 점검 기록" xml:space="preserve"><value>Past automatic health checks</value></data>
+  <data name="점검 기록 확인 중" xml:space="preserve"><value>Reading health check history</value></data>
+  <data name="확인할 수 있는 최근 장애 기록이 없습니다. 기록이 없는 동안에도 문제가 있었을 수 있습니다." xml:space="preserve"><value>No recent failure record is available. Some incidents may have gone unrecorded.</value></data>
+  <data name="작업 중단 · 대상 전달 미확인" xml:space="preserve"><value>Action interrupted · Delivery to the target unconfirmed</value></data>
+  <data name="입력 중단 · 전송 범위 미확인 · 처리 내역 확인 필요" xml:space="preserve"><value>Input interrupted · Check which entries were processed before sending more</value></data>
+  <data name="종료 요청 중단 · 대상 프로그램 상태 확인 필요" xml:space="preserve"><value>Close requests interrupted · Check the affected apps</value></data>
+  <data name="기존 앱 종료 확인 · 재실행 여부 확인 필요" xml:space="preserve"><value>Previous app exited · Check whether it restarted</value></data>
+  <data name="기존 앱 종료 확인 · 재실행 승인 취소" xml:space="preserve"><value>Previous app exited · Relaunch approval canceled</value></data>
+  <data name="과거 점검 기록 · 서로 다른 장애의 기록이 섞이거나 일부가 빠질 수 있습니다. 현재 상태는 별도로 확인하세요." xml:space="preserve"><value>Past health checks · Records may be incomplete or come from different incidents. Check the current status separately.</value></data>
+  <data name="처음 저장된 응답 · 오류 없음" xml:space="preserve"><value>First recorded response · No error</value></data>
+  <data name="처음 저장된 응답 · 오류 있음" xml:space="preserve"><value>First recorded response · Error reported</value></data>
+  <data name="처음 저장된 오류 없는 응답" xml:space="preserve"><value>First recorded response without an error</value></data>
+  <data name="전체 {0} ms" xml:space="preserve"><value>Total {0} ms</value></data>
+  <data name="연결 {0} ms" xml:space="preserve"><value>Connect {0} ms</value></data>
+  <data name="검증 {0} ms" xml:space="preserve"><value>Verify {0} ms</value></data>
+  <data name="쓰기 {0} ms" xml:space="preserve"><value>Write {0} ms</value></data>
+  <data name="읽기 {0} ms" xml:space="preserve"><value>Read {0} ms</value></data>
+  <data name="연결 단계" xml:space="preserve"><value>Connecting</value></data>
+  <data name="검증 단계" xml:space="preserve"><value>Verifying the service</value></data>
+  <data name="쓰기 단계" xml:space="preserve"><value>Writing the request</value></data>
+  <data name="읽기 단계" xml:space="preserve"><value>Reading the response</value></data>
+  <data name="단계 미확인" xml:space="preserve"><value>Stage unknown</value></data>
+  <data name="시간 초과" xml:space="preserve"><value>Timed out</value></data>
+  <data name="메시지 형식 오류" xml:space="preserve"><value>Invalid message format</value></data>
+  <data name="입출력 오류" xml:space="preserve"><value>I/O error</value></data>
+  <data name="원인 미확인" xml:space="preserve"><value>Cause unknown</value></data>
+  <data name="실패 계산값 {0}" xml:space="preserve"><value>Calculated failure count {0}</value></data>
+  <data name="횟수 저장 오류" xml:space="preserve"><value>Error saving failure count</value></data>
+  <data name="횟수 저장 오류 없음" xml:space="preserve"><value>No error saving failure count</value></data>
+  <data name="횟수 삭제 오류" xml:space="preserve"><value>Error clearing failure count</value></data>
+  <data name="횟수 삭제 오류 없음" xml:space="preserve"><value>No error clearing failure count</value></data>
+  <data name="이전 요청의 시작 시도" xml:space="preserve"><value>Start attempt for an earlier request</value></data>
+  <data name="복구 판단 진입 · 실패 계산값 {0}" xml:space="preserve"><value>Recovery evaluated · Calculated failure count {0}</value></data>
+  <data name="복구 판단 미진입" xml:space="preserve"><value>Recovery evaluation skipped</value></data>
+  <data name="STOP 호출 미확인" xml:space="preserve"><value>STOP call unconfirmed</value></data>
+  <data name="STOP 정상 반환" xml:space="preserve"><value>STOP returned successfully</value></data>
+  <data name="STOP 호출 예외" xml:space="preserve"><value>STOP raised an exception</value></data>
+  <data name="STOP 반환 미확인" xml:space="preserve"><value>STOP return unconfirmed</value></data>
+  <data name="강제 종료 호출 반환" xml:space="preserve"><value>Forced termination call returned</value></data>
+  <data name="강제 종료 반환 미확인" xml:space="preserve"><value>Forced termination call return unconfirmed</value></data>
+  <data name="중지 확인 기록 저장" xml:space="preserve"><value>Stop confirmation saved</value></data>
+  <data name="중지 확인 기록 저장 오류" xml:space="preserve"><value>Error saving stop confirmation</value></data>
+  <data name="중지 확인 기록 미확인" xml:space="preserve"><value>Stop confirmation record unverified</value></data>
+  <data name="Windows 서비스 중지 확인" xml:space="preserve"><value>Windows reported the service stopped</value></data>
+  <data name="시작 횟수 반영" xml:space="preserve"><value>Start attempt counted</value></data>
+  <data name="시작 호출 {0}" xml:space="preserve"><value>Start called at {0}</value></data>
+  <data name="시작 호출 반환" xml:space="preserve"><value>Start call returned</value></data>
+  <data name="시작 반환 미확인" xml:space="preserve"><value>Start call return unconfirmed</value></data>
+  <data name="서비스 실행 확인 {0}" xml:space="preserve"><value>Service running at {0}</value></data>
+  <data name="서비스 실행 미확인" xml:space="preserve"><value>Service start unconfirmed</value></data>
+  <data name="설치 전 실행 중이던 WinAutoTask 서비스가 중지되었습니다. 관리자가 중지 의도와 시작 유형을 확인한 뒤 필요할 때만 서비스를 시작하세요. 자동화는 별도로 재개하세요." xml:space="preserve"><value>WinAutoTask was running before setup and is now stopped. Ask an administrator to check the stop intent and startup type before starting the service if needed. Resume automation separately.</value></data>
+  <data name="WinAutoTask 서비스의 기존 중지 상태 또는 사용 안 함 설정을 유지했습니다." xml:space="preserve"><value>Setup kept the WinAutoTask service stopped or disabled as before.</value></data>
+  <data name="복구 사본 확인 필요" xml:space="preserve"><value>Review recovery copies</value></data>
+  <data name="{0}부터 트레이의 중지 확인을 기다리고 있습니다. 확인 후 나머지 재개 조건을 다시 점검합니다." xml:space="preserve"><value>Waiting since {0} for the tray to acknowledge this pause. The other conditions for resuming will then be checked again.</value></data>
+  <data name="{0}에 재개할 예정이었습니다. 중지가 계속되면 진단에서 서비스 상태를 확인하세요." xml:space="preserve"><value>Resume was scheduled for {0}. If automation stays paused, check the service in Diagnostics.</value></data>
+  <data name="{0}에 재개할 예정이었지만 작업 취소가 확인되지 않았습니다. 실행 기록에서 이전 작업의 결과를 확인하세요." xml:space="preserve"><value>Resume was scheduled for {0}, but cancellation is unconfirmed. Check the previous task in History.</value></data>
+  <data name="{0}에 재개할 예정이었지만 Windows 예약을 확인하지 못했습니다. 설정에서 ‘Windows 예약 다시 대조’를 선택하세요." xml:space="preserve"><value>Resume was scheduled for {0}, but Windows tasks could not be verified. Select ‘Recheck Windows tasks’ in Settings.</value></data>
+  <data name="관리자에게 중지 의도와 서비스 상태 확인을 요청하세요." xml:space="preserve"><value>Ask an administrator to check the service status and whether the stop was intentional.</value></data>
+  <data name="관리자에게 현재 계정을 WinAutoTask Operators 그룹에 직접 추가해 달라고 요청한 뒤 상태를 새로 고치세요." xml:space="preserve"><value>Ask an administrator to add this account directly to WinAutoTask Operators, then refresh the status.</value></data>
+  <data name="로그인 상태를 확인하고 트레이가 실행 중이 아닐 때만 시작하세요." xml:space="preserve"><value>Check who is signed in. Start the tray only if it is not already running.</value></data>
+  <data name="마지막 상태 조회 {0}" xml:space="preserve"><value>Last successful status check {0}</value></data>
+  <data name="마지막 점검 {0}" xml:space="preserve"><value>Last health check {0}</value></data>
+  <data name="모의 모드 · 설치 안내" xml:space="preserve"><value>Demo mode · Setup help</value></data>
+  <data name="무인 승인 확인 필요" xml:space="preserve"><value>Check unattended access</value></data>
+  <data name="상태 새로 고침" xml:space="preserve"><value>Refresh status</value></data>
+  <data name="서비스 시작 {0}회 실패" xml:space="preserve"><value>Failed service starts: {0}</value></data>
+  <data name="서비스 시작 후 응답 기록 없음" xml:space="preserve"><value>No response recorded since service startup</value></data>
+  <data name="서비스 응답" xml:space="preserve"><value>Service response</value></data>
+  <data name="서비스가 요청을 거부했습니다. 앱과 서비스 버전을 확인하고 상태를 새로 고치세요." xml:space="preserve"><value>The service rejected the request. Check the app and service versions, then refresh the status.</value></data>
+  <data name="시작 요청됨 · 응답 대기" xml:space="preserve"><value>Start requested · Awaiting response</value></data>
+  <data name="연결됨 · PC 잠김" xml:space="preserve"><value>Connected · PC locked</value></data>
+  <data name="오류 응답" xml:space="preserve"><value>Error response</value></data>
+  <data name="요청 시각 {0} · 트레이가 새로 실행됐는지는 확인되지 않았습니다. 시작을 반복하지 마세요." xml:space="preserve"><value>Requested at {0}. A new tray instance has not been confirmed. Do not start it again.</value></data>
+  <data name="응답 {0}" xml:space="preserve"><value>Reply received {0}</value></data>
+  <data name="응답 미확인" xml:space="preserve"><value>Response unconfirmed</value></data>
+  <data name="응답 시각 미확인" xml:space="preserve"><value>Response time unknown</value></data>
+  <data name="응답 지연" xml:space="preserve"><value>Response delayed</value></data>
+  <data name="응답에서 최신 상태를 읽지 못했습니다." xml:space="preserve"><value>The reply did not provide a readable status.</value></data>
+  <data name="응답이 없어도 트레이가 실행 중일 수 있습니다. 이 로그인에서 트레이가 없는 것을 확인했을 때만 시작하세요." xml:space="preserve"><value>The tray may still be running. Start it only if you have confirmed it is missing from this session.</value></data>
+  <data name="의도한 중지인지 먼저 확인하세요. 운영이 필요하면 관리자에게 복구를 요청하세요." xml:space="preserve"><value>Check whether the stop was intentional. If the service is needed, ask an administrator to restore it.</value></data>
+  <data name="의도한 중지인지 확인하고 다음 점검 결과를 기다리세요." xml:space="preserve"><value>Check whether the stop was intentional and wait for the next health check.</value></data>
+  <data name="이 상태가 계속되면 건너뜁니다." xml:space="preserve"><value>This run will be skipped if the condition persists.</value></data>
+  <data name="잠금 해제 필요" xml:space="preserve"><value>Unlock required</value></data>
+  <data name="재시도 결과 미확인" xml:space="preserve"><value>Retry result unknown</value></data>
+  <data name="점검 기록이 오래되었습니다. 관리자에게 서비스와 자동 점검 상태 확인을 요청하세요." xml:space="preserve"><value>The last health check is out of date. Ask an administrator to check the service and automatic health checks.</value></data>
+  <data name="점검 시각 미확인 · 관리자에게 서비스 상태 확인을 요청하세요." xml:space="preserve"><value>Health check time unknown. Ask an administrator to check the service.</value></data>
+  <data name="직접 재개 검토" xml:space="preserve"><value>Review manual resume</value></data>
+  <data name="첫 응답 미확인" xml:space="preserve"><value>No first response yet</value></data>
+  <data name="최신 상태 조회 필요" xml:space="preserve"><value>Awaiting a fresh status check</value></data>
+  <data name="트레이 연결과 이번 중지 확인은 별개입니다." xml:space="preserve"><value>The tray must acknowledge this pause even after it connects.</value></data>
+  <data name="트레이 응답" xml:space="preserve"><value>Tray response</value></data>
+  <data name="트레이 응답 필요" xml:space="preserve"><value>Tray response needed</value></data>
+  <data name="트레이 중지 확인 대기" xml:space="preserve"><value>Waiting for the tray to confirm the pause</value></data>
+  <data name="트레이가 실행 중일 수 있습니다. 시작을 반복하지 말고 새 응답을 확인하세요." xml:space="preserve"><value>The tray may still be running. Wait for a new response before trying to start it again.</value></data>
+  <data name="현재 미확인" xml:space="preserve"><value>Current status unknown</value></data>
+  <data name="실행 중 · 응답 없음" xml:space="preserve"><value>Running · no reply</value></data>
+  <data name="Windows 예약 다시 대조" xml:space="preserve"><value>Recheck Windows tasks</value></data>
+  <data name="일부 실행" xml:space="preserve"><value>Partly executed</value></data>
+  <data name="대상 전달 미확인" xml:space="preserve"><value>Delivery unconfirmed</value></data>
+  <data name="재실행 승인 취소 · 기존 앱 상태 확인" xml:space="preserve"><value>Relaunch approval canceled · Check the original app</value></data>
+  <data name="입력 중단 · 전송 범위 미확인" xml:space="preserve"><value>Input interrupted · Amount sent unknown</value></data>
+  <data name="원래 창과 처리 내역을 대조하세요. 일부 입력이 반영됐을 수 있으니 같은 작업을 반복하지 마세요." xml:space="preserve"><value>Check the original window and its activity history. Some input may have taken effect. Do not repeat the operation.</value></data>
+  <data name="안내 화면과 프로그램 실행 여부를 확인하세요. 실행 중이거나 승인 창이 남아 있으면 다시 시작하지 마세요." xml:space="preserve"><value>Check the display and whether the app is running. Do not restart it if it is running or an approval prompt is still open.</value></data>
+  <data name="일부 프로그램만 종료됐을 수 있습니다. 남아 있는 창과 저장하지 않은 작업을 확인하세요." xml:space="preserve"><value>Some apps may still be running. Check open windows and unsaved work.</value></data>
+  <data name="다시 요청하기 전에 현재 로그인 상태를 확인하세요." xml:space="preserve"><value>Check the current sign-in status before trying again.</value></data>
+  <data name="중지 중 지난 예약 불확실 · 시각과 예약 확인 필요" xml:space="preserve"><value>Uncertain missed schedules during pause · Check the clock and schedules</value></data>
+  <data name="요청 시각 {0}" xml:space="preserve"><value>Requested at {0}</value></data>
+  <data name="트레이가 응답해도 중지는 유지됩니다. 중지한 이유와 켜진 예약을 먼저 확인하세요." xml:space="preserve"><value>Automation stays paused when the tray responds. Check why it was paused and review the enabled schedules first.</value></data>
+  <data name="복구 사본 확인 필요 · 백업을 복원하고 자동화를 중지했습니다. 별도로 보관한 사본과 예약을 확인한 뒤 재개하세요." xml:space="preserve"><value>Review recovery copies · The backup was restored and automation is paused. Check the retained copies and schedules before resuming.</value></data>
+  <data name="복구 사본 확인 필요 · 복원 전 실행 기록을 확인할 수 없어 예약을 모두 껐습니다. 보관한 사본과 중복 실행 위험이 있는 시각을 확인한 뒤 필요한 예약만 켜세요." xml:space="preserve"><value>Review recovery copies · All schedules were switched off because runs before the restore could not be verified. Check the retained copies and which actions may already have run before enabling schedules.</value></data>
+  <data name="다음 켜기 · {0}" xml:space="preserve"><value>On · {0}</value></data>
+  <data name="{0} 끄기" xml:space="preserve"><value>Display off at {0}</value></data>
+  <data name="{0}시간 {1}분 {2}초 후" xml:space="preserve"><value>{0} h {1} min {2} sec later</value></data>
+  <data name="{0}시간 후" xml:space="preserve"><value>{0} h later</value></data>
+  <data name="{0}에 재개하면 그 시각까지의 예약은 건너뜁니다. 실제 재개가 늦어지면 일정이 달라집니다." xml:space="preserve"><value>Resuming at {0} skips runs due at or before that time. A later resume can skip more runs.</value></data>
+  <data name="검사 한도를 넘어 끄기 {0}건을 보류합니다. 저장 후 개별 편집에서 확인하세요." xml:space="preserve"><value>Display-off schedules held because the preview limit was reached · {0}. Review each schedule in the editor after saving.</value></data>
+  <data name="검사 한도를 넘어 이후 켜기 예약을 확인할 수 없습니다." xml:space="preserve"><value>The preview limit was reached. Later display-on times could not be verified.</value></data>
+  <data name="경고 시작 범위 · {0}. 경고 후 60초 동안 취소하거나 한 번 연기할 수 있습니다." xml:space="preserve"><value>Warning window · {0}. Once the warning appears, you have 60 seconds to cancel or postpone once.</value></data>
+  <data name="다음 켜기 예약 유지 · {0}" xml:space="preserve"><value>Next display-on time unchanged · {0}</value></data>
+  <data name="다음 켜기 예약이 빠집니다." xml:space="preserve"><value>The next display-on run will be removed.</value></data>
+  <data name="다음 켜기가 늦어집니다." xml:space="preserve"><value>The next display-on run will be later.</value></data>
+  <data name="다음 화면 켜기" xml:space="preserve"><value>Next display-on run</value></data>
+  <data name="대상 화면 변경 · {0} → {1}" xml:space="preserve"><value>Display target change · {0} → {1}</value></data>
+  <data name="대상 화면과 변경 후 켜기 시각을 확인했습니다. 필요하면 화면을 직접 켭니다." xml:space="preserve"><value>I’ve reviewed the display and its new schedule. I’ll turn it on manually if needed.</value></data>
+  <data name="변경 전 켜기 · {0}" xml:space="preserve"><value>Display on before the change · {0}</value></data>
+  <data name="변경 후 켜기 · {0}" xml:space="preserve"><value>Display on after the change · {0}</value></data>
+  <data name="예약 시각만 비교합니다. 화면이 실제로 켜지는지는 확인할 수 없습니다." xml:space="preserve"><value>This compares scheduled times only. It cannot verify that the display will turn on.</value></data>
+  <data name="예약 시각에서 1초 이상 {0}분 미만 지연" xml:space="preserve"><value>At least 1 second and less than {0} min after the scheduled time</value></data>
+  <data name="일시 중지로 {0} 실행을 건너뜁니다." xml:space="preserve"><value>The pause skips the run at {0}.</value></data>
+  <data name="자동 켜기를 확인할 수 없습니다. 예약 또는 날짜 범위를 조정한 후 다시 확인하세요." xml:space="preserve"><value>The next automatic display-on run could not be verified. Adjust the schedule or date range and check again.</value></data>
+  <data name="재개 시각 미정 · 지금 재개한다고 가정한 일정입니다. 재개 전에 다시 확인하세요." xml:space="preserve"><value>Resume time unknown · These times assume you resume now. Check again before resuming.</value></data>
+  <data name="종료 예정 범위 · {0}. 취소 창 없이 실행합니다." xml:space="preserve"><value>Shutdown window · {0}. There will be no cancellation prompt.</value></data>
+  <data name="첫 켜기가 바뀝니다. 현재 화면 상태는 확인할 수 없습니다." xml:space="preserve"><value>The first display-on run will change. The current display state is unknown.</value></data>
+  <data name="파일 기준 켜기 · {0}" xml:space="preserve"><value>Display on in the file · {0}</value></data>
+  <data name="휴무 기간에 화면을 켜지 않고 변경된 시각에 켜도록 예약합니다." xml:space="preserve"><value>I want to skip the display-on runs during the closure and use the new time.</value></data>
+  <data name="휴무일을 적용하면 다음 켜기가 늦어집니다. 변경 전후를 확인하세요." xml:space="preserve"><value>These days off will delay the next display-on run. Compare the times before applying.</value></data>
+  <data name="휴무일을 적용하지 않았습니다. 켜기 예약을 선택에서 빼거나 끄기 예약도 함께 검토하세요." xml:space="preserve"><value>No days off were applied. Deselect the display-on schedule or review the display-off schedules as well.</value></data>
+  <data name="자동 재개 시각 {0} 경과 · 재개 여부 확인 대기 중" xml:space="preserve"><value>The auto-resume time of {0} has passed. Waiting for confirmation that automation resumed.</value></data>
+  <data name="초안 버리기" xml:space="preserve"><value>Discard draft</value></data>
+  <data name="온라인" xml:space="preserve"><value>Online</value></data>
+  <data name="오프라인" xml:space="preserve"><value>Offline</value></data>
+  <data name="응답 없음" xml:space="preserve"><value>No reply</value></data>
+  <data name="재개 시 제한" xml:space="preserve"><value>Limits on resume</value></data>
+  <data name="재개 보류" xml:space="preserve"><value>On hold</value></data>
+  <data name="자동화 재개 설정이 저장됐습니다. 저장소가 복구되면 예약이 실행될 수 있습니다. 다시 요청하지 말고 새로 고침 후 자동화 상태와 실행 기록을 확인하세요." xml:space="preserve"><value>The change to resume automation was saved. Schedules may run when storage recovers. Do not retry. Refresh and check automation status and run history.</value></data>
+  <data name="변경 사항은 저장됐지만 후속 처리가 완료됐는지 확인할 수 없습니다. 다시 요청하지 말고 새로 고침 후 자동화 상태와 실행 기록을 확인하세요." xml:space="preserve"><value>Your changes were saved, but the service could not confirm that processing finished. Do not retry. Refresh and check automation status and run history.</value></data>
 </root>

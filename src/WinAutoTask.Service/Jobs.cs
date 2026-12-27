@@ -15,11 +15,12 @@ public sealed partial class Coordinator
         public WarningSession? Warning;
         public bool Approved => !Prompt && Warning != null;
         public DateTimeOffset Delivery => Prompt ? Target.AddSeconds(-60) : Target;
-        public int SessionId = -1;
+        public Peer Recipient;
         public long? NoInputSince { get; init; }
         public DateTimeOffset Expires;
         public CancellationTokenSource Cancel = new();
         public Task<Result>? Work;
+        public bool Waiting => !Sent && !Canceled && Work == null && !Cancel.IsCancellationRequested;
     }
     readonly RecentSet<string> announced = new(1024);
     readonly Queue<Dispatch> notices = [];
@@ -82,9 +83,7 @@ public sealed partial class Coordinator
         // Resolve that here, before the tray starts either command.
         if (rule.Monitor && !displayCatchUp)
             foreach (var j in pending.Values)
-                if (!j.Sent && j.Work == null &&
-                    (j.DisplayCatchUp || rule.Action == ActionKind.MonitorOn && j.O.Rule.Action == ActionKind.MonitorOff) &&
-                    Planner.SameTarget(rule, j.O.Rule))
+                if (j.Waiting && ReplacesDisplay(rule, j))
                     j.Canceled = true;
         var target = o.Due;
         if (rule.Action == ActionKind.RandomShutdown) target = target.AddSeconds(Random.Shared.Next(1, int.Parse(rule.Value) * 60));
@@ -130,7 +129,7 @@ public sealed partial class Coordinator
             if (j.Sent)
             {
                 if (j.Canceled && (!Online || agentGeneration == State.Generation))
-                    Complete(id, Result.Unknown("취소 요청 · 완료 여부 미확인"));
+                    Complete(id, j.Prompt ? Result.Skip(AgentMessages.Pause) : Result.Unknown("취소 요청 · 완료 여부 미확인"));
                 else if (now > j.Expires)
                     Complete(id, j.Prompt ? Result.Skip("경고 확인 만료") : Result.Unknown("트레이 응답 없음"));
                 continue;
@@ -139,7 +138,7 @@ public sealed partial class Coordinator
             // Never fall back to an unattended worker after a partial failure.
             if (r.Trigger == Trigger.Hotkey)
             { Complete(id, Result.Skip(AgentMessages.Invalid)); continue; }
-            if (blocked || j.Canceled || !StillIdle(j))
+            if (blocked || j.Canceled || j.Cancel.IsCancellationRequested || !StillIdle(j))
             { Complete(id, Result.Skip(IdleChanged)); continue; }
             if (j.Approved && (!Online || active!.Locked))
             { Complete(id, Result.Skip(Online ? LockedConsole : NoConsole)); continue; }
@@ -155,28 +154,78 @@ public sealed partial class Coordinator
                 if (!Online || active!.Locked) Complete(id, Result.Skip(Online ? LockedConsole : NoConsole));
                 continue;
             }
-            if (r.Monitor && (string.IsNullOrEmpty(hardware) || !State.VerifiedDisplays.Contains(hardware)))
+            if (r.Monitor && ApprovedDisplays() == null)
             { Complete(id, Result.Skip("무인 모니터 제어 미검증")); continue; }
             if (j.DisplayCatchUp && DisplayDueSoon(r, now, WorkerReplySeconds))
             { Complete(id, Result.Skip("동시 예약 충돌")); continue; }
             j.Expires = now.AddSeconds(r.Action == ActionKind.SyncTime ? 15 : WorkerReplySeconds);
             j.Cancel.CancelAfter(j.Expires - now);
             var cancel = j.Cancel.Token;
-            // A revoked queued confirmation must return its skip reason, even
-            // when canceled before the thread pool starts the delegate.
-            j.Work = r.Power
-                ? Task.Run(() => RunPower(j, cancel))
-                : Task.Run(() => execute(r, cancel), cancel);
+            // Count queue time in the final console check. Let a canceled worker
+            // run its guards so it can report a skip before handoff.
+            long queued = clock.GetTimestamp();
+            j.Work = Task.Run(() => RunWorker(j, cancel, queued));
         }
     }
+    static bool ReplacesDisplay(Schedule rule, Job j) =>
+        (j.DisplayCatchUp || rule.Action == ActionKind.MonitorOn && j.O.Rule.Action == ActionKind.MonitorOff) &&
+        Planner.SameTarget(rule, j.O.Rule);
+
+    static bool ReadyForTray(Job j, Peer peer, Session session, DateTimeOffset now) =>
+        j.Waiting && j.Owner?.Matches(peer) != false && SameInput(j, session) &&
+        now >= j.Delivery && !Planner.TooLate(j.Delivery, now) &&
+        (j.Prompt || j.O.Rule.Monitor || Readiness.NeedsSession(j.O.Rule.Action));
+
+    string? TrayRefusal(Job j, Session session, DateTimeOffset now)
+    {
+        if (!ScreenApproved(j.O.Rule)) return AgentMessages.ScreenApproval;
+        if (j.NoInputSince is long boundary && !IdleForRecovery(session, boundary)) return AgentMessages.KeepDisplay;
+        if (j.DisplayCatchUp && DisplayDueSoon(j.O.Rule, now, TrayReplySeconds)) return "동시 예약 충돌";
+        return null;
+    }
+
+    // A tray serializes pulses. Split a batch only for a strictly earlier
+    // delivery, leaving time for the next fast pulse and a full console read.
+    bool EarlierTrayWork(Job power, Request req, Peer peer, DateTimeOffset now)
+    {
+        if (pending.Count < 2 || Planner.TooLate(power.Delivery, now.AddMilliseconds(500) + ConsoleLimit)) return false;
+        KeyPress[]? keys = null;
+        foreach (var j in pending.Values)
+        {
+            if (j.Delivery >= power.Delivery || j.O.Rule.Trigger == Trigger.Hotkey ||
+                !ReadyForTray(j, peer, req.Session!, now) || TrayRefusal(j, req.Session!, now) != null) continue;
+            if (j.O.Rule.Monitor && req.Pressed is { Length: > 0 } &&
+                (keys ??= Presses(req, now)).Any(key => ReplacesDisplay(key.Slot.Rule, j))) continue;
+            return !ClockDiscontinuity(now, awake(), uptime());
+        }
+        return false;
+    }
+
+    static Result TrayResult(Result report)
+    {
+        string reason = AgentMessages.All.Contains(report.Reason) ? report.Reason : "실행 결과 수신";
+        // A partial delivery cannot be recorded as a clean skip or success.
+        if (reason is AgentMessages.InputPartial or AgentMessages.ClosePartial or AgentMessages.RestartIncomplete
+            or AgentMessages.RestartCanceled or AgentMessages.DeliveryUnknown or AgentMessages.PanelPartial ||
+            report is { Sent: true, Status: Outcome.Skipped })
+            return Result.Unknown(reason);
+        return report with { Reason = reason };
+    }
+
     Response SessionRequest(Request req, Peer peer, ConsoleSample sample)
     {
         var now = Now;
         if (req.Op != Operation.Pulse)
         {
-            if (req.Token == null || !pending.TryGetValue(req.Token.Value, out var j) || !j.Sent ||
-                j.Expires < now) return new("회차 만료");
-            if (j.Prompt && req.Op == Operation.Confirm && !blocked && !j.Canceled)
+            if (req.Token == null || !pending.TryGetValue(req.Token.Value, out var j) || !j.Sent)
+                return new("회차 만료");
+            if (j.Prompt && now >= j.Expires)
+            {
+                Complete(req.Token.Value, Result.Skip("경고 확인 만료"));
+                return new("회차 만료");
+            }
+            if (j.Expires < now) return new("회차 만료");
+            if (j.Prompt && req.Op == Operation.Confirm && req.Result == null && !blocked && !j.Canceled && !j.Cancel.IsCancellationRequested)
             {
                 if (CheckWarning(j, peer, sample.Token == req.Token ? sample.Console : null) is { } reason)
                 {
@@ -202,11 +251,12 @@ public sealed partial class Coordinator
                 pending.Remove(req.Token.Value);
                 pending.Add(Guid.NewGuid(), j);
             }
-            else if (req.Result is { } result && Enum.IsDefined(result.Status))
+            else if (req.Op == Operation.Report && req.Result is { } result && Enum.IsDefined(result.Status))
             {
-                if (j.SessionId != peer.SessionId || j.Owner?.Matches(peer) == false) return new("회차 만료");
-                var safe = AgentMessages.All.Contains(result.Reason) ? result.Reason : "실행 결과 수신";
-                Complete(req.Token.Value, result with { Reason = safe });
+                if (!SameTray(j.Recipient, peer)) return new("회차 만료");
+                var report = TrayResult(result);
+                if (j.Prompt && (report.Sent || report.Status is Outcome.Success or Outcome.Unconfirmed)) return new("유효하지 않은 응답");
+                Complete(req.Token.Value, report);
             }
             else return new("유효하지 않은 응답");
             return new();
@@ -247,24 +297,14 @@ public sealed partial class Coordinator
             while (notices.TryDequeue(out var n)) if (n.Expires >= now && n.Generation == State.Generation) tasks.Add(n);
             foreach (var (id, j) in pending)
             {
-                if (j.Canceled || j.Sent || j.Work != null) continue;
+                if (!j.Waiting) continue;
                 if (j.O.Rule.Trigger == Trigger.Hotkey && !CanSendKey(presses, j.O))
                 { Complete(id, Result.Skip(AgentMessages.Invalid)); continue; }
-                if (j.Owner?.Matches(peer) == false || !SameInput(j, s)) continue;
+                if (!ReadyForTray(j, peer, s, now)) continue;
                 var due = j.Delivery;
-                if (now < due || Planner.TooLate(due, now)) continue;
                 var r = j.O.Rule;
-                if (!j.Prompt && (r.Power && r.Action != ActionKind.LogOff || r.Action == ActionKind.SyncTime)) continue;
-                if (!ScreenApproved(r)) { Complete(id, Result.Skip(AgentMessages.ScreenApproval)); continue; }
-                if (j.NoInputSince is long boundary && !IdleForRecovery(s, boundary))
-                {
-                    // Dictionary.Remove does not invalidate a .NET 10 enumerator.
-                    Complete(id, Result.Skip(AgentMessages.KeepDisplay));
-                    continue;
-                }
-                // The reply timeout starts on this pulse, which can be later than the claim.
-                if (j.DisplayCatchUp && DisplayDueSoon(r, now, TrayReplySeconds))
-                { Complete(id, Result.Skip("동시 예약 충돌")); continue; }
+                if (TrayRefusal(j, s, now) is { } refusal)
+                { Complete(id, Result.Skip(refusal)); continue; }
                 if (r.Power && r.Warn)
                 {
                     // A different job may have become due during the unlocked read.
@@ -277,13 +317,10 @@ public sealed partial class Coordinator
                 }
                 // A pulse can beat the first tick after a short suspend. Earlier
                 // writes in this request can also consume the delivery window.
-                if (j.Owner != null)
-                {
-                    var dispatch = Now;
-                    if (dispatch < due || Planner.TooLate(due, dispatch) || ClockDiscontinuity(dispatch, awake(), uptime()))
-                    { Complete(id, Result.Skip("실행 시각 경과")); continue; }
-                }
-                j.Sent = true; j.SessionId = s.Id;
+                var dispatch = Now;
+                if (dispatch < due || Planner.TooLate(due, dispatch) || ClockDiscontinuity(dispatch, awake(), uptime()))
+                { Complete(id, Result.Skip("실행 시각 경과")); continue; }
+                j.Sent = true; j.Recipient = peer;
                 j.Expires = j.Prompt ? j.Target.AddSeconds(2) : now.AddSeconds(r.Action == ActionKind.Keys ? 310 : TrayReplySeconds);
                 tasks.Add(new(id, r.Id, State.Generation, j.Prompt ? j.Target : j.Expires, r, j.Prompt, j.Deferred,
                     NoInputSince: j.NoInputSince));
@@ -349,7 +386,7 @@ public sealed partial class Coordinator
         if (!rule.Enabled || rule.Trigger != Trigger.Idle || !Eligible(rule) ||
             active is not { Locked: false, IdleSeconds: long idle } session || idle < rule.Minutes * 60L - seconds || !Online)
             return false;
-        return idleEpoch.GetValueOrDefault(rule.Id) != session.Id + "/" + session.InputEpoch;
+        return idleEpoch.GetValueOrDefault(rule.Id) != (session.Id, session.InputEpoch);
     }
     readonly record struct KeyPress(Occurrence Slot, long At);
     KeyPress[] Presses(Request req, DateTimeOffset now)

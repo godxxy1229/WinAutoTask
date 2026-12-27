@@ -26,6 +26,22 @@ public sealed record ResumePreview(Occurrence? First, Occurrence[] Power, int Co
     public static DateTimeOffset After(DateTimeOffset now, DateTimeOffset? notBefore) =>
         notBefore is { } ready && ready > now ? ready.AddTicks(-1) : now;
 
+    // Use this for calendar comparisons. During an open-ended pause this is only a
+    // projection for resuming now. Of() below always previews an explicit resume.
+    public static DateTimeOffset CalendarAfter(State state, DateTimeOffset now, DateTimeOffset? notBefore) =>
+        After(state.Paused && state.Until > now ? state.Until.Value : now, notBefore);
+
+    public static DateTimeOffset CalendarAfter(Snapshot view) =>
+        CalendarAfter(view.Data, view.Now, view.Started.AddSeconds(view.Data.Settings.StartWait));
+
+    public static bool BackupAdvisory(string issue) =>
+        issue == I18n.T("백업 실패 · 저장소 확인") || issue == I18n.T("복구 사본 확인 필요");
+
+    public static bool Uncertain(State state, DateTimeOffset now, Snapshot? view = null) =>
+        state.Paused && !(state.Until > now) || view is { ClockHold: true } or { PauseSavePending: true }
+            or { DataUnavailable: true } or { Diagnostics.Mode: "Protected" or "Recovering" or "NeedsOperator" } ||
+        state.Paused && view?.Issues.Any(i => i != I18n.T("Windows 예약 대조 중") && !BackupAdvisory(i)) == true;
+
     /// <param name="notBefore">Start of execution after a service start delay. Slots before it are skipped by the service.</param>
     public static ResumePreview Create(IEnumerable<Schedule> rules, DateTimeOffset now, TimeZoneInfo zone,
         DateTimeOffset? notBefore = null, Snapshot? view = null)
@@ -70,6 +86,8 @@ public sealed record ResumePreview(Occurrence? First, Occurrence[] Power, int Co
         foreach (var rule in view.Data.Rules)
         {
             if (!rule.Enabled && !(rule.Calendar && rule.Action == ActionKind.MonitorOn)) continue;
+            if (rule is { Enabled: true, Action: ActionKind.MonitorOn } && Planner.Incomplete(view, rule))
+                Target(rule).Incomplete = true;
             var next = rule.Calendar ? Planner.Available(view, rule, after, zone).FirstOrDefault() : default;
             if (rule.Calendar && next.Rule == null) continue;
             if (!rule.Enabled) { Target(rule).Disabled.Enqueue(rule, next.Due); continue; }
@@ -115,9 +133,10 @@ public sealed record ResumePreview(Occurrence? First, Occurrence[] Power, int Co
                 }
                 return null;
             }
-            var on = NextOn(target.Enabled);
+            var on = target.Incomplete ? null : NextOn(target.Enabled);
             plans[index] = (off, new DisplayOnPlan(off.Calendar ? on : null, target.Hotkey, target.Boot, target.Idle,
-                on == null && NextOn(target.Disabled) != null) { OrderUnknown = !off.Calendar && on != null });
+                !target.Incomplete && on == null && NextOn(target.Disabled) != null)
+                { OrderUnknown = !off.Calendar && on != null, Incomplete = target.Incomplete });
         }
         return new(first, power.OrderBy(o => o.Due).ThenBy(o => o.Rule.Id).ToArray(), conditional)
         {
@@ -129,7 +148,7 @@ public sealed record ResumePreview(Occurrence? First, Occurrence[] Power, int Co
     sealed class OnTimes
     {
         internal readonly PriorityQueue<Schedule, DateTimeOffset> Enabled = new(), Disabled = new();
-        internal bool Hotkey, Boot, Idle;
+        internal bool Hotkey, Boot, Idle, Incomplete;
     }
 
     public bool Incomplete { get; init; }

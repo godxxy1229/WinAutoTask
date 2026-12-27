@@ -256,6 +256,7 @@ public sealed partial class EngineTests
             if (stage == 3) Assert.Null(engine.Handle(confirm, console).Error);
         }
 
+        clock.Monotonic = new ConsoleTime();
         using var release = new ManualResetEventSlim();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         engine.ReadPowerConsole = _ =>
@@ -263,7 +264,7 @@ public sealed partial class EngineTests
             entered.TrySetResult();
             return release.Wait(TimeSpan.FromSeconds(5)) ? powerConsole : null;
         };
-        var waiting = Task.Run(() => stage == 2 ? engine.Handle(confirm, console) : Pulse());
+        var waiting = OnTestThread(() => stage == 2 ? engine.Handle(confirm, console) : Pulse());
         try
         {
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -299,7 +300,8 @@ public sealed partial class EngineTests
         try
         {
             Step(1000);
-            var timedOut = await Task.Run(() => Pulse()).WaitAsync(TimeSpan.FromSeconds(2));
+            // Exercise the real timer, without first queuing the caller on the pool.
+            var timedOut = await OnTestThread(() => Pulse()).WaitAsync(TimeSpan.FromSeconds(2));
             Assert.Empty(timedOut.Jobs!);
             Step(1000);
             Assert.Empty(Pulse().Jobs!);

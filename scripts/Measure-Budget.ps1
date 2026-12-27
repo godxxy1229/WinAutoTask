@@ -9,6 +9,8 @@ is left out. WarmupMinutes excludes resource costs only. Continuity and health a
 CPU is the average share of all logical processors of the recorded PC. Measure.ps1 records their number. For an older CSV,
 pass -LogicalProcessors with the number of the recorded PC. The number of this PC is never used.
 Memory is the highest median over complete rolling hours. PeakMiB also shows short peaks.
+SampleCoverage counts complete pairs against the recorded schedule. PairedPercent still counts observed rows.
+Older files without a schedule get NotAssessed for SampleCoverage.
 
 Result is one of
   Over         The CPU average or one hour of memory exceeds its target.
@@ -35,10 +37,13 @@ param(
     [ValidateRange(0,1440)][int]$WarmupMinutes=60,
     # Longest time without a complete pair. Sleep would otherwise lower the CPU average.
     [ValidateRange(1,60)][double]$MaxGapMinutes=10,
-    [string]$Json
+    [string]$Json,
+    # Test-Soak shares the exact instants used for the hourly medians with Measure-Report.
+    [Collections.Generic.HashSet[long]]$PairedUtcTicks
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
+. "$PSScriptRoot/Measure-Coverage.ps1"
 $invariant=[Globalization.CultureInfo]::InvariantCulture
 $minimumCoverage=95
 $minimumHourValues=3
@@ -62,6 +67,12 @@ function Update-WatHour($run){
 # All rows of one sample share the same time. Only a sample with the service and at least one agent is a pair.
 function Add-WatSample($run,$rows){
     $at=ConvertTo-WatTime $rows[0].Utc
+    if($plan -and !$plan.Issue){
+        $slot=Get-WatSampleSlot $plan $at
+        if(!$run.Samples -and ($at-$plan.Start).TotalMinutes -gt $MaxGapMinutes){
+            $plan.Issue="The first sample is more than $MaxGapMinutes minutes after CaptureStartUtc"
+        }
+    }
     if($null -eq $run.First){$run.First=$at}
     if($null -ne $run.Last -and $at -lt $run.Last){$run.Backwards++}
     $run.Last=$at
@@ -113,6 +124,15 @@ function Add-WatSample($run,$rows){
     }else{$run.Start=$null}
     $run.PriorAt=$at;$run.PriorKey=$key;$run.PriorCpu=$cpu
     $run.Pairs++
+    if($plan -and !$plan.Issue){
+        $complete=$true
+        foreach($row in $all){
+            if(!(Test-WatSampleValues $row $at)){$complete=$false;break}
+        }
+        if($complete -and $slots.Add($slot) -and $null -ne $PairedUtcTicks){
+            [void]$PairedUtcTicks.Add($at.Ticks)
+        }
+    }
     if(($at-$run.First).TotalMinutes -lt $WarmupMinutes){return}
     $run.MemoryCount++
     $run.MemorySum+=$memory
@@ -141,6 +161,7 @@ $run=[pscustomobject]@{First=$null;Start=$null;Last=$null;Samples=0;AfterWarmup=
     Key='';ObservedTicks=0L;MemoryCount=0;PriorAt=$null;PriorKey='';PriorCpu=0.0;CpuMs=0.0;CpuTicks=0L;LongestGap=0.0;MemorySum=0.0;Peak=0.0;Processors=@{}
     Highest=$null;Window=[Collections.Generic.Queue[object]]::new();Sorted=[Collections.Generic.List[double]]::new()}
 $columns=$null
+$slots=[Collections.Generic.HashSet[long]]::new()
 $lacking=@()
 $hasProcessors=$false
 $sample=New-Object Collections.Generic.List[object]
@@ -150,7 +171,14 @@ Import-Csv -LiteralPath $Path | ForEach-Object {
         foreach($name in 'Utc','Role','ProcessId'){if($columns -notcontains $name){throw "Not a WinAutoTask resource CSV. Missing column $name"}}
         $lacking=@('ServiceState','StartedUtc','CpuMs','PrivateWorkingSetMiB' | Where-Object {$columns -notcontains $_})
         $hasProcessors=$columns -contains 'LogicalProcessors'
+        $plan=New-WatSamplePlan $_ $columns
+        if($plan){
+            foreach($name in 'PrivateMiB','Handles','GDIObjects','UserObjects'){
+                if($columns -notcontains $name){$plan.Issue="The CSV has no $name";break}
+            }
+        }
     }
+    if($plan){Confirm-WatSamplePlan $plan $_}
     if($lacking.Count -or !$_.Role -or !$_.ProcessId){return}
     if($sample.Count -and $sample[0].Utc -ne $_.Utc){Add-WatSample $run $sample.ToArray();$sample.Clear()}
     $sample.Add($_)
@@ -163,8 +191,10 @@ $interrupted=New-Object Collections.Generic.List[string]
 $unhealthy=New-Object Collections.Generic.List[string]
 $missing=New-Object Collections.Generic.List[string]
 foreach($name in $lacking){$missing.Add("The CSV has no $name")}
+$scheduled=Get-WatSampleCoverage $plan $slots $run.Last $MinimumHours $WarmupMinutes
+if($scheduled.Result -eq 'Incomplete'){foreach($reason in $scheduled.Reasons){$missing.Add($reason)}}
 
-$recorded=@($run.Processors.Keys | ForEach-Object {if($_ -match '^[1-9][0-9]{0,3}$'){[int]$_}else{0}} | Sort-Object -Unique)
+$recorded=@($run.Processors.Keys | ForEach-Object {if($_ -match '^[1-9][0-9]{0,3}$' -and [int]$_ -le 4096){[int]$_}else{0}} | Sort-Object -Unique)
 $known=@($recorded | Where-Object {$_ -gt 0})
 if($LogicalProcessors -and @($known | Where-Object {$_ -ne $LogicalProcessors}).Count){
     throw "The CSV was recorded with $($known -join ' and ') logical processors. Leave out -LogicalProcessors."
@@ -256,10 +286,11 @@ $report=[pscustomobject][ordered]@{
     HighestHourMiB=$(if($null -ne $highest){[math]::Round($highest,2)});MaxPrivateWorkingSetMiB=$MaxPrivateWorkingSetMiB
     AverageMiB=$(if($run.MemoryCount){[math]::Round($run.MemorySum/$run.MemoryCount,2)});PeakMiB=$(if($run.MemoryCount){[math]::Round($run.Peak,2)})
     PostWarmupPairedPercent=[math]::Round($afterCoverage,1)
+    SampleCoverage=$scheduled
     ObservedHours=[math]::Round($run.ObservedTicks/[timespan]::TicksPerHour,2);CpuMinutes=[math]::Round($cpuMinutes,2)
     Hours=[math]::Round($hours,2);PairedPercent=[math]::Round($coverage,1);LongestGapMinutes=[math]::Round($run.LongestGap,1);ProcessChanges=$run.Changes
     Health=$health;HealthRuns=$healthRuns;HealthFailures=$healthFailures;HealthCpuPercent=$healthPercent
     Reasons=@($over)+@($interrupted)+@($unhealthy)+@($missing)
 }
-if($Json){ConvertTo-Json -InputObject $report -Depth 3 | Set-Content -LiteralPath $Json -Encoding UTF8}
+if($Json){ConvertTo-Json -InputObject $report -Depth 4 | Set-Content -LiteralPath $Json -Encoding UTF8}
 $report

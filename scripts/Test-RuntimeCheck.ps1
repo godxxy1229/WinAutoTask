@@ -189,6 +189,10 @@ begin
   Fixture := 'storage';
   Require(FileStorage(Root + 'plain.dll') = 'none', 'plain file');
   Require(FileStorage(Root + 'missing.dll') = 'lzx', 'missing file');
+  Require(ObservedStorage(Root + 'missing.dll') = 'unknown', 'no compression evidence for missing file');
+  Require(PairStorage('lzx', 'none') = 'mixed', 'partial runtime compression');
+  Require(PairStorage('unknown', 'lzx') = 'unknown', 'incomplete runtime measurement');
+  Require(PairStorage('xpress4k', 'xpress4k') = 'xpress4k', 'matching runtime compression');
   if FileExists(Root + 'ntfs') then
   begin
     Require(FileStorage(Root + 'lzx.dll') = 'lzx', 'LZX file');

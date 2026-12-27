@@ -16,6 +16,7 @@ public sealed record ImportRow(ImportLine Source, ImportDisposition Status, Sche
     public bool DisabledLocal { get; init; }
     public DateTimeOffset? FirstDisplay { get; init; }
     public DateTimeOffset? FollowingOn { get; init; }
+    public DisplayImpact? Recovery { get; init; }
 }
 /// <summary>Only the start of an already enabled local ON can be advanced, by explicit choice.</summary>
 public sealed record ImportStart(Schedule Before, Schedule After, DateTimeOffset First, DateTimeOffset Overlap, bool Selected);
@@ -41,6 +42,7 @@ public sealed record ImportDiff(ImportEntry[] Entries)
 /// </summary>
 public sealed record ImportPreview(ImportRow[] Rows, Schedule[] Added, string? Error, Schedule[]? Replacement = null, ImportDiff? Diff = null)
 {
+    public string PauseNote { get; init; } = "";
     public ImportStart[] Starts { get; init; } = [];
     public Request? Request { get; init; }
 }
@@ -202,6 +204,9 @@ public static class ScheduleChanges
         var prefs = applySettings ? input.SettingsFor(state.Settings) : state.Settings;
         var preview = replace ? Replace(state, input, isJson, mode, prefs, now, zone, basis)
             : Append(state, input, isJson, mode, prefs, now, zone, adjustStarts, basis);
+        if (!replace && state.Paused && state.Until is { } end)
+            preview = preview with { PauseNote = end > now ? T("중지 중 · {0}까지", At(end, zone))
+                : T("자동 재개 시각 {0} 경과 · 재개 여부 확인 대기 중", At(end, zone)) };
         if (preview.Error != null) return preview;
         var settings = prefs == state.Settings ? null : prefs;
         var edits = preview.Starts.Where(s => s.Selected).ToDictionary(s => s.Before.Id, s => s.After);
@@ -230,7 +235,7 @@ public static class ScheduleChanges
         DateTimeOffset now, TimeZoneInfo zone, IReadOnlySet<Guid>? adjustStarts, Snapshot? basis)
     {
         bool Requested(Schedule rule) => mode == ImportMode.EnableEligible || mode == ImportMode.Preserve && (!isJson || rule.Enabled);
-        var from = CalendarBoundary(state, now, basis, prefs);
+        var from = ResumePreview.CalendarAfter(state, now, basis?.Started.AddSeconds(prefs.StartWait));
         var items = input.Lines.Where(l => !l.IsPreference && l.Rule != null)
             .Select(l => new Candidate(l, Incoming(l, l.Rule!), Identity(l.Rule!, from, zone)));
         var locals = state.Rules.Select(r => (Rule: r, Key: Identity(r, from, zone))).ToArray();
@@ -342,11 +347,6 @@ public static class ScheduleChanges
     static string At(DateTimeOffset at, TimeZoneInfo zone) =>
         TimeZoneInfo.ConvertTime(at, zone).ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
 
-    // Treat an indefinite pause as a resume now. Keep the submission deadline
-    // conservative even if the service start delay or a timed pause ends later.
-    static DateTimeOffset CalendarBoundary(State state, DateTimeOffset now, Snapshot? basis, Preferences prefs) =>
-        ResumePreview.After(state.Paused && state.Until > now ? state.Until.Value : now, basis?.Started.AddSeconds(prefs.StartWait));
-
     static string UnverifiedTime => T("이전 실행 기록을 확인할 수 없어 다음 실행 시각을 알 수 없습니다.");
 
     static ImportRow HoldOff(ImportRow row, string reason, bool unverified = false) => row with
@@ -408,7 +408,9 @@ public static class ScheduleChanges
                 !rule.RequiresReview && !r.Source.RequiresReview && (r.Added?.Enabled != true || r.Added.SkipUntil > from ||
                     basis?.ClaimedSlots?.Any(c => c.Id == r.Added.Id) == true))
             .Select(r => Plain(r.Source.Rule!)).Distinct().ToLookup(r => r.Display);
-        var automatic = retained.Concat(after).Where(r => r.Enabled && On(r)).ToLookup(r => r.Display);
+        var final = retained.Concat(after).ToArray();
+        var recovery = new DisplayRecovery(final, from, zone, basis);
+        var automatic = final.Where(r => r.Enabled && On(r)).ToLookup(r => r.Display);
         // Walk OFF times in order. A cached ON remains the first until an OFF
         // reaches it. Revisions of a local rule may share an ID, so key by instance.
         var slots = new Dictionary<Schedule, DateTimeOffset?>(ReferenceEqualityComparer.Instance);
@@ -426,17 +428,25 @@ public static class ScheduleChanges
         {
             var row = rows[i];
             var off = row.Added!;
-            var actual = FirstAfter(automatic[off.Display], due);
-            if (actual != null) rows[i] = row with { FollowingOn = actual };
             // An unchanged local OFF is already active. Hold it only when matching
             // the file actually takes an existing way back on away.
             var missing = removed[off.Display];
             if (before == null || !before.Contains(off)) missing = missing.Concat(lost[off.Display]);
-            var expected = FirstAfter(missing, due);
-            if (expected == null || actual <= expected) continue;
-            string reason = T("{0} 끄기 보류 · {1} 켜기가 빠집니다.", At(due, zone), At(expected.Value, zone)) + " " +
-                (actual is { } next ? T("{0} 자동 켜기 예정", At(next, zone)) : T("다음 자동 켜기 없음"));
-            rows[i] = HoldOff(row, reason);
+            if (recovery.Inspect(off, [.. missing.Distinct()]) is { } risk)
+            {
+                string reason = risk.Describe(zone, file: before == null) + "\n" + T("개별 편집에서 동작을 확인한 후 켜세요.");
+                var held = HoldOff(row, reason, risk.Kind == DisplayImpactKind.History) with { Recovery = risk };
+                rows[i] = risk.Kind == DisplayImpactKind.Limit
+                    ? held with { Status = ImportDisposition.Review, HeldOff = false } : held;
+                continue;
+            }
+            if (unverifiedOns.Contains(off.Display))
+            {
+                rows[i] = row with { HistoryIncomplete = true, Reason = UnverifiedTime };
+                continue;
+            }
+            var actual = FirstAfter(automatic[off.Display], due);
+            rows[i] = row with { FollowingOn = actual };
         }
     }
 
@@ -451,7 +461,7 @@ public static class ScheduleChanges
     {
         if (!isJson) return new([], [], T("TXT 파일은 목록에 추가만 할 수 있습니다."));
         var locals = state.Rules;
-        var from = CalendarBoundary(state, now, basis, prefs);
+        var from = ResumePreview.CalendarAfter(state, now, basis?.Started.AddSeconds(prefs.StartWait));
         List<ImportRow> rows = [];
         List<Candidate> incoming = [];
         var firstLine = new Dictionary<Key, int>();
@@ -604,7 +614,7 @@ public static class ScheduleChanges
         for (int i = 0; i < locals.Length; i++)
             if (!used[i]) entries.Add(new(ImportChange.Remove, 0, locals[i], null, ImportFields.None, null));
         var list = entries.All(e => e.Change == ImportChange.Unchanged) ? locals : planned.Select(r => r.Added!).ToArray();
-        error ??= Validation.PreviewError(list, prefs, state);
+        error ??= Validation.PreviewError(list, prefs, state, Operation.Replace);
         return new([.. rows.OrderBy(r => r.Source.Line)], [.. entries.Where(e => e.Change == ImportChange.Add).Select(e => e.After!)],
             error, error == null ? list : null, new([.. entries]));
     }

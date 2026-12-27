@@ -36,6 +36,12 @@ public partial class MainWindow
         for (int round = 0; round < 3; round++)
         {
             if (!picker.CreateDialog(this, round > 0).Ask() || picker.Plan is not { Applied: > 0, Error: null } plan) return;
+            if (model is not { } latest || latest.Data.Version != s.Data.Version) return;
+            if (!picker.StillCurrent(latest, OverrideTime(latest)))
+            {
+                picker.Recalculate(OverrideTime(latest), latest);
+                continue;
+            }
             if (await SaveOverride(s.Data.Version, plan.Rules, plan.Deadline, reopenOnExpiry: true))
             {
                 NoteOverride(T("예약 {0}건에 휴무일을 지정했습니다.", plan.Applied), s.Data, plan.Deadline);
@@ -46,7 +52,7 @@ public partial class MainWindow
             if (!CanEdit || model is not { } current || current.Data.Version != s.Data.Version || plan.Deadline is not { } due) return;
             var now = OverrideTime(current);
             if (due > now) return;
-            picker.Recalculate(now);
+            picker.Recalculate(now, current);
         }
         Info(T("예정 시각이 지났습니다. 일정을 다시 확인하세요."));
     }
@@ -55,12 +61,15 @@ public partial class MainWindow
 /// <summary>A day or a range of days off and the per-schedule result. Nothing is written until the dialog is confirmed.</summary>
 internal sealed class DayOffPicker : StackPanel
 {
-    readonly State state;
+    Snapshot basis;
     DateTimeOffset now;
     (DateOnly Start, DateOnly End, bool Reviewed)? rendered;
     readonly Guid[] ids;
     readonly DatePicker from = new() { Width = 160, Margin = new(0, 4, 8, 4) }, to = new() { Width = 160, Margin = new(8, 4, 0, 4) };
     readonly CheckBox review = new() { Margin = new(0, 10, 0, 0), Visibility = Visibility.Collapsed };
+    readonly CheckBox delay = new() { Margin = new(0, 10, 0, 0), Visibility = Visibility.Collapsed };
+    readonly TextBlock impact = new() { TextWrapping = TextWrapping.Wrap };
+    readonly Border card = new() { Padding = new(12), Margin = new(0, 10, 0, 2), CornerRadius = new(6) };
     readonly TextBlock summary = new() { TextWrapping = TextWrapping.Wrap, Margin = new(0, 10, 0, 0), FontWeight = FontWeights.SemiBold };
     readonly TextBlock details = new() { TextWrapping = TextWrapping.Wrap, Margin = new(0, 6, 0, 0) };
     internal DayOffPlan? Plan { get; private set; }
@@ -68,7 +77,7 @@ internal sealed class DayOffPicker : StackPanel
 
     internal DayOffPicker(Snapshot snapshot, Guid[] ids)
     {
-        state = snapshot.Data;
+        basis = snapshot;
         now = snapshot.Now;
         this.ids = ids;
         Language = from.Language = to.Language = Ui.Xml;
@@ -93,8 +102,19 @@ internal sealed class DayOffPicker : StackPanel
         Children.Add(range);
         Children.Add(hint);
         Children.Add(summary);
+        var content = new StackPanel();
+        content.Children.Add(impact);
+        content.Children.Add(delay);
+        card.Child = content;
+        card.SetResourceReference(Border.BackgroundProperty, "Tint");
+        Children.Add(card);
         Children.Add(details);
         Children.Add(review);
+        string label = T("휴무 기간에 화면을 켜지 않고 변경된 시각에 켜도록 예약합니다.");
+        delay.Content = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap };
+        AutomationProperties.SetName(delay, label);
+        AutomationProperties.SetLiveSetting(impact, AutomationLiveSetting.Polite);
+        delay.Click += (_, _) => Refresh();
         AutomationProperties.SetLiveSetting(summary, AutomationLiveSetting.Polite);
         review.Checked += (_, _) => Refresh();
         review.Unchecked += (_, _) => Refresh();
@@ -106,21 +126,38 @@ internal sealed class DayOffPicker : StackPanel
         var message = (recalculated ? T("확인하는 동안 시각이나 설정이 바뀌어 다시 계산했습니다.") + "\n" : "") +
             T("선택한 예약 {0}건에 같은 휴무일을 지정합니다. 켜짐 상태는 바뀌지 않습니다.", ids.Length);
         var dialog = Dialogs.Create(owner, T("휴무일 지정"), message,
-            T("적용"), T("취소"), DialogTone.Question, this, 540);
+            T("적용"), T("취소"), DialogTone.Question, this, 610);
+        if (Parent is FrameworkElement { Parent: ScrollViewer scroll })
+        {
+            scroll.Focusable = scroll.IsTabStop = true;
+            AutomationProperties.SetName(scroll, T("휴무일 지정"));
+        }
         Changed = () =>
         {
             dialog.PrimaryButton.IsEnabled = Plan is { Applied: > 0, Error: null };
-            AutomationProperties.SetHelpText(dialog.PrimaryButton, summary.Text);
+            AutomationProperties.SetHelpText(dialog.PrimaryButton, (summary.Text + "\n" + impact.Text).TrimEnd());
         };
         Changed();
         return dialog;
     }
 
-    internal void Recalculate(DateTimeOffset at)
+    internal bool StillCurrent(Snapshot view, DateTimeOffset at)
     {
+        if (Plan == null || rendered is not { } range || !EditDrafts.SameBasis(basis, view) ||
+            basis.Data.Paused != view.Data.Paused || basis.Data.Until != view.Data.Until) return false;
+        var days = Enumerable.Range(0, range.End.DayNumber - range.Start.DayNumber + 1).Select(range.Start.AddDays);
+        var fresh = DayOffPlan.Create(view with { Now = at }, ids, days, TimeZoneInfo.Local, range.Reviewed, delay.IsChecked == true);
+        return fresh.Error == null && fresh.Deadline == Plan.Deadline && fresh.Rules.SequenceEqual(Plan.Rules) &&
+            fresh.Recovery.SequenceEqual(Plan.Recovery) && (!range.Reviewed || fresh.SameReview(Plan));
+    }
+
+    internal void Recalculate(DateTimeOffset at, Snapshot? current = null)
+    {
+        basis = current ?? basis;
         now = at;
         rendered = null;
         Changed = null;
+        delay.IsChecked = false;
         if (review.IsChecked == true) review.IsChecked = false;
         else Refresh();
     }
@@ -144,10 +181,12 @@ internal sealed class DayOffPicker : StackPanel
         // TextChanged and SelectedDateChanged can describe the same range. Validate and
         // measure the full saved profile only once per distinct range and consent state.
         bool approved = review.IsChecked == true;
-        if (problem == null && rendered == (days.Min, days.Max, approved)) return;
+        if (problem == null && rendered == (days.Min, days.Max, approved) &&
+            delay.IsChecked == (Plan is { NeedsDelayReview: true, Error: null })) return;
         bool sameRange = rendered is { } old && old.Start == days.Min && old.End == days.Max;
+        if (problem != null || !sameRange || rendered?.Reviewed != approved) delay.IsChecked = false;
         var next = problem == null && (!approved || sameRange)
-            ? DayOffPlan.Create(state, ids, days, now, TimeZoneInfo.Local, approved) : null;
+            ? DayOffPlan.Create(basis with { Now = now }, ids, days, TimeZoneInfo.Local, approved, delay.IsChecked == true) : null;
         if (approved && next?.SameReview(Plan) != true)
         {
             // Unchecked refreshes once with ordinary changes only. Never expose the old
@@ -157,6 +196,14 @@ internal sealed class DayOffPicker : StackPanel
         }
         rendered = problem == null ? (days.Min, days.Max, approved) : null;
         Plan = next;
+        delay.Visibility = Plan?.NeedsDelayReview == true ? Visibility.Visible : Visibility.Collapsed;
+        var changes = Plan?.Recovery ?? [];
+        var notes = changes.Where(c => Plan?.Error?.Contains(c.Describe(TimeZoneInfo.Local), StringComparison.Ordinal) != true);
+        impact.Text = string.Join("\n\n", notes.Select(c => c.Describe(TimeZoneInfo.Local)));
+        if (changes.Length > 0)
+            impact.Text = (impact.Text + "\n" + EditPreview.ForecastNote(basis.Data, now, basis)).Trim();
+        impact.SetResourceReference(TextBlock.ForegroundProperty, changes.Any(c => c.Kind != DisplayImpactKind.Scheduled) ? "Alert" : "Ink");
+        card.Visibility = changes.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         int reviews = Plan?.Count(DayOffStatus.Review) ?? 0;
         review.Visibility = reviews > 0 ? Visibility.Visible : Visibility.Collapsed;
         string label = T("검토 필요 {0}건도 적용", reviews);

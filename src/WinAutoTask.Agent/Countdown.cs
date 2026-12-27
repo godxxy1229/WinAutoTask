@@ -11,12 +11,12 @@ namespace WinAutoTask.Agent;
 
 static class Countdown
 {
-    // The service owns the deadline. The dialog only reports a decision before job.Expires.
-    public static async Task<DialogResult> ShowAsync(Dispatch job, CancellationToken ct)
+    public static async Task<DialogResult> ShowAsync(Dispatch job, CancellationToken ct, Func<bool> available)
     {
         using var view = new CountdownForm(job, CountdownPalette.Current());
+        if (!available() || ct.IsCancellationRequested || DateTimeOffset.UtcNow >= job.Expires) return DialogResult.Abort;
         view.Show();
-        return await view.RunAsync(ct, () => SessionActions.Available);
+        return await view.RunAsync(ct, available);
     }
 }
 

@@ -69,6 +69,12 @@ public static class ClickTarget
     /// The rest of the process keeps its own DPI mode. Work must not await or create a window.
     /// </summary>
     public static bool InPixels(Func<bool> work) => In(PerMonitorAware, work);
+    public static Result ClickInPixels(Func<Result> work)
+    {
+        Result? result = null;
+        InPixels(() => { result = work(); return true; });
+        return result ?? Result.Skip(AgentMessages.Invalid);
+    }
     static bool In(nint context, Func<bool> work)
     {
         nint previous = SetThreadDpiAwarenessContext(context);

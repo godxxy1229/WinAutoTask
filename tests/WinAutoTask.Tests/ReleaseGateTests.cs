@@ -56,7 +56,7 @@ public sealed class ReleaseGateTests
         foreach($suite in 'WinAutoTask.Core.Tests','WinAutoTask.Tests'){
             $gate=Get-WatSourceGate $suite
             $core=$suite -eq 'WinAutoTask.Core.Tests'
-            $baseline=if($core){279}else{1007}
+            $baseline=if($core){373}else{1246}
             if($gate.Minimum -ne $baseline){throw "Unexpected baseline for $suite"}
             foreach($count in ($baseline-1),$baseline,($baseline+1)){
                 $definitions=for($i=0;$i -lt $count;$i++){
@@ -73,6 +73,19 @@ public sealed class ReleaseGateTests
                 if($count -lt $baseline){Expect-Rejection {Assert-WatSourceResults $suite $trx} "Incomplete $suite";continue}
                 Assert-WatSourceResults $suite $trx
             }
+            # Completed, counters and individual executions must agree.
+            $summary=$trx.TestRun.ResultSummary
+            foreach($status in 'Aborted','Failed','Pending',''){
+                $summary.outcome=$status
+                Expect-Rejection {Assert-WatSourceResults $suite $trx} "Incomplete $suite"
+            }
+            $summary.outcome='Completed'
+            foreach($counter in 'failed','timeout','notExecuted','inconclusive','aborted','pending'){
+                $summary.Counters.SetAttribute($counter,'1')
+                Expect-Rejection {Assert-WatSourceResults $suite $trx} "Incomplete $suite"
+                $summary.Counters.SetAttribute($counter,'0')
+            }
+            Assert-WatSourceResults $suite $trx
             # A skip, a duplicate result or unrelated new tests cannot replace the missing group.
             $row=$trx.TestRun.Results.UnitTestResult[1]
             $row.outcome='NotExecuted'
@@ -87,6 +100,9 @@ public sealed class ReleaseGateTests
                 'AvailableForecastTests.AnEditedTimeChecksBothPastAndCurrentClockLabels'
             }else{
                 'DisplayOffGuardTests','HealthRestartReliabilityTests','ReleaseGateTests.SourceAndPackageChecksRejectIncompleteEvidence'
+                'EngineTests.DisplayProfileRunsThroughFourHundredDaysOfTicksAndCalendarOverrides'
+                'EngineTests.FourHundredDaysOfMonitorSlotsAreDeduplicatedAcrossDailyMaintenance'
+                'EngineTests.YearOfflineNeverReplaysOrDuplicates'
                 'EngineTests.LockedPulseOmitsAllHotkeysUntilFirstUnlockedReply'
                 'EngineTests.OnlyAnAcknowledgedUnchangedBindingSetCanBeOmitted'
                 'EngineTests.BlockedBootAndCalendarAreSpentBeforeTimerResume'

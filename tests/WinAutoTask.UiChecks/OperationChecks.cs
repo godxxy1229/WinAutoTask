@@ -132,6 +132,7 @@ partial class Program
             await Until(() => w.List.Items.OfType<RuleRow>().All(row => row.Rule.Enabled) && !Visible(w, "UndoButton"), 6000, "Bulk undo failed");
             ((RadioButton)w.NavBar.Children[3]).IsChecked = true;
             await Until(() => w.InstallInfo.Text.Contains(".NET ") && w.Prefs.IsEnabled && !w.SettingsDirty, 6000, "Missing runtime information");
+            CheckStorageText(w);
             await Task.Delay(250);
             if (w.RecoverMonitor.IsChecked != false) throw new Exception("Display recovery must be opt-in");
             Press(w.RecoverMonitor);
@@ -141,6 +142,7 @@ partial class Program
             var saved = await Read();
             if (!saved.Data.RecoverMonitor || !saved.Data.Paused) throw new Exception("Recovery preferences did not save safely");
             await CheckFileMatch(w, saved, send);
+            await CheckPastHealth(w);
         }
         finally { Dialogs.Present = null; Dialogs.Answer = null; }
         Console.WriteLine("PASS timed pause, date-aware skip and group preview, edits, three undo paths, runtime and recovery setting");

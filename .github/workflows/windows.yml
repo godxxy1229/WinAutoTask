@@ -1,7 +1,7 @@
 name: Windows release checks
 on:
   push:
-    branches: [main, 'feature/beta29-reliability']
+    branches: [main, 'feature/beta32-reliability']
   pull_request:
   workflow_dispatch:
 
@@ -85,7 +85,7 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/Test-Package.ps1 -Arch $env:WAT_NATIVE_ARCH
-          $app="artifacts/beta29/$env:WAT_NATIVE_ARCH/Offline/app"
+          $app="artifacts/beta32/$env:WAT_NATIVE_ARCH/Offline/app"
           ./scripts/Test-Transport.ps1 -AppDirectory $app -TraceGc
           ./scripts/Test-Transport.ps1 -AppDirectory $app -TraceGc -TestGen0MiB 10
           ./scripts/Test-Transport.ps1 -AppDirectory $app -TraceGc -Schedules 9
@@ -101,7 +101,7 @@ jobs:
         run: |
           dotnet publish baseline/src/WinAutoTask.Service -r win-x64 -c Release --self-contained true -p:RestoreLockedMode=true -o artifacts/old-service
           if ($LASTEXITCODE) {exit 1}
-          ./scripts/Test-SandboxUpgrade.ps1 -PreviousApp artifacts/old-service -CurrentApp artifacts/beta29/arm64/Offline/app
+          ./scripts/Test-SandboxUpgrade.ps1 -PreviousApp artifacts/old-service -CurrentApp artifacts/beta32/arm64/Offline/app
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           ref: 0b14c72ac6157a9e4804c36937a47500f0c8dc78
@@ -112,11 +112,22 @@ jobs:
         run: |
           dotnet publish baseline-26/src/WinAutoTask.Service -r win-x64 -c Release --self-contained true -p:RestoreLockedMode=true -o artifacts/previous-service-26
           if ($LASTEXITCODE) {exit 1}
-          ./scripts/Test-SandboxUpgrade.ps1 -PreviousApp artifacts/previous-service-26 -PreviousVersion '0.2.0-beta.26' -CurrentApp "artifacts/beta29/$env:WAT_NATIVE_ARCH/Offline/app"
+          ./scripts/Test-SandboxUpgrade.ps1 -PreviousApp artifacts/previous-service-26 -PreviousVersion '0.2.0-beta.26' -CurrentApp "artifacts/beta32/$env:WAT_NATIVE_ARCH/Offline/app"
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: 45bc2dd774f3a4bbdbece546d38a93dd4fca6316
+          path: baseline-29
+          persist-credentials: false
+      - name: Test beta.29 database, protected restore and restart on the native service
+        shell: pwsh
+        run: |
+          dotnet publish baseline-29/src/WinAutoTask.Service -r "win-$env:WAT_NATIVE_ARCH" -c Release --self-contained true -p:RestoreLockedMode=true -o artifacts/previous-service-29
+          if ($LASTEXITCODE) {exit 1}
+          ./scripts/Test-SandboxUpgrade.ps1 -PreviousApp artifacts/previous-service-29 -PreviousVersion '0.2.0-beta.29' -CurrentApp "artifacts/beta32/$env:WAT_NATIVE_ARCH/Offline/app"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Windows-${{ matrix.arch }}
-          path: artifacts/beta29/${{ matrix.arch }}/release/*
+          path: artifacts/beta32/${{ matrix.arch }}/release/*
           if-no-files-found: error
           retention-days: 10
   baseline:
@@ -177,11 +188,25 @@ jobs:
         include:
           - { first: Setup, source: runtime }
           - { first: Setup, source: runtime, os: windows-11-arm, arch: arm64 }
+          - { first: Offline, source: private }
+          - { first: Offline, source: private, os: windows-11-arm, arch: arm64 }
           - { first: Setup, source: clean }
           - { first: Offline, source: clean }
           - { first: Offline, source: clean, os: windows-2022, arch: x64 }
           - { first: Setup, source: clean, os: windows-11-arm, arch: arm64 }
           - { first: Offline, source: clean, os: windows-11-arm, arch: arm64 }
+          - { first: Setup, source: beta.29, prior: running }
+          - { first: Setup, source: beta.29, prior: paused }
+          - { first: Setup, source: beta.29, prior: timed }
+          - { first: Offline, source: beta.29, storage: preserve, prior: running }
+          - { first: Offline, source: beta.29, storage: preserve, prior: paused }
+          - { first: Offline, source: beta.29, storage: preserve, prior: timed }
+          - { first: Setup, source: beta.29, os: windows-11-arm, arch: arm64, prior: running }
+          - { first: Setup, source: beta.29, os: windows-11-arm, arch: arm64, prior: paused }
+          - { first: Setup, source: beta.29, os: windows-11-arm, arch: arm64, prior: timed }
+          - { first: Offline, source: beta.29, os: windows-11-arm, arch: arm64, storage: preserve, prior: running }
+          - { first: Offline, source: beta.29, os: windows-11-arm, arch: arm64, storage: preserve, prior: paused }
+          - { first: Offline, source: beta.29, os: windows-11-arm, arch: arm64, storage: preserve, prior: timed }
           - { first: Setup, source: beta.26, prior: running }
           - { first: Setup, source: beta.26, prior: paused }
           - { first: Offline, source: beta.26, storage: preserve, prior: running }
@@ -191,6 +216,8 @@ jobs:
           - { first: Offline, source: beta.26, os: windows-11-arm, arch: arm64, storage: preserve, prior: running }
           - { first: Offline, source: beta.26, os: windows-11-arm, arch: arm64, storage: preserve, prior: paused }
           - { first: Setup, source: beta.26, prior: timed }
+          - { first: Offline, source: beta.26, storage: preserve, prior: timed }
+          - { first: Setup, source: beta.26, os: windows-11-arm, arch: arm64, prior: timed }
           - { first: Offline, source: beta.26, os: windows-11-arm, arch: arm64, storage: preserve, prior: timed }
           - { first: Setup, source: beta.23, prior: running }
           - { first: Setup, source: beta.23, prior: paused }
@@ -293,11 +320,17 @@ jobs:
             'beta.11' = '355d60e244075de9b13ed1740548aba2109fccfa'
             'beta.17' = 'f42238b418a976f14dfb5283455714284d184f2a'
             'beta.14' = 'f8ddc93bd470cc176f5a1082a1c2bedc1d25d249'
+            'beta.29' = '45bc2dd774f3a4bbdbece546d38a93dd4fca6316'
           }
           $source = $env:SOURCE
           if (!$revisions.ContainsKey($source)) { throw 'Unknown upgrade source' }
-          if ($source -in 'beta.14','beta.17') {
-            $manifest = if ($source -eq 'beta.17') { @{
+          if ($source -in 'beta.14','beta.17','beta.29') {
+            $manifest = if ($source -eq 'beta.29') { @{
+              'Setup-x64' = 'c0fbe0d3554be72ecdc07a480c7e7e0f01d6b28876a71c19fc4e8a33deb412e6'
+              'Offline-x64' = '5380a36dec1a083546f8e99fce1c33fa3bac5722f662e33de4cc1542a425ba81'
+              'Setup-arm64' = '94814e7ab93a3eeb9dc00105936d1c1d69b14bad1d17cd90298225cd80b0acc2'
+              'Offline-arm64' = 'b36326e2315d9c0a05c0d432ce6682c4d55ac30055e5e4658bc0347c94e9d3d7'
+            } } elseif ($source -eq 'beta.17') { @{
               'Setup-x64' = '331ba9483bd6cd13d79ee490128e2d3c131ad9aee5372ab00801ce6986c88d03'
               'Offline-x64' = '26dbeb6d70d980458d92b2306ae2663bafbf10bcef57dab30ab359f45b6b3e5c'
               'Setup-arm64' = '02dfd73844ef4319bc01e78952933c05ac20dd84f075608fdbd3b882194fa550'
@@ -315,6 +348,7 @@ jobs:
             if ("v0.2.0-$source" -in $tags) {
               gh release download "v0.2.0-$source" --pattern $file --dir previous
               if ($LASTEXITCODE -or (Get-FileHash "previous/$file").Hash -ne $manifest[$key]) { throw "$source asset verification failed" }
+              Write-Host "PASS published $source $file matched the pinned SHA-256"
               "installer=previous/$file" >> $env:GITHUB_OUTPUT
             } else {
               "revision=$($revisions[$source])" >> $env:GITHUB_OUTPUT
@@ -371,7 +405,7 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/Get-Compiler.ps1
-          if ('${{ matrix.source }}' -in 'beta.11','beta.14','beta.17') {
+          if ('${{ matrix.source }}' -in 'beta.11','beta.14','beta.17','beta.29') {
             ./previous/scripts/Build.ps1 -Arch $env:WAT_NATIVE_ARCH -ParallelSourceTests
           } else {
             ./previous/scripts/Build.ps1
@@ -386,7 +420,7 @@ jobs:
           BASELINE: ${{ steps.baseline.outputs.installer }}
         run: |
           $options = @{ Release = 'candidate'; First = $env:FIRST; Arch = $env:WAT_NATIVE_ARCH }
-          if ($env:SOURCE -in 'beta.17','beta.20','beta.23','beta.26') {
+          if ($env:SOURCE -in 'beta.17','beta.20','beta.23','beta.26','beta.29') {
               if ($env:PRIOR -notin 'running','paused','timed') { throw 'Missing previous automation state' }
               $options.PreviousRunning = $env:PRIOR -eq 'running'
               $options.PreviousTimed = $env:PRIOR -eq 'timed'
@@ -398,6 +432,8 @@ jobs:
           }
           if ($env:SOURCE -eq 'runtime') {
               $options.CheckRuntime = $true
+          } elseif ($env:SOURCE -eq 'private') {
+              $options.CheckPrivateRuntime = $true
           } elseif ($env:SOURCE -eq 'storage') {
               $options.CompareStorage = $true
           } elseif ($env:SOURCE -ne 'clean') {

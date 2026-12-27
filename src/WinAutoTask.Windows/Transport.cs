@@ -95,7 +95,10 @@ public static class Transport
         finally { if (svc != 0) CloseServiceHandle(svc); CloseServiceHandle(scm); }
     }
 
-    public static async Task<Response> Call(Request request, bool demo = false, int timeout = 3500, CancellationToken ct = default)
+    public static Task<Response> Call(Request request, bool demo = false, int timeout = 3500, CancellationToken ct = default) =>
+        Call(request, demo, timeout, ct, null);
+
+    internal static async Task<Response> Call(Request request, bool demo, int timeout, CancellationToken ct, CallTiming? timing)
     {
         var stage = CallStage.Connect;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -104,8 +107,10 @@ public static class Transport
         {
             using var pipe = new NamedPipeClientStream(".", Pipe(demo), PipeAccessRights.ReadWrite | PipeAccessRights.Synchronize, PipeOptions.Asynchronous |
                 (demo ? PipeOptions.CurrentUserOnly : PipeOptions.None), TokenImpersonationLevel.Identification, HandleInheritability.None);
+            if (timing != null) timing.Connect = Stopwatch.GetTimestamp();
             await pipe.ConnectAsync(Math.Min(timeout, 1600), deadline.Token).ConfigureAwait(false);
             stage = CallStage.Verify;
+            if (timing != null) timing.Verify = Stopwatch.GetTimestamp();
             if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out int pid) || (!demo && pid != ServicePid()))
                 throw new UnauthorizedAccessException("서비스 ID 확인 실패");
             if (demo)
@@ -115,22 +120,34 @@ public static class Transport
                     throw new UnauthorizedAccessException("모의 엔진 경로 확인 실패");
             }
             if (request.Op == Operation.Read) request = request with { Version = Request.ReadRevision };
-            return await Exchange(pipe, request, deadline.Token, ct).ConfigureAwait(false);
+            return await Exchange(pipe, request, deadline.Token, ct, timing).ConfigureAwait(false);
         }
         catch (Exception e) when (CallFault.Mark(e, stage, ct)) { throw; }
     }
     // Everything after the server is verified. caller is the caller's own token, so its cancellation is not reported as a timeout.
-    public static async Task<Response> Exchange(Stream stream, Request request, CancellationToken deadline, CancellationToken caller = default)
+    public static Task<Response> Exchange(Stream stream, Request request, CancellationToken deadline, CancellationToken caller = default) =>
+        Exchange(stream, request, deadline, caller, null);
+
+    internal static async Task<Response> Exchange(Stream stream, Request request, CancellationToken deadline, CancellationToken caller, CallTiming? timing)
     {
         var stage = CallStage.Write;
         try
         {
+            if (timing != null) timing.Write = Stopwatch.GetTimestamp();
             await WriteAsync(stream, request, deadline).ConfigureAwait(false);
             stage = CallStage.Read;
+            if (timing != null) timing.Read = Stopwatch.GetTimestamp();
             return await ReadAsync<Response>(stream, deadline).ConfigureAwait(false);
         }
         catch (Exception e) when (CallFault.Mark(e, stage, caller)) { throw; }
     }
+}
+
+// Only the health task requests timestamps. No callbacks or extra deadlines during a call.
+internal sealed class CallTiming
+{
+    internal long Begin, End;
+    internal long? Connect, Verify, Write, Read;
 }
 
 public enum CallStage { Connect, Verify, Write, Read }

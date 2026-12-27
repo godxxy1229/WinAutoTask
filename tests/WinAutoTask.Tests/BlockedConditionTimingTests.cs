@@ -18,19 +18,18 @@ public sealed partial class EngineTests
         Version = db.Current.Generation, Session = new(1, false, seconds, epoch, "")
     }, console);
 
-    async Task ArmPause(int ms)
+    Task ArmPause(int ms)
     {
         var until = clock.Now.AddMilliseconds(ms);
         Assert.Null(Send(Operation.Pause, until: until).Error);
         Assert.True(Pulse().Paused);
         var probe = until + Readiness.Grace + TimeSpan.FromSeconds(1);
-        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        while (engine.ResumeHoldReason(probe) == Readiness.SchedulerHold)
-        {
-            await Task.Delay(2, limit.Token);
-            engine.Tick();
-        }
+        // Collect the existing check, then the queued check for this pause.
+        // Neither requires a real timer or a change to the virtual clocks.
+        engine.Tick();
+        if (engine.ResumeHoldReason(probe) == Readiness.SchedulerHold) engine.Tick();
         Assert.Equal(Readiness.PendingHold, engine.ResumeHoldReason(probe));
+        return Task.CompletedTask;
     }
 
     void AssertRetired(int count, bool intentional)

@@ -25,7 +25,7 @@ public partial class MainWindow
         using var process = Process.GetCurrentProcess();
         string session = Transport.WTSGetActiveConsoleSessionId() == process.SessionId
             ? T("로컬 콘솔") : T("원격 또는 비활성 세션 · 콘솔 전용 작업 제한");
-        string runtime = File.Exists(Path.Combine(AppContext.BaseDirectory, "coreclr.dll")) ? T("앱 전용") : T("공용");
+        string runtime = InstallationFiles.RuntimeText;
         PlatformInfo.Text = T("Windows 빌드 {0} · OS {1} · 앱 {2}", Environment.OSVersion.Version.Build.ToString(),
             RuntimeInformation.OSArchitecture, RuntimeInformation.ProcessArchitecture) +
             " · " + T(".NET {0} · {1}", Environment.Version, runtime) + " · SQLite " + PlatformVersions.WindowsSqlite() +

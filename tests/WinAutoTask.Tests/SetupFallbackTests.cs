@@ -114,15 +114,16 @@ public sealed partial class SetupServiceTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void PartlyRestoredPolicyRetriesOnlyWithoutInterveningActivity(bool laterStart)
+    public void RestoredRecoveryActionsCannotProveWhoDisabledStartup(bool laterStart)
     {
         FailPolicyRestoration();
         // Recovery actions were restored before the failed change of startup type.
         machine.Policy = ServicePolicy.Default(false) with { Start = ServiceStart.Disabled };
         if (laterStart) File.AppendAllText(Path.Combine(layout.DataDirectory, "service.log"), "start\n");
         Step().Rollback();
-        Assert.Equal(!laterStart, machine.Running);
-        Assert.Equal(laterStart ? ServiceStart.Disabled : ServiceStart.Automatic, machine.Policy.Start);
+        Assert.False(machine.Running);
+        Assert.Equal(ServiceStart.Disabled, machine.Policy.Start);
+        Assert.Equal(["tasks"], machine.Calls);
         Assert.Null(ServicePolicy.Read(layout.DataRoot));
     }
 }

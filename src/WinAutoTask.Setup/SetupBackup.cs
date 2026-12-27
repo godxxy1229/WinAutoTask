@@ -16,6 +16,7 @@ public sealed record SetupBackup(string Directory, bool HadService)
     public string AppCopy => Path.Combine(Directory, "App");
     string StateFile => Path.Combine(Directory, "state");
     string StorageFile => Path.Combine(Directory, "storage");
+    string OriginFile => Path.Combine(Directory, "origin");
     string BeforeFile => Path.Combine(Directory, "before");
     string CauseFile => Path.Combine(Directory, "cause");
 
@@ -25,7 +26,7 @@ public sealed record SetupBackup(string Directory, bool HadService)
     /// <summary>Why the update failed, or null when it ended without a recorded failure, such as a cancel or a power loss.</summary>
     public string? Cause => ReadWord(CauseFile);
 
-    public void RecordCause(string cause) => File.WriteAllText(CauseFile, cause);
+    public void RecordCause(string cause) => WriteThrough(CauseFile, cause);
 
     // Moving pending ends file recovery and records the outcome in one rename. A later repair
     // must compare against the package that actually committed, even if setup has since changed.
@@ -35,7 +36,11 @@ public sealed record SetupBackup(string Directory, bool HadService)
     internal void MarkRestored(SetupLayout layout) =>
         File.Move(layout.PendingFile, Path.Combine(Directory, RestoredFile));
 
-    public static SetupBackup Create(SetupLayout layout, bool hadService, DateTime utcNow, string before = "unknown")
+    public static SetupBackup Create(SetupLayout layout, bool hadService, DateTime utcNow, string before = "unknown") =>
+        Create(layout, hadService, utcNow, before, null, null);
+
+    internal static SetupBackup Create(SetupLayout layout, bool hadService, DateTime utcNow, string before,
+        SetupMachine? machine, ServicePolicy? policy)
     {
         System.IO.Directory.CreateDirectory(layout.BackupRoot);
         var stamp = utcNow.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
@@ -47,13 +52,20 @@ public sealed record SetupBackup(string Directory, bool HadService)
         try
         {
             WriteThrough(backup.StateFile, hadService ? "service=1" : "service=0");
-            File.WriteAllText(backup.BeforeFile, before);
+            WriteThrough(backup.BeforeFile, before);
             if (System.IO.Directory.Exists(layout.DataDirectory)) CopyTree(layout.DataDirectory, backup.DataCopy);
             // Keep the old programs intact until every file has been copied. Moving them
             // one by one can leave an incomplete rollback source after a sharing violation.
             if (hasPrograms && PayloadCompression.InstalledMode(layout.AppDirectory) is { } mode)
                 File.WriteAllText(backup.StorageFile, mode.ToString());
             if (hasPrograms) CopyTree(layout.AppDirectory, backup.AppCopy, SetupLayout.IsInnoUninstallerFile);
+            if (machine != null)
+            {
+                var origin = backup.Origin(machine.ProgramVersion(backup.AppCopy), SetupVersion.OfData(backup.DataCopy));
+                WriteThrough(backup.OriginFile, origin);
+                if (policy != null)
+                    (policy with { Attempt = name, Step = RegistrationStep.RestorePolicy, Restoring = false, BeforeStart = null }).Save(backup.Directory);
+            }
             string marker = Path.Combine(backup.Directory, "pending.tmp");
             WriteThrough(marker, name);
             File.Move(marker, layout.PendingFile);
@@ -71,7 +83,13 @@ public sealed record SetupBackup(string Directory, bool HadService)
 
     public static SetupBackup? Pending(SetupLayout layout)
     {
-        if (!File.Exists(layout.PendingFile)) return null;
+        try
+        {
+            if (File.GetAttributes(layout.PendingFile).HasFlag(FileAttributes.Directory))
+                throw new SetupReviewException("The pending backup marker is not a file.");
+        }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
         var name = ReadMarker(layout.PendingFile);
         if (name == null || !SetupLayout.IsBackupName(name)) throw new SetupReviewException("The pending backup marker is not valid.");
         var directory = Path.Combine(layout.BackupRoot, name);
@@ -87,6 +105,19 @@ public sealed record SetupBackup(string Directory, bool HadService)
             "service=0" when !File.Exists(ServicePolicy.PathIn(directory)) => new(directory, false),
             _ => null
         };
+
+    internal ServicePolicy PreviousPolicy(SetupLayout layout)
+    {
+        var policy = ServicePolicy.Read(Directory);
+        bool hasOrigin = File.Exists(OriginFile);
+        if (policy?.Attempt != null || hasOrigin)
+        {
+            if (!hasOrigin || policy?.Attempt != Path.GetFileName(Directory) || policy.Step != RegistrationStep.RestorePolicy)
+                throw new SetupReviewException("The service policy does not match the pending installation attempt.");
+        }
+        // Legacy helpers moved the policy into the backup after publishing pending.
+        return policy ?? ServicePolicy.Read(layout.DataRoot) ?? ServicePolicy.Default();
+    }
 
     /// <summary>
     /// Puts the previous program files and data back. Files that already match are left alone, so a program that
@@ -157,7 +188,13 @@ public sealed record SetupBackup(string Directory, bool HadService)
         if (KeepChangedData(layout, DateTime.UtcNow, log) is { } changed)
             log?.Write("Data changed after the backup. The changed data was kept before restoring the backup: " + changed);
         // A locked DB can make the cleanup fail. Keep the marker in place throughout, including retries.
-        WriteThrough(layout.PauseMarker, SetupLayout.PauseReason);
+        var savedPause = Path.Combine(DataCopy, Path.GetFileName(layout.PauseMarker));
+        if (File.Exists(savedPause) && !IsNormalPause(savedPause))
+        {
+            // Preserve an outstanding recovery or a damaged marker for the engine to diagnose.
+            if (!Same(savedPause, layout.PauseMarker)) File.Copy(savedPause, layout.PauseMarker, true);
+        }
+        else WriteThrough(layout.PauseMarker, SetupLayout.PauseReason);
         var stage = new DirectoryInfo(Path.Combine(layout.BackupRoot, "restore.tmp"));
         if (stage.Exists) DeleteOwned(stage);
         stage.Create();
@@ -196,7 +233,8 @@ public sealed record SetupBackup(string Directory, bool HadService)
             && !n.Equals(SetupLayout.DataVersionName, StringComparison.OrdinalIgnoreCase) && !Unchanged(n)).ToArray();
         if (changed.Length == 0) return null;
         var root = new DirectoryInfo(layout.BackupRoot);
-        var older = ChangedCopies(layout);
+        var source = Path.GetFileName(Directory);
+        var older = ChangedCopies(layout).Where(c => c.Source == source).ToArray();
         // A recovery that stopped after this step finds its own copy here.
         if (older.Any(c => changed.All(n => Same(Path.Combine(c.Folder.FullName, "Data", n), Path.Combine(layout.DataDirectory, n))))) return null;
         var stage = new DirectoryInfo(Path.Combine(root.FullName, "changed.tmp"));
@@ -207,8 +245,9 @@ public sealed record SetupBackup(string Directory, bool HadService)
         var marker = Path.Combine(data, Path.GetFileName(layout.PauseMarker));
         if (!File.Exists(marker)) WriteThrough(marker, SetupLayout.PauseReason);
         // The clock can be set back between attempts, so the order within one recovery is counted.
-        var source = Path.GetFileName(Directory);
-        int order = older.Where(c => c.Source == source).Select(c => c.Order).DefaultIfEmpty().Max() + 1;
+        int last = older.Select(c => c.Order).DefaultIfEmpty().Max();
+        if (last == int.MaxValue) throw new SetupReviewException("No further recovery sequence numbers are available.");
+        int order = last + 1;
         WriteThrough(Path.Combine(stage.FullName, SourceFile), source + " " + order.ToString(CultureInfo.InvariantCulture));
         var full = "changed-" + utcNow.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
         var name = full;
@@ -251,11 +290,18 @@ public sealed record SetupBackup(string Directory, bool HadService)
             {
                 var file = new FileInfo(Path.Combine(d.FullName, SourceFile));
                 var words = file.Exists && file.Length <= 64 ? File.ReadAllText(file.FullName).Split(' ') : [];
-                return words.Length == 2 && int.TryParse(words[1], NumberStyles.None, CultureInfo.InvariantCulture, out int order)
-                    ? (d, words[0], order) : (d, (string?)null, 0);
-            }).ToArray();
+                return words.Length == 2 && SetupLayout.IsBackupName(words[0]) &&
+                    int.TryParse(words[1], NumberStyles.None, CultureInfo.InvariantCulture, out int order) && order > 0
+                    ? (d, Source: words[0], order) : (d, Source: (string?)null, 0);
+            }).Where(copy => copy.Source != null).ToArray();
 
     static bool IsMeasurement(string name) => name.StartsWith("measure" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsNormalPause(string file)
+    {
+        var flag = new FileInfo(file).Length > 7 ? [] : File.ReadAllBytes(file);
+        return flag is [1] || flag.AsSpan().SequenceEqual("install"u8);
+    }
 
     static string[] Files(string root) => System.IO.Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
         .Select(f => Path.GetRelativePath(root, f)).ToArray();
@@ -395,24 +441,23 @@ public sealed record SetupBackup(string Directory, bool HadService)
         var older = folders.Where(d => SetupLayout.IsPreviousDataName(d.Name)).ToArray();
         // A late retry must not undo an already published upgrade. Keep the source when
         // the order is uncertain, including different profiles from the same release.
-        if (!current && older.Any(d => SetupVersion.Parse(SetupLayout.PreviousDataVersion(d.Name))?.CompareTo(release) >= 0))
-            return null;
-        string? name = null;
-        // Data of an unknown version never replaces a copy with a known one.
-        if (release != null || older.Length == 0)
+        bool confirmed = current && OpenBackup(source.FullName) is { HadService: true };
+        if (older.Length > 0 && (release == null || !confirmed &&
+            older.Any(d => SetupVersion.ParseMarker(SetupLayout.PreviousDataVersion(d.Name))?.CompareTo(release) >= 0)))
         {
-            var stage = new DirectoryInfo(Path.Combine(root.FullName, "previous.tmp"));
-            if (stage.Exists) DeleteOwned(stage);
-            // Optional measurement logs can be large and are not needed to go back.
-            CopyTree(Path.Combine(source.FullName, "Data"), Path.Combine(stage.FullName, "Data"),
-                IsMeasurement);
-            var full = $"previous-{release?.ToString() ?? UnknownVersion}-{source.Name}";
-            name = full;
-            for (int i = 1; System.IO.Directory.Exists(Path.Combine(root.FullName, name)); i++) name = full + "-" + i.ToString(CultureInfo.InvariantCulture);
-            System.IO.Directory.Move(stage.FullName, Path.Combine(root.FullName, name));
-            // The new copy is complete, so an older one is no longer needed.
-            foreach (var directory in older) DeleteOwned(directory);
+            log?.Write($"Cannot confirm that {source.Name} supersedes the published data. Kept both sources for review.");
+            return null;
         }
+        var stage = new DirectoryInfo(Path.Combine(root.FullName, "previous.tmp"));
+        if (stage.Exists) DeleteOwned(stage);
+        // Optional measurement logs can be large and are not needed to go back.
+        CopyTree(Path.Combine(source.FullName, "Data"), Path.Combine(stage.FullName, "Data"), IsMeasurement);
+        var full = $"previous-{release?.ToString() ?? UnknownVersion}-{source.Name}";
+        var name = full;
+        for (int i = 1; System.IO.Directory.Exists(Path.Combine(root.FullName, name)); i++) name = full + "-" + i.ToString(CultureInfo.InvariantCulture);
+        System.IO.Directory.Move(stage.FullName, Path.Combine(root.FullName, name));
+        // The new copy is complete, so an older one is no longer needed.
+        foreach (var directory in older) DeleteOwned(directory);
         File.Delete(mark);
         return name;
     }
@@ -451,16 +496,39 @@ public sealed record SetupBackup(string Directory, bool HadService)
     bool HasDatabase()
     {
         var database = new FileInfo(Path.Combine(DataCopy, "state.db"));
-        return database.Exists && database.Length > 0;
+        try { return database.Length > 0; }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+    }
+
+    string Origin(SetupVersion? program, SetupVersion? data) =>
+        $"attempt={Path.GetFileName(Directory)} service={(HadService ? 1 : 0)} program={program?.ToString() ?? UnknownVersion} " +
+        $"data={data?.ToString() ?? UnknownVersion} database={(HasDatabase() ? 1 : 0)}";
+
+    // Older backups have only state and the copied files. New attempts also pin the
+    // evidence before pending is published, including the absence of a version note.
+    internal void CheckOrigin(SetupVersion? program, SetupVersion? data)
+    {
+        try
+        {
+            using var file = File.OpenRead(OriginFile);
+            using var reader = new StreamReader(file);
+            if (file.Length <= 256 && reader.ReadToEnd() == Origin(program, data)) return;
+            throw new SetupReviewException("The backup no longer matches the original installation attempt.");
+        }
+        catch (FileNotFoundException) { }
     }
 
     string? ReplacedVersion(SetupMachine machine, SetupVersion? package)
     {
-        if (!HasDatabase()) return null;
-        // An older setup can run over newer data without converting it, so the newer of the two wrote the data.
         var program = machine.ProgramVersion(AppCopy);
         var data = SetupVersion.OfData(DataCopy);
-        var previous = data?.CompareTo(program) > 0 ? data : program;
+        CheckOrigin(program, data);
+        if (!HasDatabase()) return null;
+        if (package == null) throw new SetupReviewException("The committing package version is unknown.");
+        // After an interrupted first install the new binaries may still be present.
+        // Without a registered service only the restored data can identify its writer.
+        var previous = !HadService || data?.CompareTo(program) > 0 ? data : program;
         if (previous == null) return UnknownVersion;
         return previous.CompareTo(package) < 0 ? previous.ToString() : null;
     }

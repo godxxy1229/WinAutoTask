@@ -182,6 +182,7 @@ public sealed partial class EngineTests
     public async Task LockAndUnlockWhileWorkerChecksConsoleCannotReviveApproval()
     {
         ConfirmPower(ActionKind.Restart);
+        clock.Monotonic = new ConsoleTime();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var release = new ManualResetEventSlim();
         engine.ReadPowerConsole = _ =>
@@ -219,6 +220,7 @@ public sealed partial class EngineTests
         Idle(118);
         Step(2000);
         Assert.Null(engine.Handle(new(Operation.Confirm) { Token = warning.Token }, PowerTray).Error);
+        clock.Monotonic = new ConsoleTime();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var release = new ManualResetEventSlim();
         engine.ReadPowerConsole = _ =>

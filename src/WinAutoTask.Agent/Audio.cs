@@ -36,8 +36,21 @@ static class Audio
     // Null means Windows has no usable default output, for example no device, a removed device or a stopped audio service.
     public static AudioLevel? Read() => Use(null);
     // Applies the master level and returns what the endpoint reports afterwards.
-    public static AudioLevel? Set(float level) => Use(Math.Clamp(level, 0f, 1f));
-    static AudioLevel? Use(float? level)
+    public static Result Set(int percent, ActionGuard guard)
+    {
+        Result? blocked = null;
+        var after = Use(volume =>
+        {
+            blocked = guard.Begin();
+            if (blocked != null) return false;
+            volume.SetMasterVolumeLevelScalar(Math.Clamp(percent / 100f, 0f, 1f), 0);
+            guard.Record(true, AgentMessages.VolumeUnconfirmed);
+            return true;
+        });
+        if (blocked != null) return blocked;
+        return after == null ? guard.Interrupted(Result.Fail(AgentMessages.NoAudio)) : AgentMessages.Volume(percent, after);
+    }
+    static AudioLevel? Use(Func<IVolume, bool>? apply)
     {
         IDevices? api = null;
         IDevice? speaker = null;
@@ -49,7 +62,7 @@ static class Audio
             var id = typeof(IVolume).GUID;
             speaker.Activate(ref id, 23, 0, out endpoint);
             var volume = (IVolume)endpoint;
-            if (level is { } value) volume.SetMasterVolumeLevelScalar(value, 0);
+            if (apply != null && !apply(volume)) return null;
             volume.GetMasterVolumeLevelScalar(out float scalar);
             volume.GetMute(out int muted);
             return new(scalar, muted != 0);

@@ -12,8 +12,12 @@ public sealed partial class Coordinator
     const int WaitDriftMs = 500;
     readonly record struct SessionMark(int Id, bool Locked, string Input);
     // Taken when SQLite first reports BUSY. Any difference at the end of the wait means the slot is only recorded.
-    sealed record StoreWait(State State, string? Hardware, SessionMark? Session, bool Changed);
+    sealed record StoreWait(State State, string? Hardware, SessionMark? Session, bool Changed)
+    {
+        public HashSet<Occurrence>? Collisions;
+    }
     StoreWait? storeWait;
+    HashSet<Occurrence>? interruptedDisplays;
     // Remember the original time and input key if the first claim itself
     // failed. A later heartbeat can already describe a different idle period.
     (Occurrence Slot, bool RetryOn)? failedCondition;
@@ -28,7 +32,9 @@ public sealed partial class Coordinator
     void ObserveStoreWait(int code)
     {
         if (code != 5 || fault) storeWait = null;
-        else if (!transient) storeWait = new(State, hardware, Mark(Online ? active : null), changing);
+        else if (!transient) storeWait = new(State, hardware, Mark(Online ? active : null), changing)
+            { Collisions = interruptedDisplays };
+        interruptedDisplays = null;
         changing = false;
     }
     // An operator decision or an intervening input change invalidates the retry.
@@ -54,6 +60,10 @@ public sealed partial class Coordinator
     (string Reason, Occurrence[] Held) AfterWait(DateTimeOffset now, long run, long up, List<Occurrence> conditions)
     {
         if (storeWait is not { } before || fault || highWater != null || State.Paused || !Continuous(now, run, up)) return (ClockGap, []);
+        // A small correction can put an observed slot ahead of now and make
+        // the last heartbeat look offline. Missed only covers through now.
+        if (before.Collisions is { } rejected)
+            store.SkipBatch(rejected.Where(o => o.Due > now), now, SlotCollision);
         if (before.Changed || !ReferenceEquals(before.State, State) || pauseRequested || restricted || lowDisk || store.Uncertain ||
             before.Hardware != hardware || before.Session != Mark(Online ? active : null)) return (StorageBusy, []);
         var from = now.AddSeconds(-2);
@@ -61,13 +71,23 @@ public sealed partial class Coordinator
         // A monitor command for the same screen that is just as recent or about to run wins over the late one.
         var slots = Planner.Range(State.Rules.Where(r => r.Monitor), from, now.AddSeconds(DisplayReplySeconds), zone, includeSkips: true)
             .Concat(conditions.Where(o => o.Rule.Monitor && !Planner.TooLate(o.Due, now)))
-            .Where(o => DateRules.Exclusion(o.Rule, o.Due, zone) == null).ToArray();
+            .Where(o => DateRules.Exclusion(o.Rule, o.Due, zone) == null && !store.HasClaim(o)).ToArray();
+        bool Collision(Occurrence slot)
+        {
+            if (before.Collisions?.Contains(slot) == true) return true;
+            if (!slots.Any(other => other.Rule.Id != slot.Rule.Id && Planner.SameTarget(slot.Rule, other.Rule)) &&
+                !pending.Values.Any(j => (!j.DisplayCatchUp || j.Sent || j.Work != null) &&
+                    Planner.SameTarget(slot.Rule, j.O.Rule) && FinishedDisplay(j, now) == null)) return false;
+            // A second BUSY can outlast the other command's delivery window.
+            if (slot.Rule.Calendar) (before.Collisions ??= []).Add(slot);
+            return true;
+        }
         // Keep the short retry for an otherwise eligible ON whose claim hit
         // BUSY. Conditions first reached inside the wait are only recorded.
         var ready = slots.Where(o => o.Rule.Action == ActionKind.MonitorOn && o.Due <= now && !Planner.TooLate(o.Due, now) &&
             (o.Rule.Calendar ? o.Due >= started.AddSeconds(State.Settings.StartWait) :
                 failedCondition is { RetryOn: true } failed && o == failed.Slot && (o.Rule.Trigger != Trigger.Idle || Online)) &&
-            !slots.Any(other => other.Rule.Id != o.Rule.Id && Planner.SameTarget(o.Rule, other.Rule))).ToArray();
+            !Collision(o)).ToArray();
         return (StorageBusy, ready.Length > 0 && SameZone() ? ready : []);
     }
 

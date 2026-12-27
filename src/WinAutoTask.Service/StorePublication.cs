@@ -27,8 +27,29 @@ public sealed partial class Store
         if (publicationRetry is { } pending) PublishRecovered(pending);
     });
 
+    internal Task MaintainPendingAsync(DateTimeOffset? due, bool retry) => Task.Run(() =>
+    {
+        if (Unavailable || ClockReview) throw new InvalidOperationException("Maintenance suspended");
+        if (due is { } now)
+        {
+            using var source = Open(Path.Combine(root, "state.db"), SqliteOpenMode.ReadWrite);
+            Maintain(source, now);
+        }
+        // PublicationFailed already reports the lock. Only a retention error
+        // should reschedule the daily sweep after five minutes.
+        if (retry && publicationRetry is { } pending)
+        {
+            try { PublishRecovered(pending); }
+            catch (Exception e) when (PublicationError(e)) { Audit.Log("Protected backup still pending"); }
+        }
+    });
+
+    readonly object draftGate = new();
     internal Task<SnapshotDraft> StageAsync(DateTimeOffset now, Schedule[]? protectedRules) =>
-        Task.Run(() => PrepareBackup(now, false, protectedRules, staged: true));
+        Task.Run(() =>
+        {
+            lock (draftGate) return PrepareBackup(now, false, protectedRules, staged: true);
+        });
 
     SnapshotDraft PrepareBackup(DateTimeOffset now, bool maintenance, Schedule[]? protectedRules, bool staged)
     {
@@ -36,7 +57,16 @@ public sealed partial class Store
         if (Unavailable || ClockReview) throw new InvalidOperationException("Backup suspended");
         // A sharing violation may have delayed publication. Never let a new export
         // or edit silently overwrite the only pending recovery copy.
-        if (publicationRetry is { } retry) PublishRecovered(retry);
+        if (publicationRetry is { } retry)
+        {
+            if (maintenance)
+            {
+                using var live = Open(Path.Combine(root, "state.db"), SqliteOpenMode.ReadWrite);
+                Maintain(live, now);
+            }
+            PublishRecovered(retry);
+            if (maintenance) return new(null, started);
+        }
         if (protectedRules != null && LatestSnapshot(listing: false) is { } existing)
         {
             using var saved = Open(Path.Combine(root, existing), SqliteOpenMode.ReadOnly);
@@ -54,13 +84,40 @@ public sealed partial class Store
         if (draft.Pending is not { } pending) return;
         // Open the actual candidate as a restore would. A committed draft
         // may have spent an arbitrary time on disk before this rename.
-        using (var copy = Open(pending, SqliteOpenMode.ReadOnly)) ValidateSnapshot(copy);
+        RequireStandalone(pending);
+        using (var copy = Open(pending, SqliteOpenMode.ReadOnly))
+        {
+            ValidateSnapshot(copy);
+            if (draft.Committed) CheckDraftOwner(pending, copy);
+        }
         string file = Path.Combine(root, Path.GetFileName(pending)[..32]);
+        CheckSnapshotPath(file);
+        _ = HasFile(file); // also reject a directory or reparse point
         File.Move(pending, file, true);
+        lastPublished = file;
         publicationRetry = null;
         Interlocked.Exchange(ref lastBackupMs, Environment.TickCount64 - draft.Started);
         Interlocked.Increment(ref storageRevision);
         RemoveOlderBackups(file);
+    }
+
+    void CheckDraftOwner(string pending, SqliteConnection copy)
+    {
+        // Only the live transaction may authorize publication. Older versions
+        // wrote the GUID in the owner alone. New copies must match on both sides.
+        using var identity = copy.CreateCommand();
+        identity.CommandText = "SELECT v FROM meta WHERE k='snapshot-draft'";
+        var tag = identity.ExecuteScalar();
+        using var owner = Open(Path.Combine(root, "state.db"), SqliteOpenMode.ReadOnly);
+        using var check = owner.CreateCommand();
+        check.CommandText = """
+            SELECT v,(SELECT v FROM meta WHERE k='snapshot-draft') FROM meta WHERE k='protected-snapshot'
+            """;
+        using var result = check.ExecuteReader();
+        var name = Path.GetFileName(pending);
+        if (!result.Read() || result.GetString(0) != name || HasFile(pending + ".held") ||
+            !(tag == null && result.IsDBNull(1) || Equals(tag, name) && Equals(result[1], name)))
+            throw RequireReview();
     }
 
     static bool PublicationError(Exception e) => e is SqliteException or IOException or UnauthorizedAccessException
@@ -69,7 +126,7 @@ public sealed partial class Store
 
     internal void PublishCommitted(SnapshotDraft draft)
     {
-        if (!draft.Committed || draft.Pending == null) return;
+        if (!draft.Committed || draft.Pending == null || publicationRetry != draft.Pending) return;
         try { Publish(draft); }
         catch (Exception e) when (PublicationError(e))
         {
@@ -89,7 +146,11 @@ public sealed partial class Store
 
     void PublishRecovered(string pending)
     {
-        if (!HasFile(pending)) { publicationRetry = null; return; } // Already renamed.
+        if (!HasFile(pending))
+        {
+            if (publicationRetry == pending) throw new InvalidDataException("Missing committed backup");
+            return; // A prior process may already have completed the rename.
+        }
         long started = Environment.TickCount64;
         using var draft = new SnapshotDraft(pending, started) { Committing = true, Committed = true };
         Publish(draft);
@@ -100,7 +161,9 @@ public sealed partial class Store
     void RecoverPublication()
     {
         publicationRetry = null;
+        lastPublished = null;
         var key = Get("protected-snapshot");
+        HoldUnlinkedDrafts(key);
         if (key != null && IsDraftName(key))
         {
             var pending = Path.Combine(root, key);
@@ -111,16 +174,5 @@ public sealed partial class Store
                 Audit.Log("Protected backup requires retry");
             }
         }
-        try
-        {
-            foreach (var path in Directory.EnumerateFiles(root, "snapshot-*.bak.*.pending"))
-            {
-                var name = Path.GetFileName(path);
-                if (!name.Equals(key, StringComparison.OrdinalIgnoreCase) && IsDraftName(name))
-                    DeleteTemporary(path);
-            }
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        { Audit.Log("Incomplete backup cleanup deferred"); }
     }
 }

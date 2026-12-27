@@ -1,7 +1,7 @@
 ﻿; WinAutoTask machine-wide installer (Inno Setup 6.4 or later).
 ; Compile with:
 ;   ISCC /DAppSource=<absolute app folder> /DOutputRoot=<absolute output folder> /DVariant=Lite|Offline
-;        /DRuntimeUrl=<official .NET 10 Desktop Runtime URL> /DTargetArch=<x64|arm64> /DRuntimeHash=<sha256> /DAppVersion=0.2.0-beta.29 WinAutoTask.iss
+;        /DRuntimeUrl=<official .NET 10 Desktop Runtime URL> /DTargetArch=<x64|arm64> /DRuntimeHash=<sha256> /DAppVersion=0.2.0-beta.32 WinAutoTask.iss
 ; RuntimeUrl and RuntimeHash are required only for the Lite variant.
 ; Offline also requires /DSharedSource=<Lite app folder> /DMinSharedPatch=<bundled patch>.
 ; The interactive runtime check reads only local folders and the registry. Setup downloads nothing
@@ -30,7 +30,7 @@
   #define Variant "Lite"
 #endif
 #ifndef AppVersion
-  #define AppVersion "0.2.0-beta.29"
+  #define AppVersion "0.2.0-beta.32"
 #endif
 #if Variant == "Lite"
   #ifndef RuntimeUrl
@@ -233,8 +233,6 @@ english.RtLzx=compressed with LZX
 korean.RtLzx=LZX 압축
 english.RtXpress=compressed with XPRESS4K
 korean.RtXpress=XPRESS4K 압축
-english.RtNoCompression=uncompressed
-korean.RtNoCompression=압축 안 함
 english.RtDownloadOffline=None. This installer works without an internet connection.
 korean.RtDownloadOffline=없음. 인터넷 연결 없이 설치합니다.
 english.RtNoteOlder=Installed .NET %1 is older than the bundled %2, so Automatic uses the bundled copy.
@@ -324,6 +322,10 @@ english.OutcomeUnchanged=The previous version and its automation state were not 
 korean.OutcomeUnchanged=이전 버전과 자동화 상태는 바뀌지 않았습니다.
 english.OutcomeStopped=The previous version is in place, but its service is not running, so no schedules run.%n%nStart the WinAutoTask service or run setup again.
 korean.OutcomeStopped=이전 버전은 그대로 있지만 서비스가 실행되지 않아 예약이 동작하지 않습니다.%n%nWinAutoTask 서비스를 시작하거나 설치를 다시 실행하세요.
+english.StopReview=The WinAutoTask service was running before setup. Ask an administrator to check whether the stop was intentional and review the startup type. Start only if needed. Resume automation separately.
+korean.StopReview=설치 전 실행 중이던 WinAutoTask 서비스가 중지되었습니다. 관리자가 중지 의도와 시작 유형을 확인한 뒤 필요할 때만 서비스를 시작하세요. 자동화는 별도로 재개하세요.
+english.StopPreserved=Setup kept the WinAutoTask service stopped or disabled as before.
+korean.StopPreserved=WinAutoTask 서비스의 기존 중지 상태 또는 사용 안 함 설정을 유지했습니다.
 english.OutcomeUnverified=Setup could not confirm the previous version or its automation state. Check the service and schedules before relying on them.
 korean.OutcomeUnverified=이전 버전이나 자동화 상태를 확인하지 못했습니다. 사용하기 전에 서비스와 예약을 확인하세요.
 english.UninstallFailed=WinAutoTask could not be unregistered, so nothing was removed.%n%n%1
@@ -334,6 +336,16 @@ english.BuiltInReview=An administrator needs to review the existing service, sch
 korean.BuiltInReview=기존 서비스, 예약 작업 또는 프로그램 폴더를 관리자가 확인해야 합니다.%n%n%1
 english.BuiltInStopped=Removal stopped before any program file was deleted. The service may be stopped. Run the uninstaller again, or repair with WinAutoTask-Offline-{#TargetArch}.exe.%n%n%1
 korean.BuiltInStopped=프로그램 파일을 삭제하기 전에 제거를 중단했습니다. 서비스가 중지되어 있을 수 있습니다. 제거를 다시 실행하거나 WinAutoTask-Offline-{#TargetArch}.exe로 복구하세요.%n%n%1
+english.RtNoCompression=uncompressed
+korean.RtNoCompression=압축 안 함
+english.FinishedShared=Shared .NET 10 Desktop Runtime
+korean.FinishedShared=공용 .NET 10 Desktop Runtime
+english.FinishedPrivate=Private .NET 10 · Core and desktop files %1
+korean.FinishedPrivate=앱 전용 .NET 10 · 주요 런타임 파일 %1
+english.FinishedPartial=use different compression modes
+korean.FinishedPartial=압축 상태 다름
+english.FinishedUnknown=compression unverified
+korean.FinishedUnknown=압축 확인 불가
 english.FinishedPaused=Open WinAutoTask to create or review schedules. Automation stays paused until you select Resume automation. Settings and history are kept in %1.
 korean.FinishedPaused=WinAutoTask를 열고 예약을 만들거나 확인하세요. 직접 ‘자동화 재개’를 누를 때까지 일시 중지됩니다. 설정과 기록은 %1에 보관됩니다.
 english.ShortcutComment=Open WinAutoTask
@@ -373,7 +385,8 @@ const
 
 var
   TempHelper: String;
-  HelperResult: String;
+  HelperResult, InstalledRuntime: String;
+  HelperStop: String;
   Prepared, Installed, RolledBack: Boolean;
   FailureExitCode: Integer;
   FailureMessage: String;
@@ -610,13 +623,13 @@ function WofIsExternalFile(Path: String; var Compressed: BOOL; var Provider: DWO
   var Info: TWofFileInfo; var Bytes: DWORD): Integer;
   external 'WofIsExternalFile@{sys}\wofutil.dll stdcall delayload setuponly';
 
-function FileStorage(const Path: String): String;
+function ObservedStorage(const Path: String): String;
 var
   Compressed: BOOL;
   Provider, Bytes: DWORD;
   Info: TWofFileInfo;
 begin
-  Result := 'lzx';
+  Result := 'unknown';
   if not FileExists(Path) then Exit;
   Compressed := False;
   Provider := 0;
@@ -630,8 +643,25 @@ begin
   end;
   if not Compressed then
     Result := 'none'
-  else if (Provider = 2) and (Info.Algorithm <> 1) then
-    Result := 'xpress4k';
+  else if (Provider = 2) and (Bytes >= 4) then
+  begin
+    if Info.Algorithm = 1 then Result := 'lzx'
+    else if Info.Algorithm = 0 then Result := 'xpress4k';
+  end;
+end;
+
+{ Use a default only for the next install choice, never as evidence of actual compression. }
+function FileStorage(const Path: String): String;
+begin
+  Result := ObservedStorage(Path);
+  if Result = 'unknown' then Result := 'lzx';
+end;
+
+function PairStorage(const Core, Desktop: String): String;
+begin
+  if (Core = 'unknown') or (Desktop = 'unknown') then Result := 'unknown'
+  else if Core <> Desktop then Result := 'mixed'
+  else Result := Core;
 end;
 
 { Reads the mode that the setup helper recorded beside an uncompressed backup. }
@@ -1380,6 +1410,10 @@ end;
 procedure HelperOutput(const S: String; const Error, FirstLine: Boolean);
 begin
   Log(S);
+  if Pos(' Service stop: review.', S) > 0 then
+    HelperStop := 'review'
+  else if Pos(' Service stop: preserved.', S) > 0 then
+    HelperStop := 'preserved';
   if Pos(' Result: app=', S) > 0 then
     HelperResult := S + ' ';
 end;
@@ -1389,6 +1423,7 @@ begin
   Result := False;
   Code := -1;
   HelperResult := '';
+  HelperStop := '';
   Log('Running WinAutoTask setup helper');
   if not FileExists(Exe) then
   begin
@@ -1432,6 +1467,14 @@ begin
   Result := Copy(Result, 1, Pos(' ', Result) - 1);
 end;
 
+function ServiceStopText: String;
+begin
+  Result := '';
+  if ResultWord('service') <> 'stopped' then Exit;
+  if HelperStop = 'review' then Result := CustomMessage('StopReview')
+  else if HelperStop = 'preserved' then Result := CustomMessage('StopPreserved');
+end;
+
 { What the last helper step left behind, in the user's language. Empty when no version was
   installed before, or when the helper reported nothing. }
 function OutcomeText: String;
@@ -1444,6 +1487,8 @@ begin
   Automation := ResultWord('automation');
   if (App = 'restored') or (App = 'unchanged') then
   begin
+    Result := ServiceStopText;
+    if Result <> '' then Exit;
     if Automation = 'none' then Exit;
     if ResultWord('service') = 'stopped' then
       Result := CustomMessage('OutcomeStopped')
@@ -1682,6 +1727,28 @@ begin
   Prepared := True;
 end;
 
+function InstalledRuntimeText: String;
+var
+  Root, Mode, Description: String;
+begin
+  Root := AddBackslash(AppFolder);
+  if not FileExists(Root + 'coreclr.dll') then
+  begin
+    Log('Runtime result: runtime=shared compression=na');
+    Result := CustomMessage('FinishedShared');
+    Exit;
+  end;
+  Mode := PairStorage(ObservedStorage(Root + 'System.Private.CoreLib.dll'),
+                      ObservedStorage(Root + 'PresentationFramework.dll'));
+  Log('Runtime result: runtime=private compression=' + Mode);
+  if Mode = 'lzx' then Description := 'LZX'
+  else if Mode = 'xpress4k' then Description := 'XPRESS4K'
+  else if Mode = 'none' then Description := CustomMessage('RtNoCompression')
+  else if Mode = 'mixed' then Description := CustomMessage('FinishedPartial')
+  else Description := CustomMessage('FinishedUnknown');
+  Result := FmtMessage(CustomMessage('FinishedPrivate'), [Description]);
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Code, RollbackCode, TrayCode: Integer;
@@ -1702,6 +1769,7 @@ begin
   if (Code = 0) and RunHelper(ExpandConstant('{app}\') + HelperName, 'install' + Args, Code) then
   begin
     Installed := True;
+    InstalledRuntime := InstalledRuntimeText;
     { Ordinary [Run] entries execute before ssPostInstall. Start the session
       agent only after the service is ready and the installer has committed. }
     if not WizardSilent then
@@ -1764,6 +1832,8 @@ begin
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
+var
+  Guidance: String;
 begin
   if RuntimePage <> nil then
     if CurPageID = RuntimePage.ID then
@@ -1776,7 +1846,11 @@ begin
   if CurPageID <> wpFinished then
     Exit;
   if Installed then
-    WizardForm.FinishedLabel.Caption := WizardForm.FinishedLabel.Caption + #13#10#13#10 + FmtMessage(CustomMessage('FinishedPaused'), [DataFolder])
+  begin
+    Guidance := ServiceStopText;
+    if Guidance = '' then Guidance := FmtMessage(CustomMessage('FinishedPaused'), [DataFolder]);
+    WizardForm.FinishedLabel.Caption := InstalledRuntime + #13#10#13#10 + Guidance;
+  end
   else if FailureExitCode <> 0 then
     WizardForm.FinishedLabel.Caption := FailureMessage;
 end;

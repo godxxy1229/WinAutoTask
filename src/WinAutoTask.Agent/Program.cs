@@ -46,10 +46,12 @@ sealed class Hotkeys : NativeWindow, IDisposable
     readonly HotkeyBindings bindings;
     public string? Error => bindings.Incomplete ? Failed : null;
     readonly Action<Schedule> arrived;
+    readonly Action sessionChanged;
     // arrived is raised on the UI thread as soon as a registered key is pressed.
-    public Hotkeys(Action<Schedule> arrived)
+    public Hotkeys(Action<Schedule> arrived, Action sessionChanged)
     {
         this.arrived = arrived;
+        this.sessionChanged = sessionChanged;
         CreateHandle(new CreateParams { Parent = new IntPtr(-3) });
         bindings = new((id, modifiers, key) => RegisterHotKey(Handle, id, modifiers, key), id => UnregisterHotKey(Handle, id));
         // A short lock or suspend can fit between two unlocked pulses. Reuse the message-only window.
@@ -79,7 +81,10 @@ sealed class Hotkeys : NativeWindow, IDisposable
         const int SessionChange = 0x02B1, PowerBroadcast = 0x0218, Hotkey = 0x0312;
         const int Suspend = 4, ResumeCritical = 6, Resume = 7, ResumeAutomatic = 18;
         if (m.Msg == SessionChange || m.Msg == PowerBroadcast && m.WParam is Suspend or ResumeCritical or Resume or ResumeAutomatic)
+        {
             Discard();
+            sessionChanged();
+        }
         else if (m.Msg == Hotkey)
         {
             var now = Tray.HotkeyNow;
@@ -162,6 +167,10 @@ sealed class Tray : ApplicationContext
             // An ON key can arrive while an unrelated pulse is still in flight.
             if (rule.Action == ActionKind.MonitorOn) displays.ObserveOn(rule.Display);
             RequestPulse(true);
+        }, () =>
+        {
+            StopSessionWork();
+            SessionActions.ResetIdle();
         });
         launcher = new Launcher(() => Notify(T("설정 화면을 열지 못했습니다."), ToolTipIcon.Error));
         var menu = new ContextMenuStrip();
@@ -208,11 +217,12 @@ sealed class Tray : ApplicationContext
     }
     // Returns a task that becomes true when the shell displays this balloon, or null when Windows could not take the request.
     // A newer balloon ends the wait for the previous one, which then stays unconfirmed.
-    Task<bool>? Notify(string message, ToolTipIcon icon)
+    Task<bool>? Notify(string message, ToolTipIcon icon, Func<bool>? canShow = null)
     {
+        if (FindWindowW("Shell_TrayWnd", null) == 0) { AgentLog.Note("balloon-no-shell"); return null; }
+        if (canShow != null && !canShow()) return null;
         shown?.TrySetResult(false);
         shown = null;
-        if (FindWindowW("Shell_TrayWnd", null) == 0) { AgentLog.Note("balloon-no-shell"); return null; }
         long now = Environment.TickCount64;
         PruneUnshown(now);
         // Past the cap the oldest entry is dropped, so no show event is trusted until that entry would have expired.
@@ -233,12 +243,15 @@ sealed class Tray : ApplicationContext
         return waiter.Task;
     }
     // Reported as shown only after the shell raises BalloonTipShown. Focus assist and full-screen apps suppress that event.
-    async Task<Result> ShowNotice(string message, CancellationToken ct)
+    async Task<Result> ShowNotice(string message, ActionGuard guard)
     {
+        var ct = guard.Token;
         await noticeTurn.WaitAsync(ct);
         try
         {
-            if (Notify(message, ToolTipIcon.Info) is not { } visible) return AgentMessages.Notice(false, false);
+            Result? stopped = null;
+            if (Notify(message, ToolTipIcon.Info, () => (stopped = guard.Begin()) == null) is not { } visible)
+                return stopped ?? AgentMessages.Notice(false, false);
             try { await visible.WaitAsync(TimeSpan.FromMilliseconds(NoticeWaitMs), ct); }
             catch (TimeoutException) { }
             catch (OperationCanceledException) { }
@@ -342,7 +355,11 @@ sealed class Tray : ApplicationContext
                 if (service <= 0) { Lost("service-stopped", false); return false; }
                 if (!due) { ShowLost(); return false; }
             }
+            // A lock and unlock can both occur before the pulse returns.
+            var sessionToken = session.Token;
+            var pulseClock = HotkeyNow;
             var info = SessionActions.Read(hotkeys.Error);
+            if (info.Locked) Invalidate();
             pressed = hotkeys.Take(info.Locked, bindingCache.SupportsTicks);
             var req = new Request(Operation.Pulse) { Session = bindingCache.ForPulse(info), Pressed = pressed.Length > 0 ? pressed : null,
                 Version = generation, Token = bindingCache.Version };
@@ -362,9 +379,12 @@ sealed class Tray : ApplicationContext
             }
             connected = true;
             lastPulse = Environment.TickCount64;
-            if (generation != reply.Generation || paused != reply.Paused || info.Locked) Invalidate();
+            if (generation != reply.Generation || !paused && reply.Paused) Invalidate();
             else if (bindingCache.Version != Guid.Empty && reply.HotkeyVersion != bindingCache.Version)
+            {
                 hotkeys.Discard(); // A wake, service replacement or new sign-in can preserve the same rules.
+                StopSessionWork();
+            }
             paused = reply.Paused; generation = reply.Generation; doubleClick = reply.DoubleClick;
             alert = string.IsNullOrWhiteSpace(reply.Alert) ? null : reply.Alert;
             // Anyone may open the status page while automation is held. Pausing and resuming stay with operators.
@@ -383,7 +403,7 @@ sealed class Tray : ApplicationContext
             foreach (var job in jobs)
             {
                 if (paused || info.Locked || job.Generation != generation || !completed.Add(job.Token)) continue;
-                _ = Handle(job, session.Token, info.InputEpoch);
+                _ = Handle(job, sessionToken, info.InputEpoch, pulseClock);
             }
             await RetryReport();
             return true;
@@ -440,29 +460,44 @@ sealed class Tray : ApplicationContext
             AgentLog.Note("report-retry-failed:" + CallFault.Describe(ex));
         }
     }
-    async Task Handle(Dispatch d, CancellationToken sessionToken, string inputEpoch)
+    async Task Handle(Dispatch d, CancellationToken sessionToken, string inputEpoch, HotkeyClock pulseClock)
     {
+        bool Available() => !sessionToken.IsCancellationRequested && SessionActions.Available && !HotkeyNow.CrossedWake(pulseClock);
+        bool SameInput() => SessionActions.SameInput(inputEpoch);
         var lifetime = CancellationTokenSource.CreateLinkedTokenSource(sessionToken);
-        bool handedOff = false, started = false;
+        bool handedOff = false;
+        ActionGuard? guard = null;
+        Result Interrupted(Result unsent) => guard?.Interrupted(unsent) ?? unsent;
         Request req = new(Operation.Report) { Token = d.Token };
         try
         {
-            if (d.Early) { _ = Notify(T("{0} 10분 전입니다.", T(d.Rule.Label)), ToolTipIcon.Warning); return; }
+            if (d.Early)
+            {
+                _ = Notify(T("{0} 10분 전입니다.", T(d.Rule.Label)), ToolTipIcon.Warning,
+                    () => Available() && DateTimeOffset.UtcNow < d.Expires);
+                return;
+            }
+            sessionToken.ThrowIfCancellationRequested();
             var key = d.Rule.Trigger == Trigger.Hotkey ? hotkeys.Collect(d.Rule) : null;
             if (d.Rule.Trigger == Trigger.Hotkey && key == null)
                 req = req with { Result = Result.Skip(AgentMessages.Invalid) };
             else if (d.Prompt)
             {
-                var decision = await Countdown.ShowAsync(d, sessionToken);
+                var decision = await Countdown.ShowAsync(d, sessionToken, Available);
                 // The service never runs a power action without a confirmation, so this holds even if the report is lost.
                 if (decision == DialogResult.Cancel)
-                    _ = Notify(T("‘{0}’ 예약의 이번 실행을 취소했습니다. 예약 자체는 그대로 유지됩니다.", T(d.Rule.Label)), ToolTipIcon.Info);
-                req = decision == DialogResult.Abort ? req with { Result = Result.Skip(AgentMessages.Pause) }
-                    : decision == DialogResult.Cancel ? req with { Result = Result.Skip(AgentMessages.Cancel) }
-                    // Input can change after the final heartbeat but before the countdown expires.
-                    : decision == DialogResult.OK && d.Rule.Trigger == Trigger.Idle && !SessionActions.SameInput(inputEpoch)
-                        ? req with { Result = Result.Skip(AgentMessages.Invalid) }
-                    : new Request(Operation.Confirm) { Token = d.Token, Defer = decision == DialogResult.Retry };
+                    _ = Notify(T("‘{0}’ 예약의 이번 실행을 취소했습니다. 예약 자체는 그대로 유지됩니다.", T(d.Rule.Label)), ToolTipIcon.Info, Available);
+                if (decision is not (DialogResult.OK or DialogResult.Retry))
+                    req = req with { Result = Result.Skip(decision == DialogResult.Cancel ? AgentMessages.Cancel : AgentMessages.Pause) };
+                else
+                {
+                    // Expires is the countdown target. The service accepts OK for two seconds after it.
+                    bool defer = decision == DialogResult.Retry;
+                    var confirm = new ActionGuard(sessionToken, defer ? d.Expires : d.Expires.AddSeconds(2), Available,
+                        !defer && d.Rule.Trigger == Trigger.Idle ? SameInput : null);
+                    req = confirm.Check() is { } stopped ? req with { Result = stopped }
+                        : new Request(Operation.Confirm) { Token = d.Token, Defer = defer };
+                }
             }
             else
             {
@@ -470,9 +505,14 @@ sealed class Tray : ApplicationContext
                 var left = deadline - DateTimeOffset.UtcNow;
                 if (left <= TimeSpan.Zero) throw new TimeoutException();
                 lifetime.CancelAfter(left);
+                var token = lifetime.Token;
+                // OFF has its own input check, including the recovery boundary.
+                guard = new(token, deadline, Available,
+                    d.Rule.Trigger == Trigger.Idle && d.Rule.Action != ActionKind.MonitorOff ? SameInput : null,
+                    key == null ? null : () => key.Current(HotkeyNow));
                 using var off = d.Rule.Monitor ? displays.Begin(d, inputEpoch) : null;
                 if (d.Rule.Action == ActionKind.Notice)
-                    req = req with { Result = await ShowNotice(d.Rule.Value, lifetime.Token) };
+                    req = req with { Result = await ShowNotice(d.Rule.Value, guard) };
                 else if (!TryEnter(d.Rule))
                 {
                     Leave(d.Rule);
@@ -483,11 +523,8 @@ sealed class Tray : ApplicationContext
                 {
                     // The work keeps its token source until it really ends, so a late COM or UAC return cannot touch a disposed source.
                     var source = lifetime;
-                    handedOff = started = true;
-                    var token = source.Token;
-                    var work = Task.Run(() => key is { } press && !press.Current(HotkeyNow)
-                        ? Task.FromResult(Result.Skip(AgentMessages.Invalid))
-                        : SessionActions.Execute(d.Rule, deadline, token, inputEpoch, off));
+                    var work = Task.Run(() => SessionActions.Execute(d.Rule, guard, off));
+                    handedOff = true;
                     _ = work.ContinueWith(t =>
                     {
                         if (t.Exception != null && !source.IsCancellationRequested) AgentLog.Note("job-late-error:" + t.Exception.InnerException?.GetType().Name);
@@ -501,17 +538,19 @@ sealed class Tray : ApplicationContext
         catch (OperationCanceledException)
         {
             string reason = sessionToken.IsCancellationRequested ? AgentMessages.Pause : AgentMessages.Timeout;
-            req = req with { Result = started ? Result.Unknown(reason) : Result.Skip(reason) };
-            AgentLog.Note("job-cancelled:" + d.Rule.Action + (started ? ":started" : ":waiting"));
+            var result = Interrupted(Result.Skip(reason));
+            req = req with { Result = result };
+            AgentLog.Note("job-cancelled:" + d.Rule.Action + (result.Sent ? ":started" : ":waiting"));
         }
-        catch (TimeoutException) { req = req with { Result = Result.Skip(AgentMessages.Timeout) }; }
+        catch (TimeoutException) { req = req with { Result = Interrupted(Result.Skip(AgentMessages.Timeout)) }; }
         catch (Exception ex)
         {
-            req = req with { Result = Outcomes.From(ex) };
+            req = req with { Result = Interrupted(Outcomes.From(ex)) };
             AgentLog.Note("job-failed:" + d.Rule.Action + ":" + ex.GetType().Name);
         }
         finally { if (!handedOff) lifetime.Dispose(); }
-        try { await Transport.Call(req); }
+        // Only reports may outlive the session. Never retry a confirmation.
+        try { await Transport.Call(req, ct: req.Op == Operation.Confirm ? sessionToken : default); }
         catch (Exception ex)
         {
             if (req.Op == Operation.Report && reports.Count < 64) reports.Enqueue((req, 0));

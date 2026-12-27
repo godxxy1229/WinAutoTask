@@ -24,6 +24,9 @@ public static class AgentMessages
     public const string PanelTimeout = "화면 전원 요청 시간 초과 · 실제 상태 미확인", PanelFailed = "화면 전원 요청 실패 · Windows API 오류",
         PanelPartial = "일부 화면만 전원 명령 수락 · 실제 상태 미확인", ScreensNoReply = "화면이 전원 명령에 응답하지 않음",
         LayoutChanged = "화면 구성이 승인 때와 달라 실행 보류";
+    public const string DeliveryUnknown = "작업 중단 · 대상 전달 미확인", InputPartial = "입력 중단 · 전송 범위 미확인 · 처리 내역 확인 필요",
+        ClosePartial = "종료 요청 중단 · 대상 프로그램 상태 확인 필요", RestartIncomplete = "기존 앱 종료 확인 · 재실행 여부 확인 필요",
+        RestartCanceled = "기존 앱 종료 확인 · 재실행 승인 취소";
 
     // Stable storage code for every agent reason. Reasons in I18n.cs starts from this table.
     public static readonly FrozenDictionary<string, string> Codes = new Dictionary<string, string>
@@ -36,7 +39,9 @@ public static class AgentMessages
         ["keep_display"] = KeepDisplay, ["screen_approval"] = ScreenApproval, ["screen_missing"] = ScreenMissing,
         ["screen_no_reply"] = ScreenNoReply, ["click_scale"] = ClickScale,
         ["panel_timeout"] = PanelTimeout, ["panel_failed"] = PanelFailed, ["panel_partial"] = PanelPartial,
-        ["screens_no_reply"] = ScreensNoReply, ["layout_changed"] = LayoutChanged
+        ["screens_no_reply"] = ScreensNoReply, ["layout_changed"] = LayoutChanged,
+        ["delivery_unknown"] = DeliveryUnknown, ["input_partial"] = InputPartial, ["close_partial"] = ClosePartial,
+        ["restart_incomplete"] = RestartIncomplete, ["restart_canceled"] = RestartCanceled
     }.ToFrozenDictionary(StringComparer.Ordinal);
     // The service accepts only these texts from a Report.
     public static readonly FrozenSet<string> All = Codes.Values.ToFrozenSet(StringComparer.Ordinal);

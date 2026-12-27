@@ -22,7 +22,8 @@ partial class Program
     [STAThread]
     static int Main(string[] args)
     {
-        if (args.Length != 1) { Console.Error.WriteLine("FAIL: usage WinAutoTask.UiChecks <output folder>"); return 2; }
+        bool recoveryOnly = args is [_, "--recovery-only"];
+        if (args.Length != 1 && !recoveryOnly) { Console.Error.WriteLine("FAIL: usage WinAutoTask.UiChecks <output folder> [--recovery-only]"); return 2; }
         output = Path.GetFullPath(args[0]);
         Directory.CreateDirectory(output);
         Environment.SetEnvironmentVariable("WAT_TEST_PROFILE", Guid.NewGuid().ToString("N"));
@@ -54,12 +55,23 @@ partial class Program
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         var frame = new DispatcherFrame();
         int result = 1;
+        if (recoveryOnly)
+        {
+            // Install the mocks before Loaded, so even startup uses no service or sandbox.
+            var now = DateTimeOffset.Now;
+            var empty = new Snapshot(new(), now, now, true, true, false, [], [], "", 0, null);
+            window.ReadService = _ => Task.FromResult(new Response(View: empty));
+            window.SendService = _ => throw new Exception("Unexpected command in recovery checks");
+            window.ReadHealth = () => default;
+            window.PlatformInfo.Visibility = Visibility.Collapsed;
+            window.InstallInfo.Text = "Fixture";
+        }
         window.Show();
         async Task Test()
         {
             try
             {
-                await Run(window);
+                await Run(window, recoveryOnly);
                 result = 0;
             }
             catch (Exception e) { Console.Error.WriteLine("FAIL (" + lang + "): " + e); }
@@ -553,7 +565,7 @@ partial class Program
         }
         finally { json.Close(); }
     }
-    static async Task Run(MainWindow w)
+    static async Task Run(MainWindow w, bool recoveryOnly)
     {
         CheckHomeRules();
         CheckHomeText();
@@ -565,11 +577,14 @@ partial class Program
         Capture(w, "empty");
         CheckLanguage(w, "home (empty)");
         CheckFirstRun(w);
-        CheckHealthNotice(w);
+        CheckHealthNotice();
+        CheckRecoveryForecast();
+        await CheckRecoveryScreen();
         await CheckUpgradeHome(w);
         await CheckReviewAndRecovery(w);
         await CheckQueue();
         Console.WriteLine("PASS pause queue" + suffix);
+        if (recoveryOnly) return;
         await CheckEditJourney();
         await CheckOverrideExpiry();
         await CheckPractice(w);

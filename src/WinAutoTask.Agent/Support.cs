@@ -11,61 +11,29 @@ namespace WinAutoTask.Agent;
 // Throttled local diagnostics. Only short codes built from constants, enum names and exception type names are written.
 static class AgentLog
 {
-    const int Interval = 300000;
     const long MaxBytes = 262144;
-    static readonly object throttle = new(), writer = new();
-    static readonly Dictionary<string, long> last = [];
-    static readonly string? file = Locate();
-    static string? Locate()
+    static readonly AgentLogQueue queue = new(Append);
+    static string? file;
+
+    public static void Note(string code) => queue.Post(code, DateTimeOffset.UtcNow, Environment.TickCount64);
+    public static void Write(string code) => queue.Post(code, DateTimeOffset.UtcNow);
+
+    // Only the worker resolves the local path or touches the file.
+    static string Locate()
     {
-        try
-        {
-            var root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify);
-            return string.IsNullOrEmpty(root) ? null : Path.Combine(root, "WinAutoTask", "Logs", "agent.log");
-        }
-        catch (PlatformNotSupportedException) { return null; }
-    }
-    public static string Clean(string code)
-    {
-        var chars = code.Where(c => char.IsAsciiLetterOrDigit(c) || c is ':' or '-' or '_' or '.').Take(96).ToArray();
-        return chars.Length == 0 ? "unknown" : new string(chars);
-    }
-    public static void Note(string code)
-    {
-        if (file == null) return;
-        code = Clean(code);
-        long now = Environment.TickCount64;
-        lock (throttle)
-        {
-            if (last.TryGetValue(code, out long at) && now - at < Interval) return;
-            if (last.Count >= 256) last.Clear();
-            last[code] = now;
-        }
-        Write(code);
-    }
-    // For callers that already limit how often they write, such as LinkMonitor.
-    public static void Write(string code)
-    {
-        if (file == null) return;
-        code = Clean(code);
-        string line = DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ") + " " + code + Environment.NewLine;
-        ThreadPool.UnsafeQueueUserWorkItem(_ => Append(line), null);
+        var root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify);
+        if (!Path.IsPathFullyQualified(root) || root[0] is '\\' or '/' || new DriveInfo(root).DriveType == DriveType.Network)
+            throw new IOException();
+        return Path.Combine(root, "WinAutoTask", "Logs", "agent.log");
     }
     static void Append(string line)
     {
-        lock (writer)
-        {
-            try
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-                var info = new FileInfo(file!);
-                if (info.Exists && info.Length + System.Text.Encoding.UTF8.GetByteCount(line) > MaxBytes)
-                    File.Move(file!, file + ".1", true);
-                File.AppendAllText(file!, line);
-            }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-        }
+        var path = file ??= Locate();
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var info = new FileInfo(path);
+        if (info.Exists && info.Length > MaxBytes - System.Text.Encoding.UTF8.GetByteCount(line))
+            File.Move(path, path + ".1", true);
+        File.AppendAllText(path, line);
     }
 }
 
@@ -82,7 +50,7 @@ static class Outcomes
 }
 
 // Opens the settings window once per cold start. Clicks during startup are coalesced into one follow-up request,
-// and a pause or resume among them is kept. The timer runs only while such a request is waiting.
+// and a pause or resume among them is kept. A lone launch only needs a timer to release its handle.
 sealed class Launcher(Action failed) : IDisposable
 {
     const int ReadyLimit = 15000;
@@ -95,12 +63,7 @@ sealed class Launcher(Action failed) : IDisposable
         if (Starting())
         {
             queued = DesktopCommand.Queue(current, queued, arg);
-            if (retry == null)
-            {
-                retry = new() { Interval = 300 };
-                retry.Tick += (_, _) => Tick();
-            }
-            retry.Enabled = queued != null;
+            CheckLater();
             return;
         }
         // A request still waiting for this moment is older than this click, but a waiting pause or resume is kept.
@@ -109,11 +72,21 @@ sealed class Launcher(Action failed) : IDisposable
         if (retry != null) retry.Enabled = false;
         Start(arg);
     }
+    void CheckLater()
+    {
+        if (retry == null)
+        {
+            retry = new();
+            retry.Tick += (_, _) => Tick();
+        }
+        retry.Interval = queued != null ? 300 : (int)Math.Max(1, ReadyLimit - (Environment.TickCount64 - since));
+        retry.Start();
+    }
     void Tick()
     {
         if (queued != null && Starting()) return;
         retry!.Enabled = false;
-        if (queued == null) return;
+        if (queued == null) { Release(); return; }
         var next = queued;
         queued = null;
         Start(next);
@@ -125,14 +98,18 @@ sealed class Launcher(Action failed) : IDisposable
         try
         {
             pending.Refresh();
-            ready = pending.HasExited || pending.MainWindowHandle != 0 || Environment.TickCount64 - since > ReadyLimit;
+            ready = Environment.TickCount64 - since >= ReadyLimit || pending.HasExited || pending.MainWindowHandle != 0;
         }
         catch (InvalidOperationException) { ready = true; }
         catch (Win32Exception) { ready = true; }
         if (!ready) return true;
-        pending.Dispose();
-        pending = null; current = null;
+        Release();
         return false;
+    }
+    void Release()
+    {
+        pending?.Dispose();
+        pending = null; current = null;
     }
     void Start(string arg)
     {
@@ -140,15 +117,16 @@ sealed class Launcher(Action failed) : IDisposable
         {
             pending = Process.Start(new ProcessStartInfo(Transport.Sibling("Desktop"), ("--live " + arg).Trim()) { UseShellExecute = false });
             current = arg; since = Environment.TickCount64;
+            if (pending != null) CheckLater();
         }
         catch (Exception ex)
         {
-            pending = null; current = null;
+            Release();
             AgentLog.Note("open-failed:" + ex.GetType().Name);
             failed();
         }
     }
-    public void Dispose() { retry?.Dispose(); pending?.Dispose(); pending = null; }
+    public void Dispose() { retry?.Dispose(); Release(); }
 }
 
 enum TrayState { Connecting, Active, Paused, Warning, Offline }

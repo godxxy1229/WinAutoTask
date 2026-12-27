@@ -148,7 +148,11 @@ Use `-MinimumHours 720` for a 30 day run. The growth limits are starting points 
 
 Once a boot-only rule has fired, it no longer forces a 250 ms polling interval. The service returns to the normal 1 s idle limit unless another condition or deadline needs a faster check. Changing the boot delay re-arms it. Health and recovery thresholds stay unchanged. Unavailable memory samples are blank.
 
-## beta.29 continuity checks
+## beta.32 continuity checks
+
+The expected count comes from `CaptureStartUtc` and `IntervalSeconds`. At least 95% of scheduled slots must be complete both overall and after warm-up, with at least 90% in each of the final six hours. Multiple samples in one slot count once. Older CSV files can still be read. Missing timing metadata yields `NotAssessed` for `SampleCoverage` and prevents a continuity pass.
+
+`RecentGrowth` compares hourly medians over the final six hours. When it reports `Growing`, review the affected resource and workload before concluding there is a leak.
 
 Add private working sets for the service and tray at the same instant. After warm-up, use the highest median over **complete rolling hours**, including windows across clock-hour boundaries. Inspect brief peaks separately in `PeakMiB`. Limits are evaluated before rounding. Review sample completeness for the entire capture and after warm-up, elapsed time actually observed and process continuity. A gap or an external process exit cannot count as uninterrupted operation.
 

@@ -81,6 +81,7 @@ public sealed partial class EngineTests
         Pulse();
         Step(2000);
         Assert.Null(engine.Handle(new(Operation.Confirm) { Token = warning.Token }, console).Error);
+        clock.Monotonic = new ConsoleTime();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var release = new ManualResetEventSlim();
         engine.ReadPowerConsole = _ =>

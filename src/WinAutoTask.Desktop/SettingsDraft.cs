@@ -64,7 +64,8 @@ public partial class MainWindow
     {
         var latest = SettingsForm.Of(s.Data);
         if (!SettingsDirty) AcceptSettings(s, latest);
-        else if (configVersion != s.Data.Version)
+        // A restored service can return different values under the same version.
+        else if (configVersion != s.Data.Version || latest != savedSettings || settingsConflicts.Length != 0)
         {
             var (merged, conflicts) = SettingsForm.Rebase(savedSettings!, DraftSettings, latest);
             if (conflicts.Length == 0) AcceptSettings(s, merged);
@@ -81,6 +82,8 @@ public partial class MainWindow
         var changed = DraftSettings.Changes(savedSettings);
         bool dirty = changed.Length > 0, conflict = dirty && settingsConflicts.Length > 0;
         SavePrefs.IsEnabled = dirty && !conflict && CanEdit;
+        // Discarding offline only restores our last saved copy. Never interrupt a save in progress.
+        DiscardPrefs.IsEnabled = CanEdit || !connected && !working && !stopping;
         DiscardPrefs.Visibility = VisibleIf(dirty);
         TakeLatest.Visibility = VisibleIf(conflict);
         string note = conflict ? T("다른 곳에서 먼저 저장한 값과 겹칩니다 · {0}", FieldNames(settingsConflicts)) + "\n" +

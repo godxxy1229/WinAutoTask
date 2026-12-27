@@ -14,10 +14,19 @@ Download the installer and `SHA256SUMS` from the same release. Compare the publi
 
 To explore safely, run `WinAutoTask.Desktop.exe --demo` from the installation folder. Keep the window open during simulation. The examples below use isolated schedules with simulated outcomes. Device, input and power commands are never sent in demo mode.
 
-## Using beta.29
+## Using beta.32
+
+Check **Service response**, **Tray response** and **Automation** separately on [Home](images/home-en.png). A service response does not cancel a pause. If the connection drops while you edit preferences, discard the draft or compare it with the latest settings after reconnecting.
 
 | What you see | What to do |
 | --- | --- |
+| Running · no reply | The service process is running. Automation status is still unknown. Wait for the automatic check or refresh the status. |
+| Resume settings saved | If the service cannot confirm the final step, schedules may still run after recovery. Refresh the status and check the history before sending another request. |
+| Timed pause | Occurrences through the resume time are skipped. If automation resumes at exactly 08:00, an 08:00 display-on action will be skipped. Check the next on time. |
+| [Next display-on run](images/import-paired-en.png) | Compare the affected display and **date** before and after a change. When a day off delays the on time or coverage is uncertain, leave the off schedule disabled and check the next on action for the same display first. |
+| Interrupted input or unconfirmed delivery | Some inputs or close requests may already have reached the application. Check its state before completing any remaining steps manually. |
+| Diagnostics → Past automatic health checks | Review the first and third failures, stop and start stages, and recorded responses. A running Windows service can still be waiting to process requests. |
+| Review recovery copies | Keep automation paused while an administrator preserves the original and recovery copies separately and verifies the last good state. Avoid overwriting or deleting copies based on filenames or dates alone. |
 | [Storage protection](images/storage-protected-en.png) | Display schedules may start again when storage recovers. To prevent that, choose **Keep paused** and check whether the pause was saved. |
 | Pending pause | Compare the previous saved end with the new requested end. Checking again only reads the status. Choose an indefinite pause to cancel a pending timed request. |
 | [Resume](images/resume-warning-en.png) | Review the counts of power actions and displays without automatic on times. Use Tab to focus a long message, the arrow keys or Page Down to read it and Esc to cancel. A change to the first run or power actions within ten minutes prompts a new review. |
@@ -67,7 +76,16 @@ To explore safely, run `WinAutoTask.Desktop.exe --demo` from the installation fo
 - **Target screen** defaults to all screens. Individual control is experimental and uses DDC/CI. Approve only after testing both directions on isolated equipment. Missing or duplicate serials, unavailable displays and unresponsive hardware limit support. A missing target skips the action. Individual power-on does not wake the Windows desktop. Clear screen approvals before replacing hardware. Unattended control requires separate verification of the entire setup.
 - **Diagnostics** lists OS build, native and app architecture, runtime, session and power capabilities reported by Windows. See the [environment test matrix](compatibility.md) for LTSC, IoT, RDP, lock, docks, unattended control and wake.
 
+### Saving and recovering settings
+
+- If the schedule size limit is reached, **turn schedules off and save separately**. Reduce an oversized list before editing or re-enabling schedules. Importing the JSON into an empty list can preserve disabled schedules.
+- Automatic health checks keep failure details in one 88-byte file. Entries older than seven days are hidden. Some steps may be missing. Check Home for the current automation state.
+- Copies with uncertain origins remain separate from ordinary backups and require review. Operations that would take recovery files over 32 files or 512 MiB are held. Existing copies are preserved and history cleanup continues.
+- If the tray log falls behind, it summarizes the omitted events. The total includes the last transitions shown. Check the current status on Home after gaps in the log.
+
 ## Installation storage
+
+The final installation screen shows the shared or private runtime. For a private runtime it checks compression on two key Core and WPF files and flags mixed or unknown results. **Settings** shows the running app's runtime and folder size.
 
 After an interrupted update check the reported app, service and automation states. For silent setup read the last `Result:` line in `%ProgramData%\WinAutoTask\setup.log`. If paused, review schedules before resuming manually.
 
@@ -246,10 +264,10 @@ $arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().
 ./scripts/Test-RuntimeCheck.ps1 -Arch $arch
 ./scripts/Build.ps1 -Arch $arch
 ./scripts/Test-Package.ps1 -Arch $arch
-./scripts/Test-Transport.ps1 -AppDirectory "artifacts/beta29/$arch/Offline/app" -Schedules 9 -Requests 100000 -TraceGc
+./scripts/Test-Transport.ps1 -AppDirectory "artifacts/beta32/$arch/Offline/app" -Schedules 9 -Requests 100000 -TraceGc
 ```
 
-The build uses locked NuGet dependencies, runs tests, and places both installers in `artifacts/beta29/<arch>/release`. For another run choose a new directory with `-Output artifacts/trial2` for build and package tests.
+The build uses locked NuGet dependencies, runs tests, and places both installers in `artifacts/beta32/<arch>/release`. For another run choose a new directory with `-Output artifacts/trial2` for build and package tests.
 
 - To check **data migration** with a previous service build, run `./scripts/Test-SandboxUpgrade.ps1 -PreviousApp artifacts/beta8/Offline/app`. Each version opens the same disposable database, isolated from your installation.
 - To measure **low load**, replace `-Requests 100000 -TraceGc` above with `-Requests 1 -ObserveSeconds 360`. The test reads the paused demo service every six seconds and checks for its first automatic backup.

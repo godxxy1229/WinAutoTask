@@ -2,9 +2,9 @@
 #Requires -RunAsAdministrator
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Release,[ValidateSet('Setup','Offline')][string]$First='Offline',
-    [string]$Previous,[ValidateSet('0.2.0-beta.1','0.2.0-beta.2','0.2.0-beta.3','0.2.0-beta.4','0.2.0-beta.5','0.2.0-beta.8','0.2.0-beta.11','0.2.0-beta.14','0.2.0-beta.17','0.2.0-beta.20','0.2.0-beta.23','0.2.0-beta.26')][string]$PreviousVersion,
+    [string]$Previous,[ValidateSet('0.2.0-beta.1','0.2.0-beta.2','0.2.0-beta.3','0.2.0-beta.4','0.2.0-beta.5','0.2.0-beta.8','0.2.0-beta.11','0.2.0-beta.14','0.2.0-beta.17','0.2.0-beta.20','0.2.0-beta.23','0.2.0-beta.26','0.2.0-beta.29')][string]$PreviousVersion,
     [ValidateSet('x64','arm64')][string]$Arch='x64',
-    [switch]$CompareStorage,[switch]$CheckRuntime,[switch]$AutoUpgrade,[switch]$PreviousRunning,[switch]$PreviousTimed,
+    [switch]$CompareStorage,[switch]$CheckRuntime,[switch]$CheckPrivateRuntime,[switch]$AutoUpgrade,[switch]$PreviousRunning,[switch]$PreviousTimed,
     # Passed to the previous Offline installer as /Storage, then confirmed on the installed files.
     [ValidateSet('lzx','xpress4k','none')][string]$PreviousStorage,
     # Upgrade without /Storage and expect the previous private runtime and mode to stay.
@@ -31,7 +31,7 @@ function Invoke-InstallerCheck([string]$Flavor,[string]$Storage='lzx',[string]$E
     $legacy=$Flavor -eq 'previous'
     $file=if($legacy){(Resolve-Path -LiteralPath $Previous).Path}
         else{(Resolve-Path -LiteralPath (Join-Path $Release "WinAutoTask-$Flavor-$Arch.exe")).Path}
-    $version=if($legacy){$PreviousVersion}else{'0.2.0-beta.29'}
+    $version=if($legacy){$PreviousVersion}else{'0.2.0-beta.32'}
     if((Get-Item $file).VersionInfo.ProductVersion.Trim() -ne $version){throw "Wrong installer version, expected $version"}
     $log=Join-Path $env:RUNNER_TEMP "installer-$Flavor.log"
     Write-Host "Starting $Flavor installation"
@@ -48,6 +48,9 @@ function Invoke-InstallerCheck([string]$Flavor,[string]$Storage='lzx',[string]$E
         throw "Installer $Flavor failed $($p.ExitCode)"
     }
     if($KeepStopped){
+        if(!(Select-String -LiteralPath $log -SimpleMatch 'Service stop: preserved.' -Quiet)){
+            throw 'Missing guidance about the stop preserved after repair'
+        }
         $installed=Get-CimInstance Win32_Service -Filter "Name='WinAutoTask'"
         if($installed.State -ne 'Stopped' -or $installed.StartMode -ne 'Auto'){
             throw 'Repair started an intentionally stopped service or changed its start type'
@@ -77,6 +80,12 @@ function Invoke-InstallerCheck([string]$Flavor,[string]$Storage='lzx',[string]$E
     & "$PSScriptRoot\Check-Native.ps1" -Folder $folder -Arch $Arch
     if($Flavor -eq 'Setup'){$Expected='shared'}
     Test-InstalledStorage $folder $Expected
+    $expectedRuntime=if($Expected -eq 'shared'){'runtime=shared compression=na'}else{"runtime=private compression=$Expected"}
+    $runtimeResults=@(Select-String -LiteralPath $log -SimpleMatch 'Runtime result: ')
+    if($runtimeResults.Count -ne 1 -or !$runtimeResults[0].Line.TrimEnd().EndsWith("Runtime result: $expectedRuntime")){
+        throw "Installed runtime summary does not match measured files ($expectedRuntime)"
+    }
+    Write-Host "PASS installed files matched the setup summary ($expectedRuntime)"
     $results=@(Select-String -LiteralPath $log -Pattern ' Result: app=.*')
     $expectedState=if($KeepStopped){'stopped'}else{'running'}
     if($results.Count -ne 1 -or $results[0].Line -notmatch " Result: app=installed service=$expectedState automation=paused before=[a-z]+ cause=none"){
@@ -122,9 +131,11 @@ function Get-TransitionSnapshot {
     }
     $db=Get-Item -LiteralPath (Join-Path $saved 'state.db')
     if(!$db.Length){throw 'Rollback database is empty'}
-    return $copies[0].Name + '/' + (Get-FileHash -LiteralPath $db.FullName).Hash
+    $wal=Join-Path $saved 'state.db-wal'
+    $walHash=if(Test-Path -LiteralPath $wal){(Get-FileHash -LiteralPath $wal).Hash}else{'absent'}
+    return $copies[0].Name + '/' + (Get-FileHash -LiteralPath $db.FullName).Hash + '/' + $walHash
 }
-if($CheckRuntime){
+if($CheckRuntime -or $CheckPrivateRuntime){
     . "$PSScriptRoot\Check-Prerequisite.ps1"
     Test-RuntimeInstallation
     return
@@ -138,7 +149,7 @@ if ($Previous) {
     Invoke-InstallerCheck 'previous'
     New-Fixture
     $prior = 'paused'
-    if($PreviousVersion -in '0.2.0-beta.17','0.2.0-beta.20','0.2.0-beta.23','0.2.0-beta.26' -and $PreviousRunning){
+    if($PreviousVersion -in '0.2.0-beta.17','0.2.0-beta.20','0.2.0-beta.23','0.2.0-beta.26','0.2.0-beta.29' -and $PreviousRunning){
         # A real active profile with only the disabled synthetic notification.
         $state=(Invoke-ScheduleRequest @{Op='Read'}).View.Data
         $null=Invoke-ScheduleRequest @{Op='Resume'; Version=$state.Version}
@@ -156,22 +167,22 @@ if ($Previous) {
     elseif($AutoUpgrade){ Invoke-InstallerCheck 'Offline' 'auto' 'shared' }
     else{ Invoke-InstallerCheck $First }
     Confirm-Fixture
-    if($PreviousVersion -in '0.2.0-beta.17','0.2.0-beta.20','0.2.0-beta.23','0.2.0-beta.26'){
+    if($PreviousVersion -in '0.2.0-beta.17','0.2.0-beta.20','0.2.0-beta.23','0.2.0-beta.26','0.2.0-beta.29'){
         $view=(Invoke-ScheduleRequest @{Op='Read'}).View
         if($view.BeforeInstall -ne $prior){throw "Missing previous automation state: expected $prior"}
         Write-Host "PASS update summary $prior -> paused"
     }
-    if($PreviousVersion -in '0.2.0-beta.14','0.2.0-beta.17','0.2.0-beta.20','0.2.0-beta.23','0.2.0-beta.26' -and $First -eq 'Setup'){
+    if($PreviousVersion -in '0.2.0-beta.14','0.2.0-beta.17','0.2.0-beta.20','0.2.0-beta.23','0.2.0-beta.26','0.2.0-beta.29' -and $First -eq 'Setup'){
         . "$PSScriptRoot\Check-Prerequisite.ps1"
         Test-BatchReinstall
         Confirm-Fixture
     }
-    if($PreviousVersion -in '0.2.0-beta.11','0.2.0-beta.14','0.2.0-beta.17','0.2.0-beta.20','0.2.0-beta.23','0.2.0-beta.26'){
+    if($PreviousVersion -in '0.2.0-beta.11','0.2.0-beta.14','0.2.0-beta.17','0.2.0-beta.20','0.2.0-beta.23','0.2.0-beta.26','0.2.0-beta.29'){
         $original=Get-TransitionSnapshot
         Invoke-InstallerCheck $First
         Confirm-Fixture
         if((Get-TransitionSnapshot) -ne $original){throw 'Reinstall rotated the last compatible rollback copy'}
-        if($PreviousVersion -in '0.2.0-beta.17','0.2.0-beta.20','0.2.0-beta.23','0.2.0-beta.26'){
+        if($PreviousVersion -in '0.2.0-beta.17','0.2.0-beta.20','0.2.0-beta.23','0.2.0-beta.26','0.2.0-beta.29'){
             if((Invoke-ScheduleRequest @{Op='Read'}).View.BeforeInstall -ne $prior){ throw 'Repair lost the original automation state' }
             Restart-Service -Name WinAutoTask
             (Get-Service -Name WinAutoTask).WaitForStatus('Running',[timespan]::FromSeconds(45))
@@ -181,9 +192,15 @@ if ($Previous) {
         }
         Write-Host "PASS reinstall preserves a single unchanged $PreviousVersion rollback copy"
     }
-    if($DefaultUpgrade){ Test-StoragePolicy $PreviousStorage }
+    if($DefaultUpgrade){
+        Test-StoragePolicy $PreviousStorage
+        if($PreviousVersion -eq '0.2.0-beta.29'){
+            if((Get-TransitionSnapshot) -ne $original){throw 'Interrupted repair changed the previous DB or WAL'}
+            Write-Host 'PASS beta.29 rollback database and WAL preserved through interrupted repair and runtime switch'
+        }
+    }
     Test-OperationsFixture -Create
-    Write-Output "PASS cross-version upgrade $PreviousVersion to beta.29 ($First)"
+    Write-Output "PASS cross-version upgrade $PreviousVersion to beta.32 ($First)"
     Unregister-TestInstallation
     return
 }
